@@ -750,6 +750,25 @@ in
   systemd.timers.nas-replicate-hp = mkPullTimer pullSources.hp;
   systemd.timers.nas-replicate-pi4 = mkPullTimer pullSources.pi4;
 
+  # The pi4 serves Tang and pushes the ssd/tank/backups keys after a NAS
+  # boot, and it is Wi-Fi only. Alert within the hour when it drops off the
+  # LAN instead of finding out at the next reboot or nightly pull.
+  systemd.services.nas-pi4-reachability = {
+    description = "Check that the pi4 answers ping";
+    restartIfChanged = false;
+    unitConfig.OnFailure = [ "nas-health-alert@%n.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      # First reply wins; allow 60 s so a single lost packet is no alert.
+      ExecStart = "${pkgs.iputils}/bin/ping -q -c 1 -w 60 ${pullSources.pi4.addr}";
+    };
+  };
+
+  systemd.timers.nas-pi4-reachability = {
+    wantedBy = [ "timers.target" ];
+    timerConfig.OnCalendar = "hourly";
+  };
+
   systemd.services.nas-replication-watchdog = {
     description = "Check NAS replication snapshot freshness";
     restartIfChanged = false;
