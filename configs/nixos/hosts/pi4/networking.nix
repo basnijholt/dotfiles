@@ -12,16 +12,15 @@
   networking.networkmanager.settings."connection"."wifi.powersave" = 2;
 
   # --- Never give up on Wi-Fi ---
-  # Global default for profiles left at autoconnect-retries=-1 (nmcli's and
-  # wifi.nix's default), so it reaches Home-WiFi whether the profile comes
-  # from wifi.nix or /etc/NetworkManager. 0 = retry forever instead of 4x.
-  # NM still blocks a profile whose activation failed on missing secrets;
-  # wifi-watchdog.nix clears that.
-  networking.networkmanager.settings."connection"."connection.autoconnect-retries" = 0;
+  # Retry autoconnect forever instead of 4 times (global default for
+  # profiles left at autoconnect-retries=-1, which reaches Home-WiFi
+  # whether it comes from wifi.nix or /etc/NetworkManager). NM still blocks
+  # a profile whose activation failed on missing secrets until a secret
+  # agent registers, which never happens here; wifi-watchdog.nix clears that.
+  networking.networkmanager.settings.main."autoconnect-retries-default" = 0;
 
   # The regulatory domain was 00 (WORLD). brcmfmac follows the cfg80211
   # user hint, the same knob Raspberry Pi OS sets in cmdline.txt.
-  hardware.wirelessRegulatoryDatabase = true;
   boot.kernelParams = [ "cfg80211.ieee80211_regdom=US" ];
 
   # --- WiFi Configuration (Secret) ---

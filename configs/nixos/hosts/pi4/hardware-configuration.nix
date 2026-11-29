@@ -2,28 +2,33 @@
 #
 # Hardware handled by nixos-raspberrypi.nixosModules.raspberry-pi-4.base
 # This file adds ZFS-specific configuration and critical boot fixes.
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 {
   # ZFS support (not provided by nixos-raspberrypi)
   boot.supportedFilesystems = [ "zfs" ];
-  boot.initrd.supportedFilesystems = [ "zfs" ];  # Critical for ZFS root!
+  boot.initrd.supportedFilesystems = [ "zfs" ]; # Critical for ZFS root!
 
   # CRITICAL: Force ZFS import even if hostId doesn't match
   boot.zfs.forceImportRoot = true;
-  boot.zfs.devNodes = "/dev/disk/by-partuuid";  # More reliable for USB on Pi
+  boot.zfs.devNodes = "/dev/disk/by-partuuid"; # More reliable for USB on Pi
 
   # USB drivers needed in initrd to find root filesystem on USB SSD
   boot.initrd.availableKernelModules = [
-    "xhci_pci"        # USB 3.0 controller
-    "usb_storage"     # USB mass storage
-    "usbhid"          # USB HID
-    "uas"             # USB Attached SCSI
+    "xhci_pci" # USB 3.0 controller
+    "usb_storage" # USB mass storage
+    "usbhid" # USB HID
+    "uas" # USB Attached SCSI
   ];
 
   # Kernel params for ZFS boot
   boot.kernelParams = [
-    "zfs_force=1"           # Force ZFS import regardless of hostid
+    "zfs_force=1" # Force ZFS import regardless of hostid
   ];
 
   # --- Filesystem Configuration ---

@@ -1,8 +1,8 @@
 # Wi-Fi watchdog: the pi4 has no Ethernet, and NetworkManager stops
 # autoconnecting for good once an activation fails with "asking for new
 # secrets" on a headless host (no secret agent answers, so the profile is
-# blocked until NM restarts). That kept the pi4, and with it the NAS's
-# Tang/ZFS unlock, offline for days. Ping the gateway and escalate:
+# blocked until a secret agent registers or NM restarts). That kept the pi4, and with it the NAS's
+# Tang/ZFS unlock, offline for days. Ping the gateway (or the NAS) and escalate:
 # reconnect, then toggle the radio, then reload brcmfmac, then reboot.
 { lib, pkgs, ... }:
 
@@ -17,11 +17,14 @@ let
       systemd
     ];
     text = ''
-      # Overridable for testing: GATEWAY=192.0.2.1 DRY_RUN=1 pi4-wifi-watchdog
+      # Test: GATEWAY=192.0.2.1 NAS=192.0.2.2 DRY_RUN=1 pi4-wifi-watchdog
+      # (dry runs only log actions and keep their own state directories).
       gateway="''${GATEWAY:-192.168.1.1}"
+      nas="''${NAS:-192.168.1.4}"
       connection="Home-WiFi"
-      run=/run/pi4-wifi-watchdog        # cleared on boot: the current outage
-      state=/var/lib/pi4-wifi-watchdog  # survives reboots: reboot backoff
+      dry="''${DRY_RUN:+-dry-run}"
+      run="/run/pi4-wifi-watchdog$dry"        # cleared on boot: the current outage
+      state="/var/lib/pi4-wifi-watchdog$dry"  # survives reboots: reboot backoff
       mkdir -p "$run" "$state"
 
       # journald reads the <N> prefix as the syslog priority.
@@ -32,9 +35,11 @@ let
         "$@" || log 3 "failed: $*"
       }
 
-      if ping -q -c 3 -W 3 "$gateway" >/dev/null; then
+      # The NAS (this host's Tang/unlock client) counts too, so a router that
+      # stops answering ping cannot take down working Wi-Fi.
+      if ping -q -c 3 -W 3 "$gateway" >/dev/null || ping -q -c 3 -W 3 "$nas" >/dev/null; then
         if [ -e "$run/failing-since" ]; then
-          log 5 "gateway $gateway reachable again"
+          log 5 "LAN reachable again"
         fi
         rm -f "$run"/* "$state/reboots"
         exit 0
@@ -46,7 +51,7 @@ let
         echo "$now" >"$run/failing-since"
       fi
       down=$(((now - $(cat "$run/failing-since")) / 60))
-      log 4 "gateway $gateway unreachable, outage at $down min"
+      log 4 "gateway $gateway and nas $nas unreachable, outage at $down min"
 
       # First reboot after 30 min of outage; each reboot that did not bring
       # the gateway back doubles the wait, up to one reboot a day. The
@@ -59,10 +64,8 @@ let
       fi
 
       if [ "$down" -ge "$reboot_after" ]; then
-        log 2 "rebooting: watchdog reboot $((reboots + 1)) since the gateway last answered"
-        if [ -z "''${DRY_RUN:-}" ]; then
-          echo $((reboots + 1)) >"$state/reboots"
-        fi
+        log 2 "rebooting: watchdog reboot $((reboots + 1)) since the LAN last answered"
+        echo $((reboots + 1)) >"$state/reboots"
         act systemctl reboot
         exit 0
       fi
@@ -76,15 +79,15 @@ let
         if [ -d /sys/module/brcmfmac ]; then
           act modprobe -r brcmfmac
         fi
-        act sleep 5
+        sleep 5
         act modprobe brcmfmac
-        act sleep 20
+        sleep 20
       elif [ "$down" -ge 6 ] && [ ! -e "$run/toggled-radio" ]; then
         touch "$run/toggled-radio"
         act nmcli radio wifi off
-        act sleep 5
+        sleep 5
         act nmcli radio wifi on
-        act sleep 10
+        sleep 10
       fi
 
       # A manual activation ignores NM's autoconnect blocks and reads the
@@ -97,7 +100,7 @@ in
   environment.systemPackages = [ watchdog ];
 
   systemd.services.pi4-wifi-watchdog = {
-    description = "Reconnect Wi-Fi when the gateway stops answering";
+    description = "Reconnect Wi-Fi when the LAN stops answering";
     after = [ "NetworkManager.service" ];
     serviceConfig = {
       Type = "oneshot";
