@@ -32,6 +32,7 @@
             ./paseo.nix
             macos-hotkey-app-switcher.darwinModules.default
             ./charge-limit.nix
+            ./tamper-lock.nix
             {
               options = {
                 privacyApps = nixpkgs.lib.mkOption {
@@ -101,6 +102,7 @@
               # which breaks darwin-rebuild's LocalHostName flake lookup
               networking.hostName = "basnijholt-macbook-pro-m2";
               networking.computerName = "basnijholt-macbook-pro-m2";
+              local.tamperLock.enable = true;
               services.macos-hotkey-app-switcher.enable = true;
               local.t3code = {
                 enable = true;
