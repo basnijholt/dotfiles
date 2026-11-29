@@ -38,20 +38,6 @@ class PlistTests(unittest.TestCase):
             self.assertIsNone(tamper_lock.parse_first_bool([], key))
             self.assertIsNone(tamper_lock.parse_first_bool([{}], key))
 
-    def test_external_displays(self):
-        entries = [
-            {"IORegistryEntryID": 1, "Transport": None},  # built-in Retina
-            {"IORegistryEntryID": 2, "Transport": {"Upstream": "DP", "Downstream": "DP"}},
-            {"IORegistryEntryID": 3, "Transport": {"Upstream": "HDMI", "Downstream": "HDMI"}},
-            {"IORegistryEntryID": 4, "Transport": {"Upstream": "Internal", "Downstream": "DP"}},
-            {"IORegistryEntryID": 5, "Transport": {"Upstream": "DP", "Downstream": "Embedded"}},
-            {"IORegistryEntryID": 6, "Transport": {}},
-            {"IORegistryEntryID": 7, "Transport": "DP"},
-        ]
-        self.assertEqual(tamper_lock.parse_external_displays(entries), frozenset({2, 3}))
-        self.assertEqual(tamper_lock.parse_external_displays([]), frozenset())
-        self.assertIsNone(tamper_lock.parse_external_displays(None))
-
     @patch("subprocess.check_output")
     def test_ioreg_reads_plist(self, output):
         entries = [{"AppleClamshellState": True}]
@@ -73,11 +59,10 @@ class PlistTests(unittest.TestCase):
 
 
 class TransitionTests(unittest.TestCase):
-    ready = tamper_lock.HardwareState(screen_locked=False, lid_closed=True, ac_connected=True, external_displays=frozenset())
+    ready = tamper_lock.HardwareState(screen_locked=False, lid_closed=True, ac_connected=True)
     opened = replace(ready, lid_closed=False)
     unplugged = replace(ready, ac_connected=False)
-    display = replace(ready, external_displays=frozenset({10}))
-    changed = replace(display, lid_closed=False, ac_connected=False)
+    changed = replace(ready, lid_closed=False, ac_connected=False)
 
     def test_edges(self):
         for prev, curr, reason in (
@@ -86,10 +71,6 @@ class TransitionTests(unittest.TestCase):
             (self.opened, self.opened, None),
             (self.ready, self.unplugged, "AC power disconnected"),
             (self.unplugged, self.unplugged, None),
-            (self.ready, self.display, "external display attached"),
-            (self.display, self.display, None),
-            (self.display, self.ready, None),  # detach isn't an attachment
-            (self.display, replace(self.display, external_displays=frozenset({20})), "external display attached"),
         ):
             with self.subTest(prev=prev, curr=curr):
                 self.assertEqual(tamper_lock.evaluate_transition(prev, curr), (curr, reason))
@@ -105,11 +86,11 @@ class TransitionTests(unittest.TestCase):
 
     def test_transient_missing_fields(self):
         for prev in (self.ready, self.changed):
-            curr = replace(prev, lid_closed=None, ac_connected=None, external_displays=None)
+            curr = replace(prev, lid_closed=None, ac_connected=None)
             tracked, reason = tamper_lock.evaluate_transition(prev, curr)
             self.assertEqual((tracked, reason), (prev, None))
             self.assertEqual(tamper_lock.evaluate_transition(tracked, prev), (prev, None))
-        unknown = replace(self.ready, lid_closed=None, ac_connected=None, external_displays=None)
+        unknown = replace(self.ready, lid_closed=None, ac_connected=None)
         self.assertEqual(tamper_lock.evaluate_transition(unknown, self.changed), (self.changed, None))
 
 
