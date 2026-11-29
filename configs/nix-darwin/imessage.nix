@@ -20,6 +20,39 @@ let
     install -m 0755 bridge/mautrix-imessage-arm64 "$out/bin/mautrix-imessage"
     install -m 0644 bridge/libolm.3.dylib "$out/bin/libolm.3.dylib"
   '';
+  age = lib.getExe pkgs.age;
+  yq = lib.getExe pkgs.yq-go;
+  # Deep-merge YAML (JSON is YAML) files in order. Resetting node styles keeps
+  # yq from turning nulls into '' when a merged map is flow style; strings that
+  # need quotes stay quoted.
+  mergeYaml = "${yq} eval-all --input-format yaml --output-format yaml '(. as $item ireduce ({}; . * $item)) | ... style=\"\"'";
+  # Non-secret settings layered over the example config shipped with the pinned bridge.
+  settings = {
+    homeserver = {
+      address = "https://mindroom.chat";
+      websocket_proxy = "wss://mindroom.chat";
+      domain = "mindroom.chat";
+    };
+    bridge = {
+      user = "@basnijholt:mindroom.chat";
+      personal_filtering_spaces = true;
+      encryption = {
+        allow = true;
+        default = true;
+        require = true;
+        allow_key_sharing = true;
+      };
+    };
+    logging.min_level = "info";
+  };
+  baseConfig = pkgs.runCommand "mautrix-imessage-config-base.yaml" { nativeBuildInputs = [ pkgs.unzip ]; } ''
+    unzip -p ${bridgeArchive} example-config.yaml > example-config.yaml
+    ${mergeYaml} example-config.yaml ${pkgs.writeText "settings.json" (builtins.toJSON settings)} > "$out"
+  '';
+  # YAML fragment with appservice.as_token, appservice.hs_token and bridge.login_shared_secret,
+  # encrypted to the recipients in secrets/secrets.nix.
+  secretsFile = ./secrets/imessage-bridge-secrets.yaml.age;
+  user = lib.escapeShellArg config.system.primaryUser;
 in
 {
   # Keep the executable path stable for macOS privacy permissions.
@@ -32,6 +65,34 @@ in
         /bin/mv -f "${stateDir}/.$name.new" "${stateDir}/$name"
       fi
     done
+
+    # The bridge rewrites config.yaml on start, so compare parsed YAML and only
+    # replace it, and restart the bridge, when the settings actually change.
+    # Each step is checked on its own so a failed decryption can never install
+    # a config without tokens.
+    (
+      umask 077
+      cfg="${stateDir}/config.yaml"
+      secrets=$(/usr/bin/mktemp "${stateDir}/.secrets.yaml.XXXXXX")
+      tmp=$(/usr/bin/mktemp "${stateDir}/.config.yaml.XXXXXX")
+      trap '/bin/rm -f "$secrets" "$tmp"' EXIT
+      if ${age} --decrypt -i /etc/ssh/ssh_host_ed25519_key ${secretsFile} > "$secrets" \
+        && ${yq} -e '[.appservice.as_token, .appservice.hs_token, .bridge.login_shared_secret] | all_c(tag == "!!str" and length > 0)' "$secrets" > /dev/null \
+        && ${mergeYaml} ${baseConfig} "$secrets" > "$tmp"; then
+        normalize() { ${yq} -o=json -I=0 'sort_keys(..)' "$1"; }
+        if ! [ -f "$cfg" ] || [ "$(normalize "$tmp")" != "$(normalize "$cfg" 2>/dev/null)" ]; then
+          /usr/sbin/chown ${user}:staff "$tmp"
+          /bin/mv -f "$tmp" "$cfg"
+          echo "mautrix-imessage: updated config.yaml, restarting the bridge" >&2
+          uid=$(/usr/bin/id -u ${user})
+          if /bin/launchctl print "gui/$uid/org.nixos.imessage" > /dev/null 2>&1; then
+            /bin/launchctl kickstart -k "gui/$uid/org.nixos.imessage"
+          fi
+        fi
+      else
+        echo "mautrix-imessage: WARNING: could not render config.yaml, keeping the existing one" >&2
+      fi
+    )
   '';
 
   launchd.user.agents.imessage.serviceConfig = {

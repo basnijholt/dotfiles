@@ -27,10 +27,11 @@ nixswitch
 ```
 
 The always-on M2 imports imessage.nix to install a pinned official bridge and run it as a user LaunchAgent.
-Its private config.yaml and database live in ~/Library/Application Support/mautrix-imessage/ and stay outside the Nix store.
-This Mac's existing configuration targets @basnijholt:mindroom.chat and requires encrypted Matrix rooms.
-Set bridge.login_shared_secret to appservice in the private config.yaml so messages sent from your Apple devices also appear as your Matrix user; the server registration allows only @basnijholt:mindroom.chat for this login.
-On a replacement Mac, securely copy config.yaml to the same directory with mode 0600; its tokens must match configs/nixos/hosts/hetzner-matrix/secrets/imessage-appservice-env.age.
+Its database and config.yaml live in ~/Library/Application Support/mautrix-imessage/, outside the Nix store.
+Activation generates config.yaml from the pinned bridge's example-config.yaml, the settings in imessage.nix, and secrets/imessage-bridge-secrets.yaml.age, then installs it with mode 0600.
+The bridge rewrites config.yaml on start, so activation compares parsed YAML and only replaces the file and restarts the bridge when a setting changed; edit imessage.nix, not config.yaml.
+The secret is a YAML fragment with appservice.as_token and appservice.hs_token, which must match configs/nixos/hosts/hetzner-matrix/secrets/imessage-appservice-env.age, and bridge.login_shared_secret, which is as_token: plus the double-puppet as_token from doublepuppet-appservice-env.age.
+Rotate or edit it with cd secrets && nix run github:ryantm/agenix -- -e imessage-bridge-secrets.yaml.age, then switch; activation decrypts it with the Mac's SSH host key, so a replacement Mac needs its host key added to secrets/secrets.nix and the file rekeyed with agenix -r.
 
 Apply the Mac configuration with sudo darwin-rebuild switch --flake "path:$HOME/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m2" and apply the server configuration under configs/nixos/hosts/hetzner-matrix too.
 Grant Full Disk Access to /Users/basnijholt/Library/Application Support/mautrix-imessage/mautrix-imessage in System Settings and allow Messages automation and Contacts access when prompted.
