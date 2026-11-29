@@ -1,9 +1,10 @@
 # Wi-Fi watchdog: the pi4 has no Ethernet, and NetworkManager stops
 # autoconnecting for good once an activation fails with "asking for new
-# secrets" on a headless host (no secret agent answers, so the profile is
-# blocked until a secret agent registers or NM restarts). That kept the pi4, and with it the NAS's
-# Tang/ZFS unlock, offline for days. Ping the gateway (or the NAS) and escalate:
-# reconnect, then toggle the radio, then reload brcmfmac, then reboot.
+# secrets" on a headless host: no secret agent answers, so the profile
+# stays blocked until one registers or NM restarts. That kept the pi4, and
+# with it the NAS's Tang/ZFS unlock, offline for days. Ping the gateway
+# (or the NAS) and escalate: reconnect, then toggle the radio, then reload
+# brcmfmac, then reboot.
 { lib, pkgs, ... }:
 
 let
@@ -72,11 +73,11 @@ let
 
       if [ "$down" -ge 12 ] && [ ! -e "$run/reloaded-module" ]; then
         touch "$run/reloaded-module"
-        # brcmfmac_wcc (newer kernels) holds a reference to brcmfmac.
-        if [ -d /sys/module/brcmfmac_wcc ]; then
-          act modprobe -r brcmfmac_wcc
-        fi
+        # Vendor modules (brcmfmac_wcc/_cyw/_bca on newer kernels) hold brcmfmac.
         if [ -d /sys/module/brcmfmac ]; then
+          for holder in /sys/module/brcmfmac/holders/*; do
+            if [ -e "$holder" ]; then act modprobe -r "''${holder##*/}"; fi
+          done
           act modprobe -r brcmfmac
         fi
         sleep 5
