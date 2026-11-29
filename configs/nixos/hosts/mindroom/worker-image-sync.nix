@@ -7,7 +7,7 @@ let
   common = ''
     shopt -s -o errexit nounset pipefail
     export LC_ALL=C GIT_NO_LAZY_FETCH=1
-    if [[ -n ''${INVOCATION_ID:-} || ''${1:-} == --systemd ]]; then
+    if [[ ''${1:-} == --systemd ]]; then
       unset MINDROOM_SYNC_STATE_DIR MINDROOM_SYNC_REPO MINDROOM_SYNC_DOCS_DIR MINDROOM_SYNC_BASE_IMAGE MINDROOM_SYNC_REGISTRY
     fi
     state="''${MINDROOM_SYNC_STATE_DIR:-${stateDir}}"
@@ -126,7 +126,7 @@ let
       if [[ $# == 2 ]]; then docker tag "$2" "$docs_image"; fi
     } 8<"$state"
     sync_pass() {
-      local tag version base_id docs_id dockerfile="" digest from_count did_local=0
+      local tag version base_id docs_id dockerfile="" digest from_count
       inspect_image
       if exact_docs; then return 0; fi
       if labels_match && [[ -n $image_base_id ]] && base_id=$(id_of "$image_base_id") && [[ $base_id == "$image_base_id" ]]; then
@@ -152,14 +152,13 @@ let
             -f local/instances/deploy/Dockerfile.mindroom -t "$base_stage" - || {
               # A failed archive can still leave a tag if Docker built the partial context.
               if [[ ''${PIPESTATUS[2]} == 0 ]]; then own_ref "$base_stage"; fi
-              return 70
+              return 1
             }
         own_ref "$base_stage"
         at_target || return 0
         if ! base_id=$(id_of "$base_stage") || ! protocol_matches "$base_id"; then
           log 'local image has wrong or unknown protocol'; return 1
         fi
-        did_local=1
       fi
       printf '%s' "$dockerfile" | sed "s|^FROM mindroom:dev$|FROM $base_stage|" | docker_build -f - -t "$docs_stage" \
         --label "org.mindroom.source-sha=$target_sha" --label "org.mindroom.protocol-version=$target_protocol" \
@@ -168,7 +167,6 @@ let
       docs_id=$(id_of "$docs_stage") || return 1
       protocol_matches "$docs_id" || { log 'docs image has wrong or unknown protocol'; return 1; }
       promote "$base_id" "$docs_id" || return "$?"
-      if (( did_local )); then docker builder prune -f --keep-storage=30GB || true; fi
     }
 
     exec 9>>"$state/sync.lock"
@@ -177,7 +175,6 @@ let
       read_snapshot || { [[ $? == 1 ]] && exit 0; exit 1; }
       wanted=$snapshot rc=0
       ( owned_refs=(); trap cleanup EXIT; sync_pass ) || rc=$?
-      if [[ $rc == 70 ]]; then exit 1; fi # A failed local build is terminal for this job.
       read_snapshot || { [[ $? == 1 ]] && exit 0; exit 1; }
       if [[ $rc != 75 && $snapshot == "$wanted" ]]; then exit "$rc"; fi
     done
@@ -220,7 +217,7 @@ in
       Slice = "${slice}.slice";
       Nice = 15;
       IOSchedulingClass = "idle";
-      TimeoutStartSec = "20min";
+      TimeoutStartSec = "60min";
     };
   };
   systemd.timers.mindroom-worker-image-sync = {
