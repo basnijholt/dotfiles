@@ -92,18 +92,20 @@ let
 
     # Hourly watchdogs re-fail every run while one backup stays stale, which
     # sent 24 identical pushes a day. Fingerprint this run's own output,
-    # minus OK lines and digits (ages, dates, PIDs), and skip the push when
-    # it matches the last alert for this unit within the repeat window. Any
-    # new or different failure line changes the fingerprint and alerts.
+    # minus OK lines and numbers (ages, dates, PIDs) but keeping exit codes
+    # (status=N, code N), and skip the push when it matches the last alert
+    # for this unit within the repeat window. Any new or different failure
+    # line changes the fingerprint and alerts. If the journal can't be read,
+    # always alert and keep no state, so a blind read never hides a failure.
     invocation="$(${pkgs.systemd}/bin/systemctl show -p InvocationID --value "$unit" || true)"
-    if [ -n "$invocation" ] && [ -n "''${STATE_DIRECTORY:-}" ]; then
+    if [ -n "$invocation" ] && [ -n "''${STATE_DIRECTORY:-}" ] \
+      && run_log="$(${pkgs.systemd}/bin/journalctl _SYSTEMD_INVOCATION_ID="$invocation" -o cat --no-pager 2>/dev/null)"; then
       fingerprint="$(
-        ${pkgs.systemd}/bin/journalctl _SYSTEMD_INVOCATION_ID="$invocation" -o cat --no-pager 2>/dev/null \
-          | ${pkgs.gnugrep}/bin/grep -v '^OK ' \
-          | ${pkgs.coreutils}/bin/tr -d '0-9' \
+        printf '%s\n' "$run_log" \
+          | { ${pkgs.gnugrep}/bin/grep -v '^OK ' || true; } \
+          | ${pkgs.gnused}/bin/sed -E 's/(status=[0-9]+|code[ =][0-9]+)|[0-9]+/\1/g' \
           | ${pkgs.coreutils}/bin/sha256sum \
-          | ${pkgs.coreutils}/bin/cut -d' ' -f1 \
-          || true
+          | ${pkgs.coreutils}/bin/cut -d' ' -f1
       )"
       state="$STATE_DIRECTORY/$unit"
       now="$(${pkgs.coreutils}/bin/date +%s)"
