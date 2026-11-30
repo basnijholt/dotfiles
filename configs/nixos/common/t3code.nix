@@ -29,6 +29,7 @@ in
     systemd.user.services.t3code = {
       enable = true;
       description = "T3 Code server (AI coding agent web GUI)";
+      unitConfig.ConditionUser = "basnijholt";
       wantedBy = [ "default.target" ];
       environment = {
         PATH = lib.mkForce "${bunBin}:${systemBin}";

@@ -15,6 +15,7 @@
 
   systemd.user.services.deck = {
     description = "Stream Deck + XL daemon";
+    unitConfig.ConditionUser = "basnijholt";
     wantedBy = [ "default.target" ];
     # fc-match finds the emoji and text fonts; without it every icon is a box.
     path = [ pkgs.ddcutil pkgs.fontconfig ];

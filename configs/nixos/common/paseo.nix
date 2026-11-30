@@ -23,6 +23,7 @@ in
   config = lib.mkIf cfg.enable {
     systemd.user.services.paseo = {
       description = "Paseo daemon (AI coding agent web GUI)";
+      unitConfig.ConditionUser = "basnijholt";
       wantedBy = [ "default.target" ];
       environment = {
         PATH = lib.mkForce "${bunBin}:${systemBin}";
