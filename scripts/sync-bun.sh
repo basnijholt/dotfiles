@@ -18,3 +18,8 @@ packages=(
     @getpaseo/cli@latest
 )
 bun install -g "${packages[@]}"
+
+# bun pm cache rm needs the package.json maintained by the global install.
+if [ -f "$BUN_INSTALL/install/global/package.json" ]; then
+    (cd "$BUN_INSTALL/install/global" && bun pm cache rm)
+fi
