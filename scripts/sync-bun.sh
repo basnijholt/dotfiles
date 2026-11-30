@@ -16,6 +16,7 @@ packages=(
     @anthropic-ai/claude-code@latest
     t3@latest
     @getpaseo/cli@latest
+    @deepseek-ai/dsh@latest
 )
 bun install -g "${packages[@]}"
 
