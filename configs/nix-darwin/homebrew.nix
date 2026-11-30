@@ -23,6 +23,7 @@
     extraConfig = ''
       brew "hashicorp/tap/terraform", trusted: true
       cask "basnijholt/tap/agent-cli", trusted: true # AI agent CLI
+      cask "mindroom-ai/tap/mindroom-chat", trusted: true # MindRoom chat
     '';
 
     # CLI Tools (Part 1)
@@ -213,6 +214,7 @@
     taps = [
       "hashicorp/tap" # For Terraform
       "basnijholt/tap" # For agent-cli
+      "mindroom-ai/tap" # For MindRoom chat
     ];
   };
 }
