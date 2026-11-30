@@ -13,6 +13,7 @@
     ../../optional/wake-on-lan.nix
     ../../optional/nfs-docker.nix
     ../../optional/zfs-replication-source.nix
+    ../../optional/zfs-disk-alert.nix
 
     # Host-specific modules (Tier 3)
     ./boot.nix
@@ -31,6 +32,16 @@
     ./slurm.nix
     ./streamdeck.nix
   ];
+
+  # Leave headroom for build and snapshot churn on the ~3.5 TB zroot pool.
+  local.zfsDiskAlert = {
+    warnGiB = 350;
+    critGiB = 150;
+    recoverMarginGiB = 50;
+  };
+
+  # Poll only on bare metal; test VM pools are below the critical threshold.
+  systemd.timers.disk-space-alert.unitConfig.ConditionVirtualization = false;
 
   local.wakeOnLan.interface = "enp5s0";
   local.zfsReplicationSource.nasPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFf8RpaZe1lGYuLI9ASLGLd6zNlkhIlRXK8hpuXiq+Os nas-replication-pc";
