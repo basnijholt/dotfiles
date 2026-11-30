@@ -20,6 +20,6 @@ packages=(
 bun install -g "${packages[@]}"
 
 # bun pm cache rm needs the package.json maintained by the global install.
-if [ -d "$BUN_INSTALL/install/global" ]; then
+if [ -f "$BUN_INSTALL/install/global/package.json" ]; then
     (cd "$BUN_INSTALL/install/global" && bun pm cache rm)
 fi
