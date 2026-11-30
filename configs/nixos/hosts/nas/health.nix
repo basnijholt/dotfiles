@@ -9,6 +9,9 @@ let
   ntfyUrl = "http://192.168.1.6:8089/nas-alerts";
   ntfyPriority = "high";
   heartbeatUrlFile = "/etc/nas-heartbeat-url";
+  # An hourly check that keeps failing for the same reason alerts again only
+  # this often. A different failure alerts right away.
+  repeatAlertSeconds = 12 * 3600;
 
   nasHealthAlert = pkgs.writeShellScriptBin "nas-health-alert" ''
         set -euo pipefail
@@ -76,13 +79,47 @@ let
           -H ${lib.escapeShellArg "Priority: ${ntfyPriority}"} \
           --data-binary "$ntfy_body" \
           ${lib.escapeShellArg ntfyUrl} >/dev/null \
-          || ${pkgs.util-linux}/bin/logger -t nas-health-alert -- "failed to send ntfy alert"
+          || {
+            ${pkgs.util-linux}/bin/logger -t nas-health-alert -- "failed to send ntfy alert"
+            exit 1
+          }
   '';
 
   alertFailedUnit = pkgs.writeShellScript "nas-health-alert-failed-unit" ''
     set -euo pipefail
 
     unit="''${1:-unknown-unit}"
+
+    # Hourly watchdogs re-fail every run while one backup stays stale, which
+    # sent 24 identical pushes a day. Fingerprint this run's own output,
+    # minus OK lines and digits (ages, dates, PIDs), and skip the push when
+    # it matches the last alert for this unit within the repeat window. Any
+    # new or different failure line changes the fingerprint and alerts.
+    invocation="$(${pkgs.systemd}/bin/systemctl show -p InvocationID --value "$unit" || true)"
+    if [ -n "$invocation" ] && [ -n "''${STATE_DIRECTORY:-}" ]; then
+      fingerprint="$(
+        ${pkgs.systemd}/bin/journalctl _SYSTEMD_INVOCATION_ID="$invocation" -o cat --no-pager 2>/dev/null \
+          | ${pkgs.gnugrep}/bin/grep -v '^OK ' \
+          | ${pkgs.coreutils}/bin/tr -d '0-9' \
+          | ${pkgs.coreutils}/bin/sha256sum \
+          | ${pkgs.coreutils}/bin/cut -d' ' -f1 \
+          || true
+      )"
+      state="$STATE_DIRECTORY/$unit"
+      now="$(${pkgs.coreutils}/bin/date +%s)"
+      last_fingerprint=""
+      last_sent=0
+      if [ -f "$state" ]; then
+        read -r last_fingerprint last_sent < "$state" || true
+      fi
+      if [ "$fingerprint" = "$last_fingerprint" ] \
+        && [ $((now - last_sent)) -lt ${toString repeatAlertSeconds} ]; then
+        ${pkgs.util-linux}/bin/logger -t nas-health-alert -- \
+          "$unit failed again for the same reason; alert suppressed until $((last_sent + ${toString repeatAlertSeconds}))"
+        exit 0
+      fi
+    fi
+
     {
       echo "Unit failed: $unit"
       echo
@@ -90,6 +127,12 @@ let
       echo
       ${pkgs.systemd}/bin/journalctl -u "$unit" -n 120 --no-pager || true
     } | ${nasHealthAlert}/bin/nas-health-alert -s "NAS unit failed: $unit"
+
+    # Only a delivered alert starts the repeat window; nas-health-alert exits
+    # nonzero when ntfy refused it, so set -e skips this.
+    if [ -n "''${state:-}" ]; then
+      echo "$fingerprint $now" > "$state"
+    fi
   '';
 
   incus = "${config.virtualisation.incus.package}/bin/incus";
@@ -233,6 +276,8 @@ in
       # Keep systemd's escaped instance intact. %I unescapes hyphens into
       # slashes and turns nas-replicate-hp.service into a nonexistent unit.
       ExecStart = "${alertFailedUnit} %i";
+      # Shared by every instance; one fingerprint file per failed unit.
+      StateDirectory = "nas-health-alert";
     };
   };
 

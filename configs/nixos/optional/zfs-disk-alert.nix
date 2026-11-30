@@ -34,14 +34,6 @@ let
     free_gib="$(${pkgs.gawk}/bin/awk -v a="$avail" -v g="$gib" 'BEGIN { printf "%.1f", a / g }')"
     total_gib="$(${pkgs.gawk}/bin/awk -v a="$total" -v g="$gib" 'BEGIN { printf "%.0f", a / g }')"
 
-    if [ "$avail" -lt $((${toString cfg.critGiB} * gib)) ]; then
-      level=crit
-    elif [ "$avail" -lt $((${toString cfg.warnGiB} * gib)) ]; then
-      level=warn
-    else
-      level=ok
-    fi
-
     state="$STATE_DIRECTORY/state"
     last_level=ok
     last_sent=0
@@ -49,6 +41,26 @@ let
       read -r last_level last_sent < "$state" || true
     fi
     now="$(${pkgs.coreutils}/bin/date +%s)"
+
+    # Leaving a level needs ${toString cfg.recoverMarginGiB} GiB more than entering it, so a pool
+    # sitting right at a threshold doesn't flap low/recovered every 10 min.
+    margin=$((${toString cfg.recoverMarginGiB} * gib))
+    crit_limit=$((${toString cfg.critGiB} * gib))
+    warn_limit=$((${toString cfg.warnGiB} * gib))
+    if [ "$last_level" = crit ]; then
+      crit_limit=$((crit_limit + margin))
+    fi
+    if [ "$last_level" != ok ]; then
+      warn_limit=$((warn_limit + margin))
+    fi
+
+    if [ "$avail" -lt "$crit_limit" ]; then
+      level=crit
+    elif [ "$avail" -lt "$warn_limit" ]; then
+      level=warn
+    else
+      level=ok
+    fi
 
     send=0
     if [ "''${1:-}" = "--test" ]; then
@@ -104,6 +116,11 @@ in
       type = lib.types.ints.positive;
       default = 3;
       description = "Free GiB below which to send an urgent alert.";
+    };
+    recoverMarginGiB = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 2;
+      description = "Extra free GiB needed above a threshold before its alert counts as recovered.";
     };
   };
 
