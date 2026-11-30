@@ -93,6 +93,8 @@
     NSGlobalDomain = {
       # Tap to click, also for the login screen and other users
       "com.apple.mouse.tapBehavior" = 1;
+      # Swipe between pages with two fingers
+      AppleEnableSwipeNavigateWithScrolls = true;
     };
     trackpad = {
       # Enable tap to click
