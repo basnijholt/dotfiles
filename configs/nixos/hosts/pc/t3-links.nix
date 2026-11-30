@@ -15,8 +15,10 @@ let
   ntfyUrl = "http://100.64.0.28:8089/homelab";
 in
 {
+  # User managers for other accounts (e.g. nas-replication) would otherwise start these units.
   systemd.user.services.sync-t3 = {
     description = "Renew the links between the T3 Code hosts";
+    unitConfig.ConditionUser = "basnijholt";
     onFailure = [ "sync-t3-alert.service" ];
     environment.PATH = lib.mkForce "${homeDir}/.bun/bin:/run/current-system/sw/bin";
     serviceConfig.Type = "oneshot";
@@ -38,6 +40,7 @@ in
 
   systemd.user.services.sync-t3-alert = {
     description = "Tell ntfy that renewing the T3 Code links failed";
+    unitConfig.ConditionUser = "basnijholt";
     serviceConfig.Type = "oneshot";
     script = ''
       ${pkgs.curl}/bin/curl -fsS -H "Title: T3 links on pc" -H "Tags: warning" \
@@ -48,6 +51,7 @@ in
 
   # In the afternoon, when the Macs are likely awake
   systemd.user.timers.sync-t3 = {
+    unitConfig.ConditionUser = "basnijholt";
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnCalendar = "*-*-* 14:00";
