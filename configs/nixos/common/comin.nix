@@ -125,6 +125,16 @@ in
       fi
     '';
 
+    # comin advances its own profile; update the legacy one so GC can prune old generations.
+    nix-gc.preStart = lib.mkIf config.nix.gc.automatic ''
+      profile=/nix/var/nix/profiles/system
+      if [ -L "$profile" ] && [ -e /nix/var/nix/profiles/system-profiles/comin ] &&
+        current="$(${pkgs.coreutils}/bin/readlink -e /run/current-system)" &&
+        [ "$(${pkgs.coreutils}/bin/readlink -f "$profile")" != "$current" ]; then
+        ${config.nix.package}/bin/nix-env -p "$profile" --set "$current"
+      fi
+    '';
+
     # comin can stay systemd-active while a saturated machine prevents it from
     # making progress. Watch metrics progress instead of only service state.
     comin-watchdog = {
