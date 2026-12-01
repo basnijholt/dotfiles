@@ -34,14 +34,19 @@
 
           for tree in "$PWD"/*; do
             [[ ! -L $tree && -d $tree ]] || continue
+            [[ ! -L $tree/.venv && -d $tree/.venv ]] ||
+              [[ ! -L $tree/node_modules && -d $tree/node_modules ]] || continue
             recent=$(cd -P -- "$tree" && [[ $PWD == "$tree" ]] &&
               find . -name .git -prune -o -mmin -1440 -printf x -quit) || continue
             [[ -z $recent ]] || continue
 
-            # Only readable cwds are visible to this unprivileged service.
-            while IFS= read -r -d "" cwd; do
-              [[ $cwd != "$tree" && $cwd != "$tree/"* ]] || continue 2
-            done < <(readlink -z -- /proc/[0-9]*/cwd 2>/dev/null)
+            # Skip trees referenced by a readable process cwd or command-line argument.
+            while IFS= read -r -d "" entry; do
+              [[ $entry != "$tree" && $entry != "$tree/"* ]] || continue 2
+            done < <(
+              readlink -z -- /proc/[0-9]*/cwd 2>/dev/null || :
+              cat -- /proc/[0-9]*/cmdline </dev/null 2>/dev/null
+            )
 
             cd -P -- "$tree" || continue
             [[ $PWD == "$tree" ]] || continue
