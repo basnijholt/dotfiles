@@ -186,9 +186,11 @@ from `configs/nixos` and commit the updated `flake.lock` before deploying this
 configuration.
 
 Caddy discards push access logs (`output discard`). Sygnal also disables access
-logs and records only `ERROR` logs scrubbed of identifiers.
+logs and uses `ERROR`-level logging with best-effort scrubbing of recognized
+identifiers.
 
-After SSHing into the host, inspect the localhost-only aggregate metrics:
+Aggregate metrics are published on the host loopback interface (not exposed
+publicly). After SSHing into the host, inspect them with:
 
 ```bash
 curl -s http://127.0.0.1:8000/metrics | grep -E '^(mindroom_sygnal_|sygnal_)'
