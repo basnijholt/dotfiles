@@ -197,7 +197,6 @@
           "1password" # Password manager
           "google-chrome" # Web browser
           "mullvad-vpn" # VPN client
-          "nordvpn" # VPN client
           "signal" # Secure messenger
           "tor-browser" # Private browser
           "zoom" # Video conferencing
