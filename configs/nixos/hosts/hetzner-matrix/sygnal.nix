@@ -7,6 +7,11 @@ in
 {
   services.mindroom-sygnal = {
     enable = true;
+    logLevel = "ERROR";
+    accessLog = false;
+    xForwardedFor = false;
+    privacyFilter = true;
+    metrics.prometheus.enable = true;
     extraRestartTriggers = [
       config.age.secrets.sygnal-env.file
       config.age.secrets.sygnal-apns-key.file

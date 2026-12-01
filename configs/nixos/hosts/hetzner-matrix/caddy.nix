@@ -45,6 +45,14 @@ in
   services.caddy = {
     enable = true;
 
+    # Proxy failures use a separate error logger that includes the request IP.
+    globalConfig = ''
+      log push_requests {
+        include http.log.access.push_requests http.log.error.push_requests
+        output discard
+      }
+    '';
+
     # Primary domain website + Matrix API + Matrix well-known
     virtualHosts."${siteDomain}" = {
       logFormat = redactedAccessLogFormat siteDomain;
@@ -147,7 +155,10 @@ in
 
     # Matrix push gateway for native mobile clients.
     virtualHosts."${pushDomain}" = {
+      logFormat = "output discard";
       extraConfig = ''
+        log_name push_requests
+
         # AGPL-3.0 section 13 source offer for Sygnal v0.17.0 + mindroom-sygnal.
         @sourceOffer {
           method GET HEAD
@@ -161,6 +172,16 @@ in
             Corresponding source:
             - Sygnal v0.17.0: https://github.com/element-hq/sygnal/tree/v0.17.0
             - mindroom-sygnal: https://github.com/mindroom-ai/mindroom-sygnal/tree/${mindroom-sygnal.rev}
+
+            Privacy & logging:
+            This stateless relay has no database, HTTP access logs, or per-push
+            delivery logs. It retains no device tokens, Matrix IDs, message
+            content, or homeserver IPs.
+            Sygnal error logs are scrubbed of identifiers. Localhost-only aggregate
+            metrics (push totals and 24h/7d active-device counts) reset on restart.
+            Active-device counts use an ephemeral RAM-only key.
+            Policy: https://docs.mindroom.chat/privacy#push-notifications
+            Deployment config: https://github.com/basnijholt/dotfiles/tree/main/configs/nixos/hosts/hetzner-matrix
             EOF
           }
         }
