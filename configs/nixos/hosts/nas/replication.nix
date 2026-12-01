@@ -14,6 +14,16 @@ let
     zfs
   ];
 
+  # Drop when nixpkgs ships sanoid > 2.3.0.
+  syncoidBookmarkFix = pkgs.sanoid.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [
+      (pkgs.fetchpatch {
+        url = "https://github.com/jimsalterjrs/sanoid/commit/89d3cbcda381f3ddbceea66913b7d7a62af42841.patch";
+        hash = "sha256-cF0RXuNGJKN7SFLMGfhhnYpKHA5s0r5jpH/fcRGRXx4=";
+      })
+    ];
+  });
+
   syncoidCommon = [
     "--recursive"
     "--compress=lz4"
@@ -550,7 +560,7 @@ in
       # run as host nas, so with sync snapshots of its own this job would
       # prune the local job's syncoid_nas_ incremental base. A replicated
       # dataset without any snapshot fails the run; sanoid snapshots all of ssd.
-      syncoid ${mkSyncoidSsdArgs} \
+      ${syncoidBookmarkFix}/bin/syncoid ${mkSyncoidSsdArgs} \
         --sendoptions=w \
         --no-sync-snap \
         --create-bookmark \
