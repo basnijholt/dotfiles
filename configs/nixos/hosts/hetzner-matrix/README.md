@@ -181,6 +181,10 @@ Sygnal runs locally in a Podman container and is exposed via:
 
 `https://push.mindroom.chat/_matrix/push/v1/notify`
 
+After the `mindroom-sygnal` privacy PR merges, run `nix flake update mindroom-sygnal`
+from `configs/nixos` and commit the updated `flake.lock` before deploying this
+configuration.
+
 Caddy discards push access logs (`output discard`). Sygnal also disables access
 logs and records only `ERROR` logs scrubbed of identifiers.
 
@@ -190,9 +194,9 @@ After SSHing into the host, inspect the localhost-only aggregate metrics:
 curl -s http://127.0.0.1:8000/metrics | grep -E '^(mindroom_sygnal_|sygnal_)'
 ```
 
-One-time deploy cleanup: delete old `/var/log/caddy/access-push.mindroom.chat*.log`
-files. Historical journald entries and ZFS snapshots rotate out on their normal
-schedules.
+One-time deploy cleanup: delete old `/var/log/caddy/access-push.mindroom.chat*.log*`
+files, including compressed rotations. Historical journald entries and ZFS
+snapshots rotate out on their normal schedules.
 
 Startup is intentionally gated. The `podman-sygnal` unit is skipped when the APNs key or FCM service-account file is empty, any Sygnal secret contains `CHANGE_ME`, or `SYGNAL_APNS_KEY_ID` is missing. The remaining environment variables below must also be present and valid for push notifications to work.
 

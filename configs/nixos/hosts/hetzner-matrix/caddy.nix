@@ -155,6 +155,8 @@ in
 
     # Matrix push gateway for native mobile clients.
     virtualHosts."${pushDomain}" = {
+      # The reverse proxy's "aborting with incomplete response" WARN can log
+      # client IPs outside push_requests; keep the global log level at ERROR.
       logFormat = "output discard";
       extraConfig = ''
         log_name push_requests
@@ -174,12 +176,17 @@ in
             - mindroom-sygnal: https://github.com/mindroom-ai/mindroom-sygnal/tree/${mindroom-sygnal.rev}
 
             Privacy & logging:
-            This stateless relay has no database, HTTP access logs, or per-push
-            delivery logs. It retains no device tokens, Matrix IDs, message
-            content, or homeserver IPs.
-            Sygnal error logs are scrubbed of identifiers. Localhost-only aggregate
-            metrics (push totals and 24h/7d active-device counts) reset on restart.
-            Active-device counts use an ephemeral RAM-only key.
+            This stateless relay uses no database. After the 2026-12-01 privacy
+            rollout, it writes no HTTP access logs or per-push delivery logs.
+            Service errors and permanent upstream FCM error codes are logged at
+            ERROR level through an identifier-scrubbing filter. Historical logs
+            from before the rollout age out on normal host and backup rotation.
+
+            Localhost-only aggregate activity and operational metrics include push
+            counts, counts by status code, process and timing metrics, and rolling
+            24h/7d active-device counts computed with an ephemeral RAM-only key.
+            These metrics expose no user or device identifiers and reset on restart.
+
             Policy: https://docs.mindroom.chat/privacy#push-notifications
             Deployment config: https://github.com/basnijholt/dotfiles/tree/main/configs/nixos/hosts/hetzner-matrix
             EOF
