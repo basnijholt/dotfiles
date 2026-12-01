@@ -147,15 +147,14 @@ in
         useTemplate = [ "nas-default" ];
         recursive = "zfs";
       };
-      # dev-lxc churns tens of GB a day, so nas-default's snapshots filled its
-      # 200 GiB quota. Prune it short (ssd's recursion still snapshots it);
-      # 8 dailies keep a common base for nuc sends up to 7 days apart.
+      # The tank mirror keeps history; three dailies give the NUC a common
+      # replication base through one missed run.
       "ssd/incus/containers/dev-lxc" = {
         useTemplate = [ "nas-default" ];
         autosnap = false; # taken by ssd's recursion
         frequently = 0;
-        hourly = 6;
-        daily = 8;
+        hourly = 0;
+        daily = 3;
         weekly = 0;
         monthly = 0;
       };
