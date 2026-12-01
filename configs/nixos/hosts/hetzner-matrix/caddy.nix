@@ -40,6 +40,7 @@ in
 {
   systemd.tmpfiles.rules = [
     "d /var/www/mindroom 0755 basnijholt users -"
+    "r /var/log/caddy/access-push.mindroom.chat*"
   ];
 
   services.caddy = {
@@ -179,15 +180,19 @@ in
             This stateless relay uses no database. After the 2026-12-01 privacy
             rollout, it writes no HTTP access logs or per-push delivery logs.
             Service errors and permanent upstream FCM error codes are logged at
-            ERROR level through an identifier-scrubbing filter. Historical logs
-            from before the rollout age out on normal host and backup rotation.
+            ERROR level through an identifier-scrubbing filter. Pre-rollout logs
+            in archived system journals and scheduled ZFS snapshots rotate out
+            automatically. Manually held or named backup snapshots persist until
+            manually deleted.
 
             Localhost-only aggregate activity and operational metrics include push
-            counts, counts by status code, process and timing metrics, and rolling
-            24h/7d active-device counts computed with an ephemeral RAM-only key.
-            These metrics expose no user or device identifiers and reset on restart.
+            totals, counts by status code, process and timing metrics, and rolling
+            24h/7d counts of distinct device registrations targeted. The rolling
+            counts use bounded in-memory tracking per platform and an ephemeral
+            RAM-only key. Metrics expose no user or device identifiers and reset
+            on restart.
 
-            Policy: https://docs.mindroom.chat/privacy#push-notifications
+            Policy: https://docs.mindroom.chat/privacy/#push-notifications
             Deployment config: https://github.com/basnijholt/dotfiles/tree/main/configs/nixos/hosts/hetzner-matrix
             EOF
           }
