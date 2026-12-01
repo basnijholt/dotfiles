@@ -553,6 +553,7 @@ in
       syncoid ${mkSyncoidSsdArgs} \
         --sendoptions=w \
         --no-sync-snap \
+        --create-bookmark \
         --delete-target-snapshots \
         --recvoptions=${unmountedReceiveOptions} \
         --sshkey=${nucReplicationKey} \
@@ -562,6 +563,14 @@ in
         --sshoption=ServerAliveInterval=30 \
         --sshoption=ServerAliveCountMax=3 \
         ssd root@192.168.1.2:zroot/backups
+
+      # Keep the newest source bookmark per dataset as an incremental base.
+      older_bookmarks="$(zfs list -H -r -t bookmark -o name -S createtxg ssd \
+        | gawk -F '#' 'NF == 2 && seen[$1]++')"
+      while IFS= read -r bookmark; do
+        [ -n "$bookmark" ] || continue
+        zfs destroy "$bookmark"
+      done <<< "$older_bookmarks"
     '';
     serviceConfig = {
       Type = "oneshot";
