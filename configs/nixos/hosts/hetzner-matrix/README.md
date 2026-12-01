@@ -181,6 +181,27 @@ Sygnal runs locally in a Podman container and is exposed via:
 
 `https://push.mindroom.chat/_matrix/push/v1/notify`
 
+After the `mindroom-sygnal` privacy PR merges, run `nix flake update mindroom-sygnal`
+from `configs/nixos` and commit the updated `flake.lock` before deploying this
+configuration.
+
+Caddy discards push access logs (`output discard`). Sygnal also disables access
+logs and uses `ERROR`-level logging with best-effort scrubbing of recognized
+identifiers.
+
+Aggregate metrics are published on the host loopback interface (not exposed
+publicly). After SSHing into the host, inspect them with:
+
+```bash
+curl -s http://127.0.0.1:8000/metrics | grep -E '^(mindroom_sygnal_|sygnal_)'
+```
+
+On activation and boot, `systemd.tmpfiles` removes old Caddy push access logs
+matching `/var/log/caddy/access-push.mindroom.chat*`, including compressed
+rotations. Archived journals and scheduled ZFS snapshots rotate out automatically.
+Manually held or named snapshots (such as `pre-tuwunel-*` on the NAS) remain
+until manually deleted.
+
 Startup is intentionally gated. The `podman-sygnal` unit is skipped when the APNs key or FCM service-account file is empty, any Sygnal secret contains `CHANGE_ME`, or `SYGNAL_APNS_KEY_ID` is missing. The remaining environment variables below must also be present and valid for push notifications to work.
 
 `sygnal-env.age` should decrypt to:

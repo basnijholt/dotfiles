@@ -40,10 +40,19 @@ in
 {
   systemd.tmpfiles.rules = [
     "d /var/www/mindroom 0755 basnijholt users -"
+    "r /var/log/caddy/access-${pushDomain}*"
   ];
 
   services.caddy = {
     enable = true;
+
+    # Proxy failures use a separate error logger that includes the request IP.
+    globalConfig = ''
+      log push_requests {
+        include http.log.access.push_requests http.log.error.push_requests
+        output discard
+      }
+    '';
 
     # Primary domain website + Matrix API + Matrix well-known
     virtualHosts."${siteDomain}" = {
@@ -147,7 +156,12 @@ in
 
     # Matrix push gateway for native mobile clients.
     virtualHosts."${pushDomain}" = {
+      # The reverse proxy's "aborting with incomplete response" WARN can log
+      # client IPs outside push_requests; keep the global log level at ERROR.
+      logFormat = "output discard";
       extraConfig = ''
+        log_name push_requests
+
         # AGPL-3.0 section 13 source offer for Sygnal v0.17.0 + mindroom-sygnal.
         @sourceOffer {
           method GET HEAD
@@ -161,6 +175,15 @@ in
             Corresponding source:
             - Sygnal v0.17.0: https://github.com/element-hq/sygnal/tree/v0.17.0
             - mindroom-sygnal: https://github.com/mindroom-ai/mindroom-sygnal/tree/${mindroom-sygnal.rev}
+
+            Privacy & logging:
+            Stateless relay with no database. After the 2026-12-01 rollout, HTTP access
+            logs and per-push delivery logs are disabled; only best-effort scrubbed ERROR
+            logs and non-public, ephemeral in-memory aggregate metrics (push totals, status
+            codes, and 24h/7d active-device estimates) are kept.
+
+            Policy: https://docs.mindroom.chat/privacy/#push-notifications
+            Deployment config: https://github.com/basnijholt/dotfiles/tree/main/configs/nixos/hosts/hetzner-matrix
             EOF
           }
         }
