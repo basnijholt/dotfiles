@@ -241,11 +241,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795800388,
-        "narHash": "sha256-/p3pxqsjgpfjGXisB0hF55hqpJogwtuxgZAqIpau4TQ=",
+        "lastModified": 1796155875,
+        "narHash": "sha256-TsoezBbcjL3yI1d4mbZ375KF6QGoldQfyRfxRj8Hzg8=",
         "owner": "mindroom-ai",
         "repo": "mindroom-sygnal",
-        "rev": "74c69700e1c7aef2705e3785e9ed23bf69e756b6",
+        "rev": "d0028d07945ca0755f395ba38dcaff321b65a8c3",
         "type": "github"
       },
       "original": {
