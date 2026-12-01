@@ -35,7 +35,7 @@
           for tree in "$PWD"/*; do
             [[ ! -L $tree && -d $tree ]] || continue
             recent=$(cd -P -- "$tree" && [[ $PWD == "$tree" ]] &&
-              find . \( -name .venv -o -name node_modules -o -name .git \) -prune -o -mmin -1440 -printf x -quit) || continue
+              find . -name .git -prune -o -mmin -1440 -printf x -quit) || continue
             [[ -z $recent ]] || continue
 
             # Only readable cwds are visible to this unprivileged service.
