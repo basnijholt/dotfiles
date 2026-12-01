@@ -177,20 +177,10 @@ in
             - mindroom-sygnal: https://github.com/mindroom-ai/mindroom-sygnal/tree/${mindroom-sygnal.rev}
 
             Privacy & logging:
-            This stateless relay uses no database. After the 2026-12-01 privacy
-            rollout, it writes no HTTP access logs or per-push delivery logs.
-            Service errors and permanent upstream FCM error codes are logged at
-            ERROR level with best-effort scrubbing of recognized identifiers.
-            Pre-rollout logs in archived system journals and scheduled ZFS
-            snapshots rotate out automatically. Manually held or named backup
-            snapshots persist until manually deleted.
-
-            Metrics are published on the host loopback interface (not exposed publicly).
-            Aggregate activity and operational metrics include push totals, counts
-            by status code, process and timing metrics, and rolling 24h/7d counts
-            of distinct device registrations targeted. The rolling counts use
-            bounded in-memory tracking per platform and an ephemeral RAM-only key.
-            Metrics expose no user or device identifiers and reset on restart.
+            Stateless relay with no database. After the 2026-12-01 rollout, HTTP access
+            logs and per-push delivery logs are disabled; only best-effort scrubbed ERROR
+            logs and non-public, ephemeral in-memory aggregate metrics (push totals, status
+            codes, and 24h/7d active-device estimates) are kept.
 
             Policy: https://docs.mindroom.chat/privacy/#push-notifications
             Deployment config: https://github.com/basnijholt/dotfiles/tree/main/configs/nixos/hosts/hetzner-matrix
