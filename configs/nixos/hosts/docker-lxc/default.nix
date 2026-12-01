@@ -22,6 +22,12 @@
   # subnet-route SNAT would rewrite its source to the Docker bridge gateway.
   # Keep real 100.64.x sources so Traefik's allowlist sees who is connecting.
   services.tailscale.extraSetFlags = [ "--snat-subnet-routes=false" ];
+  # Stacks publish ports on the Tailscale IP (100.64.0.28), which tailscaled only
+  # assigns after Docker has started its containers at boot. Allow binding to the
+  # not-yet-present address so those containers don't fail with "cannot assign
+  # requested address" and stay down after a reboot.
+  boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" = 1;
+  boot.kernel.sysctl."net.ipv6.ip_nonlocal_bind" = 1;
   hardware.graphics.enable = true;
   services.syncthing.enable = lib.mkForce false;
   virtualisation.docker.daemon.settings.dns = lib.mkForce ["192.168.1.2" "192.168.1.3" "1.1.1.1"];
