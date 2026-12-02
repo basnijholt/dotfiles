@@ -22,7 +22,6 @@ else
   done < /proc/self/mountinfo
 fi
 
-failed=0
 candidates=()
 for worktree in "$root"/*; do
   [[ ! -L $worktree && -d $worktree ]] || continue
@@ -34,13 +33,11 @@ for worktree in "$root"/*; do
   for target in "${mounts[@]}"; do
     [[ $target != "$worktree" && $target != "$worktree/"* ]] || continue 2
   done
-  # GNU find uses a rolling 24-hour window. Preserved mtimes don't hide new ctimes.
-  changed=$(find "$worktree" -ctime -1 -print -quit) || { failed=1; continue; }
-  [[ -z $changed ]] && candidates+=("$worktree")
+  candidates+=("$worktree")
 done
-(( ${#candidates[@]} )) || exit "$failed"
+(( ${#candidates[@]} )) || exit 0
 
-# One snapshot after the age scan. A failed snapshot aborts before any removal.
+# One snapshot before the age scans. A failed snapshot aborts before any removal.
 busy_names=$(lsof -n -P -w -Fn | ROOT="$root" awk '
   BEGIN { prefix = "n" ENVIRON["ROOT"] "/" }
   index($0, prefix) == 1 {
@@ -53,10 +50,14 @@ while IFS= read -r name; do
   [[ -z $name ]] || busy["$name"]=1
 done <<< "$busy_names"
 
+failed=0
 for worktree in "${candidates[@]}"; do
   [[ ! ${busy[${worktree##*/}]+in_use} && ! -L $worktree ]] || continue
   venv="$worktree/.venv"
   [[ ! -L $venv && -d $venv ]] || continue
+  # GNU find uses a rolling 24-hour window. Preserved mtimes don't hide new ctimes.
+  changed=$(find "$worktree" -ctime -1 -print -quit) || { failed=1; continue; }
+  [[ -z $changed ]] || continue
   # Files may be hard-linked to the uv cache. Only chmod directories.
   if find "$venv" -xdev -type d ! -perm -u=w -exec chmod -h u+w -- {} + \
       && rm -rf --one-file-system -- "$venv"; then
