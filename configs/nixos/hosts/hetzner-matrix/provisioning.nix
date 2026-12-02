@@ -25,7 +25,10 @@ in
     googleOAuthClientSecretFile = config.age.secrets.google-oauth-client-secret.path;
     listenHost = "127.0.0.1";
     listenPort = 8776;
-    corsOrigins = [ "https://${chatDomain}" ];
+    corsOrigins = [
+      "https://${chatDomain}"
+      "capacitor://localhost"
+    ];
   };
 
   # Ensure provisioning code checkout exists before provisioning service starts.
