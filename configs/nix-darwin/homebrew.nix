@@ -129,7 +129,7 @@
       "block-goose" # open source AI agent
       "brave-browser" # Web browser
       "cryptomator" # File encryption
-      "cursor" # Cursor editor
+      "grok-build-app" # Grok Build editor (cask renamed from cursor)
       "cyberduck" # FTP client
       "db-browser-for-sqlite" # SQLite browser
       "dropbox" # Cloud storage
