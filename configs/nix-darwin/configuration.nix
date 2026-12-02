@@ -150,6 +150,11 @@
       # Apply trackpad settings without logging out
       ${asUser} /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u
 
+      # Never idle-sleep on AC power, so a plugged-in Mac stays reachable (Ollama,
+      # test runners, SSH) after its display turns off. Display sleep and battery
+      # settings are untouched. Runs after nix-darwin's power settings, so it wins.
+      pmset -c sleep 0
+
       # Don't start Adobe Creative Cloud at login: its broker and Desktop Service sat at
       # 100% CPU for hours on the M5. Opening the app by hand still works.
       launchctl disable "gui/$(id -u -- ${user})/com.adobe.AdobeCreativeCloud"
