@@ -436,26 +436,26 @@ See the output of `dotbins status` below:
 ┏━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┓
 ┃ Tool       ┃ Version(s) ┃ Platforms                             ┃ Last Updated ┃
 ┡━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━┩
-│ atuin      │ 18.23.0    │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ bat        │ 0.26.1     │ linux/amd64, linux/arm64, macos/arm64 │ 323d2h       │
-│ bun        │ bun-v1.4.3 │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ delta      │ 0.20.1     │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ direnv     │ 2.38.2     │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ duf        │ 0.9.1      │ linux/amd64, linux/arm64, macos/arm64 │ 387d5h       │
-│ dust       │ 1.2.6      │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ eza        │ 0.23.5     │ linux/amd64, linux/arm64              │ 100d1h       │
-│ fd         │ 10.5.0     │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ fzf        │ 0.74.5     │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ git-lfs    │ 3.7.1      │ linux/amd64, linux/arm64, macos/arm64 │ 323d2h       │
-│ hyperfine  │ 2.0.0      │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ keychain   │ 3.0.7      │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ lazygit    │ 0.66.1     │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ micromamba │ 2.9.0-0    │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ rg         │ 15.2.0     │ linux/amd64, linux/arm64, macos/arm64 │ 100d1h       │
-│ starship   │ 1.26.0     │ linux/amd64, linux/arm64, macos/arm64 │ 117d7h       │
-│ uv         │ 0.13.0     │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ yazi       │ 26.9.1     │ linux/amd64, linux/arm64, macos/arm64 │ 17d2h        │
-│ zoxide     │ 0.10.0     │ linux/amd64, linux/arm64, macos/arm64 │ 117d7h       │
+│ atuin      │ 18.23.0    │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ bat        │ 0.26.1     │ linux/amd64, linux/arm64, macos/arm64 │ 356d1h       │
+│ bun        │ bun-v1.4.3 │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ delta      │ 0.20.1     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ direnv     │ 2.38.2     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ duf        │ 0.9.1      │ linux/amd64, linux/arm64, macos/arm64 │ 420d4h       │
+│ dust       │ 1.2.6      │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ eza        │ 0.23.5     │ linux/amd64, linux/arm64              │ 133d         │
+│ fd         │ 10.5.0     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ fzf        │ 0.74.5     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ git-lfs    │ 3.7.1      │ linux/amd64, linux/arm64, macos/arm64 │ 356d1h       │
+│ hyperfine  │ 2.0.0      │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ keychain   │ 3.0.7      │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ lazygit    │ 0.66.1     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ micromamba │ 2.9.0-0    │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ rg         │ 15.2.0     │ linux/amd64, linux/arm64, macos/arm64 │ 133d         │
+│ starship   │ 1.26.0     │ linux/amd64, linux/arm64, macos/arm64 │ 150d7h       │
+│ uv         │ 0.13.0     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ yazi       │ 26.9.1     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ zoxide     │ 0.10.0     │ linux/amd64, linux/arm64, macos/arm64 │ 150d7h       │
 └────────────┴────────────┴───────────────────────────────────────┴──────────────┘
 
 
