@@ -7,18 +7,7 @@ root=$PWD
 export LC_ALL=C.UTF-8
 shopt -s dotglob nullglob
 
-candidates=()
-for worktree in "$root"/*; do
-  [[ ! -L $worktree && -d $worktree ]] || continue
-  # lsof escapes backslashes and non-printable characters in paths.
-  [[ $worktree != *\\* && $worktree != *[![:print:]]* ]] || continue
-  [[ -f $worktree/.git || -d $worktree/.git ]] || continue
-  venv="$worktree/.venv"
-  [[ ! -L $venv && -d $venv ]] && candidates+=("$worktree")
-done
-(( ${#candidates[@]} )) || exit 0
-
-# Skip nested mounts, including same-device bind mounts that -xdev cannot see.
+# Skip mounted worktrees and nested mounts, including same-device bind mounts.
 mounts=()
 if [[ $OSTYPE == darwin* ]]; then
   mount_table=$(/sbin/mount)
@@ -33,23 +22,39 @@ else
   done < /proc/self/mountinfo
 fi
 
-# One snapshot for cwd, open fds and mappings. A failed snapshot aborts the run.
-used=$(lsof -n -P -w -Fn | ROOT="$root" awk 'index($0, "n" ENVIRON["ROOT"] "/") == 1')
-declare -A busy=()
-while IFS= read -r path; do
-  path=${path#"n$root/"}
-  [[ -z $path ]] || busy["${path%%/*}"]=1
-done <<< "$used"
-
 failed=0
-for worktree in "${candidates[@]}"; do
-  [[ ! ${busy[${worktree##*/}]+in_use} && ! -L $worktree ]] || continue
+candidates=()
+for worktree in "$root"/*; do
+  [[ ! -L $worktree && -d $worktree ]] || continue
+  # lsof escapes backslashes and non-printable characters in paths.
+  [[ $worktree != *\\* && $worktree != *[![:print:]]* ]] || continue
+  [[ -f $worktree/.git || -d $worktree/.git ]] || continue
+  venv="$worktree/.venv"
+  [[ ! -L $venv && -d $venv ]] || continue
   for target in "${mounts[@]}"; do
-    [[ $target != "$worktree/"* ]] || continue 2
+    [[ $target != "$worktree" && $target != "$worktree/"* ]] || continue 2
   done
   # GNU find uses a rolling 24-hour window. Preserved mtimes don't hide new ctimes.
   changed=$(find "$worktree" -ctime -1 -print -quit) || { failed=1; continue; }
-  [[ -z $changed ]] || continue
+  [[ -z $changed ]] && candidates+=("$worktree")
+done
+(( ${#candidates[@]} )) || exit "$failed"
+
+# One snapshot after the age scan. A failed snapshot aborts before any removal.
+busy_names=$(lsof -n -P -w -Fn | ROOT="$root" awk '
+  BEGIN { prefix = "n" ENVIRON["ROOT"] "/" }
+  index($0, prefix) == 1 {
+    name = substr($0, length(prefix) + 1)
+    sub(/\/.*/, "", name)
+    if (name != "" && !seen[name]++) print name
+  }')
+declare -A busy=()
+while IFS= read -r name; do
+  [[ -z $name ]] || busy["$name"]=1
+done <<< "$busy_names"
+
+for worktree in "${candidates[@]}"; do
+  [[ ! ${busy[${worktree##*/}]+in_use} && ! -L $worktree ]] || continue
   venv="$worktree/.venv"
   [[ ! -L $venv && -d $venv ]] || continue
   # Files may be hard-linked to the uv cache. Only chmod directories.
