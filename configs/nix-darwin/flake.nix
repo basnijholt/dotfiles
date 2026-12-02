@@ -30,6 +30,7 @@
             ./homebrew.nix
             ./t3code.nix
             ./paseo.nix
+            ./worktree-venv-cleanup.nix
             macos-hotkey-app-switcher.darwinModules.default
             ./charge-limit.nix
             ./tamper-lock.nix
