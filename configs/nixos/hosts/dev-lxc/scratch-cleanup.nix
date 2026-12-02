@@ -33,7 +33,7 @@ let
       for root in "''${roots[@]}"; do
         [[ -d "$root" ]] && cd -P -- "$root" && [[ $PWD == "$root" ]] || continue
         for entry in ./*; do
-          case "''${entry#./}" in t3-token*|sem.*) continue ;; esac
+          case "''${entry#./}" in t3-token*|sem.*|.X*-lock) continue ;; esac
           path="$root/''${entry#./}"
           for target in "''${mounts[@]}"; do [[ "$target/" == "$path/"* ]] && continue 2; done
           protected=$(find "$entry" -xdev \( -newerct '1 day ago' -o ! -user "$owner" -o -type s \) -print -quit) || continue
@@ -43,7 +43,7 @@ let
       (( ''${#candidates[@]} )) || exit 0
 
       # Snapshot live paths after the age scan. A process may exit while we read it.
-      prefixes=$(printf '%s/\n' "''${roots[@]}" | sed -E 's@[][\.^$*+?(){}|\\]@\\&@g; s@^@^@')
+      prefixes=$(printf '^%s/\n' "''${roots[@]}")
       mapfile -d "" -t busy < <({
         find /proc/[0-9]*/cwd /proc/[0-9]*/fd -maxdepth 1 -type l -printf '%l\0' 2>/dev/null || true
         sed -nE 's@^([^[:blank:]]+[[:blank:]]+){5}(/.*)$@\2@p' /proc/[0-9]*/maps 2>/dev/null | tr '\n' '\0' || true
@@ -58,7 +58,7 @@ let
           common=$(runuser -u "$owner" -- git -C "$path" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || common=
         fi
         # Only directories need write permission; files may be hard-linked into caches.
-        runuser -u "$owner" -- find "$path" -xdev -type d ! -perm -u=w -exec chmod -h u+w -- {} + 2>/dev/null || true
+        runuser -u "$owner" -- find "$path" -xdev -type d ! -perm -u=w -exec chmod u+w -- {} + 2>/dev/null || true
         runuser -u "$owner" -- rm -rf --one-file-system -- "$path" || { failed=1; continue; }
         printf 'Removed %q\n' "$path"
         [[ -z "$common" ]] || prune["$common"]=1
