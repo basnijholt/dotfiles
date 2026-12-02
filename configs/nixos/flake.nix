@@ -196,6 +196,7 @@
         dev-lxc = mkHost [
           ./hosts/dev-lxc/default.nix
           ./hosts/dev-lxc/t3code.nix
+          ./hosts/dev-lxc/scratch-cleanup.nix
           ./optional/lxc-container.nix
         ];
 
