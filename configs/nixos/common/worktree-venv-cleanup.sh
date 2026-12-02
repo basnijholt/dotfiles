@@ -4,6 +4,7 @@ root=$HOME/repos/worktrees
 [[ ! -L $root && -d $root ]] || exit 0
 cd -P -- "$root"
 root=$PWD
+PATH=$PATH:/usr/sbin
 export LC_ALL=C.UTF-8
 shopt -s dotglob nullglob
 
@@ -56,10 +57,10 @@ for worktree in "${candidates[@]}"; do
   venv="$worktree/.venv"
   [[ ! -L $venv && -d $venv ]] || continue
   # GNU find uses a rolling 24-hour window. Preserved mtimes don't hide new ctimes.
-  changed=$(find "$worktree" -ctime -1 -print -quit) || { failed=1; continue; }
+  changed=$(find "$worktree" -ctime -1 -print -quit 2>/dev/null) || continue
   [[ -z $changed ]] || continue
   # Files may be hard-linked to the uv cache. Only chmod directories.
-  if find "$venv" -xdev -type d ! -perm -u=w -exec chmod -h u+w -- {} + \
+  if find "$venv" -xdev -type d ! -perm -u=w -exec chmod u+w -- {} + \
       && rm -rf --one-file-system -- "$venv"; then
     printf 'Removed %q\n' "$venv"
   else

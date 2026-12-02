@@ -26,7 +26,7 @@ in
     description = "Remove idle Git worktree virtual environments";
     serviceConfig = {
       Type = "oneshot";
-      User = config.users.users.basnijholt.name;
+      User = "basnijholt";
       ExecStart = lib.getExe cleanup;
       Nice = 19;
       IOSchedulingClass = "idle";

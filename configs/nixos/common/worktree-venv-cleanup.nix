@@ -8,7 +8,5 @@ pkgs.writeShellApplication {
     findutils
     gawk
   ] ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ lsof ];
-  text = lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
-    export PATH="/usr/sbin:$PATH"
-  '' + builtins.readFile ./worktree-venv-cleanup.sh;
+  text = builtins.readFile ./worktree-venv-cleanup.sh;
 }
