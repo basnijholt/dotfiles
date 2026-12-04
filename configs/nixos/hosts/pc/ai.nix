@@ -49,7 +49,8 @@ in
       # vision, 20B n-gram engram, embedded MTP).
       # UD-Q5_K_XL: 27.84 GB GPU weights (with embedded Q6_K MTP head) +
       # 15.36 GB Q5_1 engram split. llama.cpp auto-discovers the 0.90 GB
-      # mmproj-BF16.gguf from the same Hugging Face repo.
+      # mmproj-BF16.gguf from the same Hugging Face repo; --mmproj-device none
+      # keeps the vision encoder in host RAM. The server uses 256K context.
       # Needs mainline llama.cpp with ggml-org/llama.cpp#33626 or later.
       # Source: https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF
       # llama.cpp marks per_layer_token_embd TENSOR_READ_LAZY, so --load-mode mmap
@@ -65,13 +66,14 @@ in
           ${pkgs.llama-cpp}/bin/llama-server
           --hf-repo unsloth/Qwen4-35B-A3B-GGUF
           --hf-file UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf
+          --mmproj-device none
           --port ''${PORT}
-          --ctx-size 131072
+          --ctx-size 262144
           --fit on
           --fit-target 2048,2048
           --parallel 1
-          --batch-size 2048
-          --ubatch-size 512
+          --batch-size 4096
+          --ubatch-size 4096
           --flash-attn on
           --cache-type-k q8_0
           --cache-type-v q8_0
