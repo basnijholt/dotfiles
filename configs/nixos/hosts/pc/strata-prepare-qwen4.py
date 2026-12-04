@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import json
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,15 @@ INPUTS = {
     "ple.gguf": f"{QUANT}/Qwen4-35B-A3B-{QUANT}-00002-of-00002.gguf",
     "mmproj-BF16.gguf": "mmproj-BF16.gguf",
 }
+PACK_FILES = (
+    "dense.bin",
+    "index.txt",
+    "native_experts.txt",
+    "conversions.json",
+    "compat-bf16.json",
+    "tokenizer/vocab.json",
+    "tokenizer/chat_template.jinja",
+)
 
 
 def run(tool, *args):
@@ -35,6 +45,30 @@ def complete(path, files, source=None):
         and p.stat().st_mtime_ns >= since
         for name in files
     )
+
+
+def stage_pack(pack, source, trunk):
+    run("iq_pack.py", "--gguf", source, "--out", pack, "--compat-bf16")
+    if not complete(pack, PACK_FILES):
+        raise ValueError(f"iq_pack.py left an incomplete pack in {pack}")
+
+    # v0.2.26 records the absolute --gguf path only in this provenance file.
+    # The runtime indices and conversions.json use shard basenames or offsets.
+    provenance = pack / "compat-bf16.json"
+    data = json.loads(provenance.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("source") != str(source.absolute()):
+        raise ValueError(
+            f"{provenance}: expected iq_pack.py source {source.absolute()}"
+        )
+    if source != trunk:
+        data["source"] = str(trunk.absolute())
+        provenance.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+    # Fail closed if a future packer adds another staging path to its metadata.
+    stage_name = pack.parent.name.encode()
+    for path in pack.rglob("*"):
+        if path.is_file() and path.suffix != ".bin" and stage_name in path.read_bytes():
+            raise ValueError(f"{path}: unexpected staging path in pack metadata")
 
 
 def prepare(hf_dir, out, force):
@@ -76,15 +110,7 @@ def prepare(hf_dir, out, force):
             or out / "source-trunk.gguf" in links
             or not complete(out, [trunk.name], src)
         )
-        rebuild_pack = rebuild_trunk or not complete(
-            pack,
-            [
-                "native_experts.txt",
-                "tokenizer/vocab.json",
-                "tokenizer/chat_template.jinja",
-            ],
-            trunk,
-        )
+        rebuild_pack = rebuild_trunk or not complete(pack, PACK_FILES, trunk)
         rebuild_profile = force or not complete(out, [profile.name])
         rebuild_rt = force or not complete(
             rt, ["dense.bin", "dense.txt", "experts.bin", "experts.txt"]
@@ -92,9 +118,13 @@ def prepare(hf_dir, out, force):
 
         with tempfile.TemporaryDirectory(prefix=".prepare-", dir=out) as tmp:
             stage = Path(tmp)
-            # Finish independent work before replacing any published model artifacts.
+            # Finish all builds before replacing any published model artifacts.
+            staged_trunk = stage / trunk.name
+            staged_pack = stage / pack.name
             if rebuild_trunk:
-                run("qwen4_split_gguf.py", "--gguf", src, "--out", stage / trunk.name)
+                run("qwen4_split_gguf.py", "--gguf", src, "--out", staged_trunk)
+            if rebuild_pack:
+                stage_pack(staged_pack, staged_trunk if rebuild_trunk else trunk, trunk)
             if rebuild_profile:
                 qwen4.write_uniform_profile(stage / profile.name)
             if rebuild_rt:
@@ -108,20 +138,11 @@ def prepare(hf_dir, out, force):
                 run("mtp_rt.py", "--gguf", packed, "--out", stage / rt.name)
 
             if rebuild_trunk:
-                (stage / trunk.name).replace(trunk)
+                staged_trunk.replace(trunk)
             if rebuild_pack:
-                # iq_pack records the absolute native GGUF path, so pass the published trunk.
-                run(
-                    "iq_pack.py",
-                    "--gguf",
-                    trunk,
-                    "--out",
-                    stage / pack.name,
-                    "--compat-bf16",
-                )
                 if pack.exists():
                     shutil.rmtree(pack)
-                (stage / pack.name).rename(pack)
+                staged_pack.rename(pack)
             if rebuild_profile:
                 (stage / profile.name).replace(profile)
             if rebuild_rt:

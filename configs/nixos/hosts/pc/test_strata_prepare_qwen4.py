@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -38,14 +39,27 @@ def prepared(tmp_path, monkeypatch):
         if tool == "qwen4_split_gguf.py":
             dest.write_bytes(args[args.index("--gguf") + 1].read_bytes())
         elif tool == "iq_pack.py":
-            assert args[args.index("--gguf") + 1] == out / "trunk40.gguf"
+            source = args[args.index("--gguf") + 1]
+            assert source.is_file()
             (dest / "tokenizer").mkdir(parents=True)
             for file in (
                 "native_experts.txt",
                 "tokenizer/vocab.json",
                 "tokenizer/chat_template.jinja",
+                "index.txt",
+                "dense.bin",
             ):
                 (dest / file).write_bytes(b"pack")
+            (dest / "conversions.json").write_text(
+                json.dumps(
+                    {
+                        "source_shards": [
+                            {"name": source.name, "size": source.stat().st_size},
+                        ]
+                    }
+                )
+            )
+            (dest / "compat-bf16.json").write_text(json.dumps({"source": str(source)}))
         elif tool == "mtp_fetch.py":
             dest.mkdir(exist_ok=True)
         elif tool == "mtp_pack.py":
@@ -62,28 +76,30 @@ def prepared(tmp_path, monkeypatch):
     return prep, old, new, out
 
 
-def published(prep, out):
-    paths = [
-        *(out / name for name in prep.INPUTS),
-        out / "trunk40.gguf",
-        out / "pack" / "native_experts.txt",
-        out / prep.qwen4.GGUF_PROFILE_FILE,
-        out / "mtp-rt" / "dense.bin",
-    ]
-    fingerprints = []
-    for path in paths:
+def published(out):
+    fingerprints = {}
+    for path in sorted(out.rglob("*")):
+        if path.name == ".prepare.lock":
+            continue
         st = path.lstat()
-        content = path.readlink() if path.is_symlink() else path.read_bytes()
-        fingerprints.append((st.st_ino, st.st_mtime_ns, content))
+        content = (
+            path.readlink()
+            if path.is_symlink()
+            else path.read_bytes()
+            if path.is_file()
+            else None
+        )
+        fingerprints[path.relative_to(out)] = (st.st_ino, st.st_mtime_ns, content)
     return fingerprints
 
 
 @pytest.mark.parametrize(
-    "failed_tool", ["qwen4_split_gguf.py", "mtp_fetch.py", "mtp_pack.py", "mtp_rt.py"]
+    "failed_tool",
+    ["qwen4_split_gguf.py", "iq_pack.py", "mtp_fetch.py", "mtp_pack.py", "mtp_rt.py"],
 )
 def test_failed_force_preserves_published_files(prepared, monkeypatch, failed_tool):
     prep, _, new, out = prepared
-    before = published(prep, out)
+    before = published(out)
     run = prep.run
 
     def fail_after_writing(tool, *args):
@@ -94,7 +110,7 @@ def test_failed_force_preserves_published_files(prepared, monkeypatch, failed_to
     monkeypatch.setattr(prep, "run", fail_after_writing)
     with pytest.raises(subprocess.CalledProcessError, match=failed_tool):
         prep.prepare(new, out, force=True)
-    assert published(prep, out) == before
+    assert published(out) == before
     assert not list(out.glob(".prepare-*"))
 
 
@@ -103,12 +119,12 @@ def test_validates_all_links_before_preparing(prepared, monkeypatch):
     mmproj = out / "mmproj-BF16.gguf"
     mmproj.unlink()
     mmproj.write_bytes(b"not a symlink")
-    before = published(prep, out)
+    before = published(out)
     monkeypatch.setattr(prep, "run", lambda *_: pytest.fail("unexpected rebuild"))
 
     with pytest.raises(ValueError, match="refusing to replace non-symlink"):
         prep.prepare(new, out, force=True)
-    assert published(prep, out) == before
+    assert published(out) == before
 
 
 def test_successful_force_switches_snapshot_and_then_skips_rebuild(
@@ -117,10 +133,69 @@ def test_successful_force_switches_snapshot_and_then_skips_rebuild(
     prep, _, new, out = prepared
     with pytest.raises(ValueError, match="use --force"):
         prep.prepare(new, out, force=False)
+    before = published(out)
+    run = prep.run
+
+    def check_source(tool, *args):
+        if tool == "iq_pack.py":
+            source = args[args.index("--gguf") + 1]
+            stage = args[args.index("--out") + 1].parent
+            assert source == stage / "trunk40.gguf"
+            assert source.read_bytes() == b"new"
+            assert (out / "trunk40.gguf").read_bytes() == before[Path("trunk40.gguf")][
+                2
+            ]
+        run(tool, *args)
+
+    monkeypatch.setattr(prep, "run", check_source)
     prep.prepare(new, out, force=True)
     for name, rel in prep.INPUTS.items():
         assert (out / name).readlink() == new / rel
     assert (out / "trunk40.gguf").read_bytes() == b"new"
+    pack = out / "pack"
+    assert json.loads((pack / "compat-bf16.json").read_text())["source"] == str(
+        out / "trunk40.gguf"
+    )
+    for file in pack.rglob("*"):
+        if file.is_file():
+            assert b".prepare-" not in file.read_bytes(), file
 
     monkeypatch.setattr(prep, "run", lambda *_: pytest.fail("unexpected rebuild"))
     prep.prepare(new, out, force=False)
+
+
+def test_repack_uses_existing_trunk(prepared, monkeypatch):
+    prep, old, _, out = prepared
+    trunk = out / "trunk40.gguf"
+    inode = trunk.stat().st_ino
+    (out / "pack" / "index.txt").unlink()
+    run = prep.run
+
+    def check_source(tool, *args):
+        assert tool == "iq_pack.py"
+        assert args[args.index("--gguf") + 1] == trunk
+        run(tool, *args)
+
+    monkeypatch.setattr(prep, "run", check_source)
+    prep.prepare(old, out, force=False)
+    assert (out / "pack" / "index.txt").is_file()
+    assert trunk.stat().st_ino == inode
+
+
+@pytest.mark.parametrize("file", ["compat-bf16.json", "index.txt"])
+def test_unexpected_pack_metadata_is_not_published(prepared, monkeypatch, file):
+    prep, _, new, out = prepared
+    before = published(out)
+    run = prep.run
+
+    def change_metadata(tool, *args):
+        run(tool, *args)
+        if tool == "iq_pack.py":
+            pack = args[args.index("--out") + 1]
+            source = args[args.index("--gguf") + 1]
+            (pack / file).write_text("{}" if file.endswith(".json") else str(source))
+
+    monkeypatch.setattr(prep, "run", change_metadata)
+    with pytest.raises(ValueError, match=file):
+        prep.prepare(new, out, force=True)
+    assert published(out) == before

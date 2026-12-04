@@ -109,11 +109,14 @@ stdenvNoCC.mkDerivation {
       --replace-fail 'gguf = qwen4_family.is_gguf_build(qwen4_family.build_of_model_name(cfg.get("model_name")))' \
         'gguf = qwen4_family.is_gguf_build(build)'
 
-    # The proxy accepts untrusted image references. Never resolve them as
-    # local paths or network requests when opt-in inline-only mode is active.
+    # The proxy accepts untrusted image references. Guard both entry points:
+    # request preparation can call download() directly, bypassing load().
+    inlineOnlyGuard=$'        if os.environ.get("STRATA_INLINE_IMAGES_ONLY") == "1":\n            raise ValueError("only inline data: image URLs are allowed")\n'
     substituteInPlace terminal/serve/server.py \
       --replace-fail '        if source.startswith(("http://", "https://")):' \
-        $'        if os.environ.get("STRATA_INLINE_IMAGES_ONLY") == "1":\n            raise ValueError("only inline data: image URLs are allowed")\n        if source.startswith(("http://", "https://")):'
+        "$inlineOnlyGuard"'        if source.startswith(("http://", "https://")):' \
+      --replace-fail '        too_big = f"the image URL' \
+        "$inlineOnlyGuard"'        too_big = f"the image URL'
   '';
 
   installPhase = ''
