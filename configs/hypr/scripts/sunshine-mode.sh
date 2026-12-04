@@ -70,9 +70,11 @@ enabled only while a Sunshine session is active:
           then disable ${dummy_output}.
   status  Print 'streaming' if ${dummy_output} is active, 'normal' otherwise.
 
-On GNOME, start wakes the displays, inhibits idle and makes the dummy plug
-(${GNOME_DUMMY_OUTPUT:-HDMI-1}) primary. Stop restores the real output
-(${GNOME_REAL_OUTPUT:-DP-1}) if connected. Status reports whether the dummy is active.
+On GNOME, start wakes the displays, inhibits idle, saves the real output's
+mode and scale when active, and switches to just the dummy plug
+(${GNOME_DUMMY_OUTPUT:-HDMI-1}) at scale 1. Stop restores the real output
+(${GNOME_REAL_OUTPUT:-DP-1}) if connected, using the saved settings if needed.
+Status reports whether the dummy is active.
 The Sunshine service runs wake before startup to wake GNOME displays without
 unlocking the session. Wake is a no-op without an active GNOME compositor.
 
@@ -147,6 +149,8 @@ status() {
 gnome_real="${GNOME_REAL_OUTPUT:-DP-1}"
 gnome_dummy="${GNOME_DUMMY_OUTPUT:-HDMI-1}"
 gnome_default_mode="${GNOME_DUMMY_DEFAULT_MODE:-3840x2160@60.000}"
+gnome_state_file="${SUNSHINE_GNOME_STATE_FILE:-$XDG_RUNTIME_DIR/sunshine-gnome-real.state}"
+gnome_mode_re='^[1-9][0-9]*x[1-9][0-9]*i?@[0-9]+([.][0-9]+)?([+]vrr)?$'
 inhibit_unit=sunshine-idle-inhibit
 
 find_gdctl() {
@@ -179,14 +183,14 @@ find_gdctl() {
 # whether an output is active come from its logical monitor. Strip tree glyphs
 # before comparing connector names so e.g. HDMI-10 never matches HDMI-1.
 gnome_monitor_state() {
-  LC_ALL=C awk -v output="$1" '
+  LC_ALL=C awk -v output="$1" -v mode_re="$gnome_mode_re" '
     { sub(/^[^[:alnum:]]+/, "") }
     /^Logical monitors:$/ { logical = 1; next }
     !logical && $1 == "Monitor" {
       target = ($2 == output)
       if (target) connected = 1
     }
-    !logical && target && /^[0-9]+x[0-9]+i?@[0-9]+([.][0-9]+)?([+]vrr)?$/ { mode = $0 }
+    !logical && target && $0 ~ mode_re { mode = $0 }
     logical && /^Logical monitor #/ { scale = "" }
     logical && $1 == "Scale:" { scale = $2 }
     logical && $1 == output { active = 1; output_scale = scale }
@@ -285,30 +289,54 @@ gnome_wait_for_dummy() {
   return 1
 }
 
-gnome_configure() {
-  local action="$1" state connected mode scale
-  local -a layout=()
-  state=$("$gdctl" show | gnome_monitor_state "$gnome_real") || return
-  read -r connected _ mode scale <<<"$state"
-  if ((connected)); then
-    layout+=(-L -M "$gnome_real")
-    # With no parsed mode, gdctl chooses the monitor's preferred mode.
-    [[ $mode == - ]] || layout+=(--mode "$mode")
-    layout+=(--scale "$scale")
+gnome_save_real_state() {
+  local tmp
+  mkdir -p -- "$(dirname -- "$gnome_state_file")" || return
+  tmp=$(mktemp -- "$gnome_state_file.XXXXXX") || return
+  # Rename within the same directory so readers never see a partial state file.
+  if printf '%s %s\n' "$1" "$2" >"$tmp" && mv -fT -- "$tmp" "$gnome_state_file"; then
+    return 0
   fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+gnome_configure() {
+  local action="$1" state connected active mode scale
+  state=$("$gdctl" show | gnome_monitor_state "$gnome_real") || return
+  read -r connected active mode scale <<<"$state"
 
   if [[ $action == start ]]; then
-    layout+=(-L -M "$gnome_dummy" --mode "$(gnome_dummy_mode)" --scale 1 --primary)
-    if ((connected)); then
-      layout+=(--right-of "$gnome_real")
+    if [[ $active == 1 ]] && ! gnome_save_real_state "$mode" "$scale"; then
+      printf 'Could not save GNOME display state to %s\n' "$gnome_state_file" >&2
+      return 1
     fi
-  elif ((connected)); then
-    layout+=(--primary)
-  else
+    # The dummy must be alone: a fractional-scaled real monitor makes XWayland
+    # render the dummy at a higher scale even though it is configured at 1x.
+    "$gdctl" set -l logical -L -M "$gnome_dummy" --mode "$(gnome_dummy_mode)" --scale 1 --primary >/dev/null
+    return
+  fi
+
+  if [[ $connected != 1 ]]; then
     printf '%s is not connected; leaving %s enabled\n' "$gnome_real" "$gnome_dummy" >&2
     return 0
   fi
-  "$gdctl" set -l logical "${layout[@]}" >/dev/null
+
+  local saved_mode saved_scale extra
+  if [[ $active == 0 && -f "$gnome_state_file" ]] &&
+     read -r saved_mode saved_scale extra <"$gnome_state_file" &&
+     [[ -z $extra && ( $saved_mode == - || $saved_mode =~ $gnome_mode_re ) &&
+        $saved_scale =~ ^[0-9]+([.][0-9]+)?$ && $saved_scale == *[1-9]* ]]; then
+    # '-' means the snapshot had no mode; keep the physical-mode fallback.
+    [[ $saved_mode == - ]] || mode=$saved_mode
+    scale=$saved_scale
+  fi
+
+  local -a layout=(-L -M "$gnome_real")
+  # With no parsed mode, gdctl chooses the monitor's preferred mode.
+  [[ $mode == - ]] || layout+=(--mode "$mode")
+  "$gdctl" set -l logical "${layout[@]}" --scale "$scale" --primary >/dev/null || return
+  rm -f -- "$gnome_state_file"
 }
 
 gnome_stop_inhibitor() {

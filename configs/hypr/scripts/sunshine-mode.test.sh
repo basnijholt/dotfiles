@@ -7,7 +7,7 @@ script="$script_dir/sunshine-mode.sh"
 bash -n "$script"
 
 if rg -Fq '"${real_output},disable"' "$script"; then
-  printf 'sunshine-mode must never disable the real desktop output\n' >&2
+  printf 'sunshine-mode must never disable the real Hyprland desktop output\n' >&2
   exit 1
 fi
 
@@ -20,6 +20,8 @@ unset DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE
 unset SUNSHINE_MODE_BACKEND SUNSHINE_DRM_CONNECTOR GNOME_GDCTL GNOME_DUMMY_MODE GNOME_DUMMY_DEFAULT_MODE
 unset GNOME_REAL_OUTPUT GNOME_DUMMY_OUTPUT HYPR_REAL_OUTPUT HYPR_DUMMY_OUTPUT HYPR_DUMMY_RULE SUNSHINE_MODE_WORKSPACE
 export SUNSHINE_DRM_SYSFS_DIR="$test_dir/drm"
+export SUNSHINE_GNOME_STATE_FILE="$test_dir/gnome-state/real.state"
+state_file="$SUNSHINE_GNOME_STATE_FILE"
 export SUNSHINE_MODE_TIMEOUT=3
 export SUNSHINE_CLIENT_WIDTH=1920 SUNSHINE_CLIENT_HEIGHT=1080 SUNSHINE_CLIENT_FPS=120
 mkdir -p "$test_dir/bin" "$XDG_RUNTIME_DIR" "$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-1"
@@ -79,8 +81,11 @@ DISPLAY
   gdctl:set)
     if [[ " $* " == *' -M HDMI-1 '* ]]; then
       touch "$state/gnome-streaming"
+      if [[ " $* " != *' -M DP-1 '* ]]; then
+        touch "$state/inactive-dp"
+      fi
     else
-      rm -f "$state/gnome-streaming"
+      rm -f "$state/gnome-streaming" "$state/inactive-dp"
     fi
     ;;
   gdbus:call)
@@ -152,7 +157,9 @@ check grep -Fq 'org.freedesktop.DBus.NameHasOwner org.gnome.Mutter.DisplayConfig
 power_set='org.freedesktop.DBus.Properties.Set org.gnome.Mutter.DisplayConfig PowerSaveMode <int32 0>'
 power_get='org.freedesktop.DBus.Properties.Get org.gnome.Mutter.DisplayConfig PowerSaveMode'
 unlock='org.gnome.ScreenSaver.SetActive false'
+start_dummy='gdctl set -l logical -L -M HDMI-1 --mode 1920x1080@119.879 --scale 1 --primary'
 restore_dp='gdctl set -l logical -L -M DP-1 --mode 5120x2160@120.000 --scale 1.6666666269302368 --primary'
+saved_dp='5120x2160@120.000 1.6666666269302368'
 stop_inhibitor='systemctl --user stop sunshine-idle-inhibit.service'
 
 # The service hook must wake a real output even when the dummy is disabled,
@@ -194,18 +201,25 @@ check test "$(sed -n 's/^gdbus .* --method //p' "$log")" = \
   "$(printf '%s\n' "$power_set" "$unlock" "$power_get" "$power_get")"
 check grep -Fxq "session /run/user/$UID unix:path=/run/user/$UID/bus" "$log"
 check grep -Fxq 'systemd-run --user --unit=sunshine-idle-inhibit --collect gnome-session-inhibit --inhibit idle --reason Sunshine streaming sleep infinity' "$log"
-check grep -Fxq 'gdctl set -l logical -L -M DP-1 --mode 5120x2160@120.000 --scale 1.6666666269302368 -L -M HDMI-1 --mode 1920x1080@119.879 --scale 1 --primary --right-of DP-1' "$log"
+check grep -Fxq "$start_dummy" "$log"
+check cmp -s <(printf '%s\n' "$saved_dp") "$state_file"
 check test "$(bash "$script" status)" = streaming
 
+# While DP-1 is inactive, gdctl now reports only its preferred mode and no scale.
+# Repeating start must not overwrite the original mode and fractional scale.
 bash "$script" start
 check test "$(grep -c '^systemd-run ' "$log")" = 1
+check cmp -s <(printf '%s\n' "$saved_dp") "$state_file"
 bash "$script" stop
 check grep -Fxq "$stop_inhibitor" "$log"
 check grep -Fxq "$restore_dp" "$log"
+check test ! -e "$state_file"
 check test "$(bash "$script" status)" = normal
 
 # Mutter listing the dummy as active is not enough if its KMS connector is
 # still disabled. Check the override and that timeout undoes both changes.
+unset SUNSHINE_GNOME_STATE_FILE
+state_file="$XDG_RUNTIME_DIR/sunshine-gnome-real.state"
 : >"$log"
 mkdir "$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-2"
 printf 'disabled\n' >"$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-2/enabled"
@@ -214,16 +228,38 @@ if SUNSHINE_DRM_CONNECTOR=HDMI-A-2 SUNSHINE_MODE_TIMEOUT=1 bash "$script" start 
   exit 1
 fi
 check grep -Fq 'HDMI-1 did not become active' "$test_dir/warning"
+check grep -Fxq "$start_dummy" "$log"
 check grep -Fxq "$restore_dp" "$log"
 check grep -Fxq "$stop_inhibitor" "$log"
 check test ! -e "$test_dir/inhibitor"
+check test ! -e "$state_file"
 check test "$(bash "$script" status)" = normal
 
-# A connected but inactive DP-1 can still be restored, using its preferred mode.
+# If the snapshot cannot be written, leave the live desktop alone.
+: >"$log"
+mkdir "$test_dir/blocked-state"
+if SUNSHINE_GNOME_STATE_FILE="$test_dir/blocked-state" bash "$script" start 2>"$test_dir/warning"; then
+  printf 'start must not disable DP-1 without saving its state\n' >&2
+  exit 1
+fi
+check grep -Fq 'Could not save GNOME display state' "$test_dir/warning"
+check test "$(grep -c '^gdctl set ' "$log")" = 0
+check test ! -e "$test_dir/inhibitor"
+
+# Prefer the live settings when DP-1 is already active, even with saved state.
+: >"$log"
+printf '2560x1440@60.000 1\n' >"$state_file"
+bash "$script" stop
+check grep -Fxq "$restore_dp" "$log"
+check test ! -e "$state_file"
+
+# Reject invalid saved tokens and use the physical mode and default scale.
+: >"$log"
 touch "$test_dir/inactive-dp"
+printf '5120x2160@120.000 0\n' >"$state_file"
 bash "$script" stop
 check grep -Fxq 'gdctl set -l logical -L -M DP-1 --mode 2560x1440@60.000 --scale 1 --primary' "$log"
-rm "$test_dir/inactive-dp"
+check test ! -e "$state_file"
 
 # In the absence of the real monitor, the dummy must be usable on its own.
 rm "$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-1/enabled"

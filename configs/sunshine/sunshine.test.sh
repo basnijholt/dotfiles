@@ -13,6 +13,11 @@ if ! rg -q '^output_name = HDMI-A-1$' "$config_file"; then
   exit 1
 fi
 
+if ! rg -q '^gamepad = x360$' "$config_file"; then
+  echo "sunshine.conf must use Xbox 360 emulation to bypass xpadneo" >&2
+  exit 1
+fi
+
 prep_cmd="$(sed -n 's/^global_prep_cmd = //p' "$config_file")"
 if [[ -z "$prep_cmd" ]]; then
   echo "sunshine.conf must define global_prep_cmd for display switching" >&2
