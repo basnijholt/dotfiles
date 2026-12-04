@@ -22,19 +22,19 @@
               llamaCppSrc = pkgs.fetchFromGitHub {
                 owner = "ggml-org";
                 repo = "llama.cpp";
-                tag = "b12651";
-                hash = "sha256-GNdA6CFxrkFNSocjHhZT2ML53WkdvTSQBMieitPR1ts=";
+                tag = "b12973";
+                hash = "sha256-sgTY3x8G5wCiMdUd33k+OYpYAS4Z6Z3jnHBx0GTHZrc=";
               };
             in
             rec {
-              version = "0.40.18";
+              version = "0.40.21";
               src = pkgs.fetchFromGitHub {
                 owner = "ollama";
                 repo = "ollama";
                 rev = "v${version}";
-                hash = "sha256-MO0AsCSNmrjf63NrdYzBDBL/xEftrHAacsf4gSXZf8g=";
+                hash = "sha256-Xz5NVnrMuJIWb5iMhsDB/66d2V4rzuiRJUI7nxVaznk=";
               };
-              vendorHash = "sha256-1mzJrZUHH2ouP6I+LVojHbft7No5AumqKZVq0I/Ubsg=";
+              vendorHash = "sha256-uve9hwFUf+AJC05tu8R5jii6llDGyEe3ZCxnnvede78=";
               # llama.cpp >= b12651 includes nvml.h in ggml-cuda (loaded at
               # runtime via dlopen), which nixpkgs' ollama does not provide yet.
               buildInputs = oldAttrs.buildInputs ++ [ pkgs.cudaPackages.cuda_nvml_dev ];
@@ -62,12 +62,12 @@
             # Tracks master, not releases: release tags lag master by hours
             # and skip build numbers. version is the build number (commit
             # count) of rev; update-overrides.py updates both.
-            version = "12802";
+            version = "12974";
             src = pkgs.fetchFromGitHub {
               owner = "ggml-org";
               repo = "llama.cpp";
-              rev = "e8d7128fea197f1cdc4dcfb1af3bf33564197e8c";
-              hash = "sha256-CvykOaIFm5+EIbA3eBMgX2Q0AEPC6WOC7l2bGgbrCoU=";
+              rev = "72a780e6a6b5e64aee96379f67765760003d7948";
+              hash = "sha256-0Js19cSv/Msuf4s/1wFANv0hq0c+vSG9fLOOBOiQsjg=";
               leaveDotGit = true;
               postFetch = ''
                 git -C "$out" rev-parse --short HEAD > $out/COMMIT
@@ -78,7 +78,7 @@
             # nixpkgs' llama-cpp does not provide yet.
             buildInputs = oldAttrs.buildInputs ++ [ pkgs.cudaPackages.cuda_nvml_dev ];
             npmRoot = "ui/apps/chat";
-            npmDepsHash = "sha256-A0KFXyMoHXyz6fcqCB4unwAJTLwgcr3BzfT8ULgKcNk=";
+            npmDepsHash = "sha256-ogXf1Ay3TnCLbkMcXVHdZhxL3PzJdlMT+RyXpcy/Qrw=";
             # nixpkgs hardcodes the build number and commit of its own
             # release. Report ours in `llama-server --version`, `/props`,
             # and the web UI; flags appended later win in CMake.
@@ -111,14 +111,14 @@
       # llama-swap from GitHub releases
       llama-swap =
         let
-          version = "276";
+          version = "278";
         in
         pkgs.runCommand "llama-swap" { } ''
           mkdir -p $out/bin
           tar -xzf ${
             pkgs.fetchurl {
               url = "https://github.com/mostlygeek/llama-swap/releases/download/v${version}/llama-swap_${version}_linux_amd64.tar.gz";
-              hash = "sha256-N0k6D3JeQHo6ls8mknzATD5US5pVoRQeJnUQkB90rvg=";
+              hash = "sha256-wbQl+dOpAmnZ8Vfie/f9KnDxsWV8Ly8SSL3vOTtuGmU=";
             }
           } -C $out/bin
           chmod +x $out/bin/llama-swap
