@@ -121,20 +121,6 @@
         llama-cpp = pkgs.llama-cpp;
       };
 
-      strata =
-        let
-          version = "0.2.26";
-        in
-        pkgs.callPackage ./strata-package.nix {
-          inherit version;
-          src = pkgs.fetchFromGitHub {
-            owner = "Niko1221";
-            repo = "Strata";
-            rev = "v${version}";
-            hash = "sha256-GXCi4rWE+6zW9IPmGJU1C74nTeMm0xbv2RCD5PnyTyE=";
-          };
-        };
-
       # llama-swap from GitHub releases
       llama-swap =
         let

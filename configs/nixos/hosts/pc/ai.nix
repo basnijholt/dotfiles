@@ -3,6 +3,7 @@
 
 let
   vllmSwap = "/var/lib/vllm-swap/current/bin/vllm-swap";
+  strataSwap = "/var/lib/strata/current/bin/strata-qwen4-server";
   atomicInkling = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Inkling-2-Mini-GGUF/snapshots/309509848b3151419aa26d069eb03db57fd29a00";
 in
 {
@@ -96,17 +97,12 @@ in
           --repeat-penalty 1.0
           --jinja
 
-      # Run strata-prepare-qwen4 as basnijholt once before selecting this model.
+      # Deploy basnijholt/ai-lab strata/ to /var/lib/strata/current, then run
+      # /var/lib/strata/current/bin/strata-prepare-qwen4 once as basnijholt.
       "qwen4:35b-a3b-strata":
         name: "Qwen4 35B-A3B · Strata"
         description: "Packed UD-Q5_K_XL GGUF with Q5_1 engram (SSD mmap), vision, and MTP."
-        cmd: |
-          ${pkgs.strata}/bin/strata-server
-          --engine strata
-          --config ${config.environment.etc."strata/qwen4-35b-a3b.json".source}
-          --port ''${PORT}
-        env:
-          - "STRATA_INLINE_IMAGES_ONLY=1"
+        cmd: "${strataSwap} --port ''${PORT}"
         proxy: "http://127.0.0.1:''${PORT}"
         checkEndpoint: /health
         capabilities:

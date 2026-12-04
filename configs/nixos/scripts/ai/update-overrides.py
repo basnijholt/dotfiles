@@ -7,7 +7,7 @@
 # ///
 """Update the AI packages in package-overrides.nix to their latest versions.
 
-Ollama, llama-swap, and Strata follow GitHub releases. llama-cpp follows master: its
+Ollama and llama-swap follow GitHub releases. llama-cpp follows master: its
 release tags lag master by hours and skip build numbers, so it is pinned to
 the newest commit and its build number.
 
@@ -33,7 +33,6 @@ PACKAGES = {
     "ollama": ("ollama/ollama", "v"),
     "llama-cpp": ("ggml-org/llama.cpp", None),
     "llama-swap": ("mostlygeek/llama-swap", "v"),
-    "strata": ("Niko1221/Strata", "v"),
 }
 HASH = re.compile(r"sha256-[A-Za-z0-9+/]{43}=")
 REV = re.compile(r'rev = "[0-9a-f]{40}"')
