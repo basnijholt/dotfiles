@@ -6,7 +6,10 @@ let
   atomicInkling = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Inkling-2-Mini-GGUF/snapshots/309509848b3151419aa26d069eb03db57fd29a00";
 in
 {
-  imports = [ ./vllm-swap.nix ];
+  imports = [
+    ./strata.nix
+    ./vllm-swap.nix
+  ];
 
   # --- Ollama ---
   services.ollama = {
@@ -92,6 +95,25 @@ in
           --presence-penalty 0.0
           --repeat-penalty 1.0
           --jinja
+
+      # Run strata-prepare-qwen4 as basnijholt once before selecting this model.
+      "qwen4:35b-a3b-strata":
+        name: "Qwen4 35B-A3B · Strata"
+        description: "Packed UD-Q5_K_XL GGUF with Q5_1 engram (SSD mmap), vision, and MTP."
+        cmd: |
+          ${pkgs.strata}/bin/strata-server
+          --engine strata
+          --config /etc/strata/qwen4-35b-a3b.json
+          --port ''${PORT}
+        proxy: "http://127.0.0.1:''${PORT}"
+        checkEndpoint: /health
+        capabilities:
+          in: [text, image]
+          out: [text]
+          tools: true
+          context: 262144
+        ttl: 0
+        unloadTimeout: 120
 
       # HyperInkling, a vLLM sm86 port; the recipe lives in the vllm-swap component
       # (stacks: club-3090-vllm/swap). Source: https://github.com/Pento95/HyperInkling

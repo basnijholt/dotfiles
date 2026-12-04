@@ -1,0 +1,156 @@
+"""Prepare the cached Unsloth Qwen4 UD-Q5_K_XL GGUF for Strata (no GPU needed)."""
+
+import argparse
+import fcntl
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS.parent))  # Strata's terminal/strata_control
+from strata_control import qwen4_family as qwen4
+
+SNAPSHOTS = Path(
+    "/home/basnijholt/.cache/huggingface/hub/models--unsloth--Qwen4-35B-A3B-GGUF/snapshots"
+)
+QUANT = "UD-Q5_K_XL"
+INPUTS = {
+    "source-trunk.gguf": f"{QUANT}/Qwen4-35B-A3B-{QUANT}-00001-of-00002.gguf",
+    "ple.gguf": f"{QUANT}/Qwen4-35B-A3B-{QUANT}-00002-of-00002.gguf",
+    "mmproj-BF16.gguf": "mmproj-BF16.gguf",
+}
+
+
+def run(tool, *args):
+    subprocess.run([sys.executable, str(TOOLS / tool), *map(str, args)], check=True)
+
+
+def complete(path, files, source=None):
+    since = source.stat().st_mtime_ns if source else 0
+    return all(
+        (p := path / name).is_file()
+        and p.stat().st_size > 0
+        and p.stat().st_mtime_ns >= since
+        for name in files
+    )
+
+
+def prepare(hf_dir, out, force):
+    snapshots = (
+        [hf_dir]
+        if hf_dir
+        else sorted(
+            SNAPSHOTS.glob("*/"), key=lambda path: path.stat().st_mtime_ns, reverse=True
+        )
+    )
+    snapshot = next((s for s in snapshots if complete(s, INPUTS.values())), None)
+    if snapshot is None:
+        raise ValueError(f"no complete {QUANT} snapshot in {hf_dir or SNAPSHOTS}")
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / ".prepare.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(prefix=".prepare-", dir=out) as tmp:
+            stage = Path(tmp)
+            for name, rel in INPUTS.items():
+                target = (snapshot / rel).resolve(strict=True)
+                link = out / name
+                if link.is_symlink() and link.resolve() == target:
+                    continue
+                if link.exists() and not link.is_symlink():
+                    raise ValueError(f"refusing to replace non-symlink {link}")
+                if link.is_symlink() and link.exists() and not force:
+                    raise ValueError(
+                        f"{link} points to another snapshot; use --force to change it"
+                    )
+                (stage / name).symlink_to(target)
+                (stage / name).replace(link)
+
+            trunk = out / "trunk40.gguf"
+            src = snapshot / INPUTS["source-trunk.gguf"]
+            if (
+                force
+                or not complete(out, [trunk.name], src)
+                or trunk.stat().st_mtime_ns
+                < (out / "source-trunk.gguf").lstat().st_mtime_ns
+            ):
+                run("qwen4_split_gguf.py", "--gguf", src, "--out", stage / trunk.name)
+                (stage / trunk.name).replace(trunk)
+
+            pack = out / "pack"
+            if force or not complete(
+                pack,
+                [
+                    "native_experts.txt",
+                    "tokenizer/vocab.json",
+                    "tokenizer/chat_template.jinja",
+                ],
+                trunk,
+            ):
+                # iq_pack records the absolute native GGUF path, so pass the published trunk.
+                run(
+                    "iq_pack.py",
+                    "--gguf",
+                    trunk,
+                    "--out",
+                    stage / pack.name,
+                    "--compat-bf16",
+                )
+                if pack.exists():
+                    shutil.rmtree(pack)
+                (stage / pack.name).rename(pack)
+
+            profile = qwen4.GGUF_PROFILE_FILE
+            if force or not complete(out, [profile]):
+                qwen4.write_uniform_profile(stage / profile)
+                (stage / profile).replace(out / profile)
+
+            rt = out / "mtp-rt"
+            if force or not complete(
+                rt, ["dense.bin", "dense.txt", "experts.bin", "experts.txt"]
+            ):
+                # The embedded MTP is Q6_K; mtp_qwen4_rt.py expects Unsloth's Q8_0 sidecar.
+                # Use v0.2.26 setup's preferred pipeline on the pinned Qwen BF16 checkpoint.
+                repo = f"https://huggingface.co/{qwen4.MTP_REPO}/resolve/{qwen4.HF_REVISION}/"
+                work = (
+                    out / ".mtp-bf16"
+                )  # Retain partial downloads for the upstream fetcher's resume logic.
+                packed = stage / qwen4.GGUF_MTP_PACKED
+                run("mtp_fetch.py", "fetch", "--out", work, "--repo", repo)
+                run("mtp_pack.py", "--src", work, "--experts", "q8_0", "--out", packed)
+                run("mtp_rt.py", "--gguf", packed, "--out", stage / rt.name)
+                if rt.exists():
+                    shutil.rmtree(rt)
+                (stage / rt.name).rename(rt)
+                shutil.rmtree(work)
+    print(f"Strata Qwen4 model ready in {out}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--hf-dir",
+        type=Path,
+        help="Hugging Face snapshot (default: latest complete cached snapshot)",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path("/var/lib/strata/models/qwen4-35b-a3b"),
+        help="model output directory (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="rebuild prepared outputs and allow replacing source symlinks",
+    )
+    args = parser.parse_args()
+    try:
+        prepare(args.hf_dir, args.out_dir.resolve(), args.force)
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

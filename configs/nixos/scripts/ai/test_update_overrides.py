@@ -21,7 +21,7 @@ sys.modules[SPEC.name] = update_overrides
 SPEC.loader.exec_module(update_overrides)
 
 placeholder = update_overrides.placeholder
-HASHES = [placeholder("fixture", i) for i in range(5)]
+HASHES = [placeholder("fixture", i) for i in range(6)]
 OLD_REV = "a" * 40
 NEW_REV = "b" * 40
 CONTENT = f"""
@@ -46,6 +46,20 @@ CONTENT = f"""
           hash = "{HASHES[4]}";
         }};
       }});
+
+      strata =
+        let
+          version = "0.2.26";
+        in
+        pkgs.callPackage ./strata-package.nix {{
+          inherit version;
+          src = pkgs.fetchFromGitHub {{
+            owner = "Niko1221";
+            repo = "Strata";
+            rev = "v${{version}}";
+            hash = "{HASHES[5]}";
+          }};
+        }};
 
       llama-swap =
         let
@@ -77,6 +91,14 @@ class LatestCommitTests(unittest.TestCase):
 
 
 class BumpTests(unittest.TestCase):
+    @patch.object(update_overrides, "latest_release", return_value="0.2.27")
+    def test_bumps_strata_callpackage_release(self, latest_release):
+        updated = update_overrides.bump(CONTENT, "strata")
+
+        latest_release.assert_called_once_with("Niko1221/Strata", "v")
+        expected = CONTENT.replace('"0.2.26"', '"0.2.27"')
+        self.assertEqual(updated, expected.replace(HASHES[5], placeholder("strata", 0)))
+
     @patch.object(update_overrides, "ollama_llama_cpp_tag", return_value="b200")
     @patch.object(update_overrides, "latest_release", return_value="0.36.0")
     def test_bumps_version_pin_and_only_this_packages_hashes(self, *_):

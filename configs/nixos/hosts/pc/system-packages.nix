@@ -23,6 +23,7 @@
     signal-desktop
     slack
     spotify
+    strata
     telegram-desktop
     tor-browser
     vlc
