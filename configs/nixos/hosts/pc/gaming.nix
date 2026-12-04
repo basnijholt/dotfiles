@@ -1,6 +1,85 @@
 # Gaming configuration (Bluetooth, Xbox controllers, Steam)
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 
+let
+  gamingGpuIndex = 0;
+  gamingGpuPowerLimitW = 350; # RTX 3090 reference TDP; nvidia-undervolt.nix owns the normal limit.
+  aiServices = [
+    "llama-swap.service"
+    "ollama.service"
+  ];
+  systemctl = "${pkgs.systemd}/bin/systemctl";
+  nvidiaSmi = "/run/current-system/sw/bin/nvidia-smi";
+  governors = "/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor";
+
+  gamingModeRoot = pkgs.writeShellScript "gaming-mode-root" ''
+    set -euo pipefail
+    shopt -s nullglob
+
+    if (( $# != 1 )) || [[ $1 != on && $1 != off ]]; then
+      printf 'Usage: gaming-mode-root on|off\n' >&2
+      exit 2
+    fi
+    rc=0 governor=powersave
+    if [[ $1 == on ]]; then
+      ${systemctl} stop ${lib.escapeShellArgs aiServices}
+      if [[ -x ${nvidiaSmi} ]] && ${nvidiaSmi} --query-gpu=name --format=csv,noheader >/dev/null 2>&1; then
+        ${nvidiaSmi} -i ${toString gamingGpuIndex} --power-limit=${toString gamingGpuPowerLimitW} >/dev/null
+      fi
+      governor=performance
+    fi
+    for path in ${governors}; do
+      [[ ! -w $path ]] || printf '%s\n' "$governor" >"$path" || rc=1
+    done
+    if [[ $1 == off ]]; then
+      ${systemctl} restart nv-power-limit.service || rc=1
+      ${systemctl} start ${lib.escapeShellArgs aiServices} || rc=1
+    fi
+    exit "$rc"
+  '';
+
+  gamingMode = pkgs.writeShellScriptBin "gaming-mode" ''
+    set -euo pipefail
+    shopt -s nullglob
+
+    usage() { printf 'Usage: gaming-mode on|off|status\n'; }
+    (( $# == 1 )) || { usage >&2; exit 2; }
+    case "$1" in
+      on|off)
+        if (( EUID == 0 )); then exec ${gamingModeRoot} "$1"; fi
+        exec /run/wrappers/bin/sudo -n ${gamingModeRoot} "$1" ;;
+      status)
+        states=()
+        for service in ${lib.escapeShellArgs aiServices}; do
+          state=$(${systemctl} is-active "$service" 2>/dev/null) || true
+          states+=("$state")
+          printf '%s: %s\n' "$service" "''${state:-unavailable}"
+        done
+        power=$(LC_ALL=C ${nvidiaSmi} -i ${toString gamingGpuIndex} --query-gpu=power.limit --format=csv,noheader 2>/dev/null) || power=
+        power_band=$(${pkgs.gawk}/bin/awk -v limit=${toString gamingGpuPowerLimitW} \
+          '$1 ~ /^[0-9]+([.][0-9]+)?$/ { print ($1 >= limit ? "high" : "normal") }' <<<"$power")
+        [[ -n $power_band ]] || power=unavailable
+        # /dev/null keeps sort off stdin when no cpufreq files exist.
+        governor=$(${pkgs.coreutils}/bin/sort -u /dev/null ${governors} 2>/dev/null | ${pkgs.coreutils}/bin/paste -sd ',') || governor=
+        case "''${states[*]}:$governor:$power_band" in
+          'inactive inactive:performance:high') mode=on ;;
+          'active active:powersave:normal') mode=off ;;
+          *) mode=mixed ;;
+        esac
+        printf 'GPU ${toString gamingGpuIndex} power limit: %s\nCPU governor: %s\ngaming-mode: %s\n' "$power" "''${governor:-unavailable}" "$mode" ;;
+      -h|--help) usage ;;
+      *) usage >&2; exit 2 ;;
+    esac
+  '';
+
+  sunshineCleanup = pkgs.writeShellScript "sunshine-cleanup" ''
+    ${systemctl} --user stop sunshine-idle-inhibit.service || true
+    stamp="''${XDG_RUNTIME_DIR:-/run/user/$UID}/sunshine-gaming-mode.active"
+    if [[ -f $stamp ]] && ${gamingMode}/bin/gaming-mode off; then
+      ${pkgs.coreutils}/bin/rm -f -- "$stamp"
+    fi
+  '';
+in
 {
   # --- Bluetooth ---
   services.blueman.enable = true;
@@ -69,11 +148,23 @@
     });
   };
 
-  environment.systemPackages = [ pkgs.mutter ]; # gdctl for GNOME display switching.
+  environment.systemPackages = [
+    pkgs.mutter # gdctl for GNOME display switching.
+    gamingMode
+  ];
+
+  security.sudo.extraRules = lib.singleton {
+    users = [ "basnijholt" ];
+    runAs = "root";
+    commands = lib.forEach [ "on" "off" ] (action: {
+      command = "${gamingModeRoot} ${action}";
+      options = [ "NOPASSWD" ];
+    });
+  };
 
   systemd.user.services.sunshine.serviceConfig = {
     # Wake without unlocking GNOME; let wake failures trigger Sunshine's restart policy.
     ExecStartPre = "/home/basnijholt/.config/hypr/scripts/sunshine-mode.sh wake";
-    ExecStopPost = "-${pkgs.systemd}/bin/systemctl --user stop sunshine-idle-inhibit.service";
+    ExecStopPost = "-${sunshineCleanup}";
   };
 }
