@@ -18,6 +18,7 @@ resumes where it stopped.
 """
 
 import itertools
+import os
 import re
 import subprocess
 import sys
@@ -46,9 +47,27 @@ def parse_version(version: str) -> tuple[int, ...] | None:
         return None
 
 
+def github_headers() -> dict[str, str]:
+    """Return GitHub API authentication headers if a token is available."""
+    token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
+    if not token:
+        try:
+            result = subprocess.run(
+                ["gh", "auth", "token"], capture_output=True, text=True, check=False
+            )
+        except OSError:
+            return {}
+        if result.returncode != 0:
+            return {}
+        token = result.stdout.strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def latest_release(repo: str, prefix: str) -> str:
     """Return the highest numeric version among the repository's recent releases."""
-    response = requests.get(f"https://api.github.com/repos/{repo}/releases")
+    response = requests.get(
+        f"https://api.github.com/repos/{repo}/releases", headers=github_headers()
+    )
     response.raise_for_status()
     tags = (release["tag_name"] for release in response.json())
     versions = [tag[len(prefix) :] for tag in tags if tag.startswith(prefix)]
@@ -62,7 +81,9 @@ def latest_commit(repo: str) -> tuple[str, str]:
     last page of the commit list is that count.
     """
     response = requests.get(
-        f"https://api.github.com/repos/{repo}/commits", params={"per_page": 1}
+        f"https://api.github.com/repos/{repo}/commits",
+        params={"per_page": 1},
+        headers=github_headers(),
     )
     response.raise_for_status()
     build = re.search(r"[?&]page=(\d+)", response.links["last"]["url"])[1]
