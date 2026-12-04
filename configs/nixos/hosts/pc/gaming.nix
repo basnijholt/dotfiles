@@ -9,12 +9,10 @@ let
   ];
   systemctl = "${pkgs.systemd}/bin/systemctl";
 
-  gamingMode = pkgs.runCommand "gaming-mode" { } ''
-    install -Dm755 ${./gaming-mode.py} "$out/bin/gaming-mode"
-    # Isolate the sudo entry point from user site-packages and PYTHON* variables.
-    sed -i '1c#!${lib.getExe pkgs.python3} -I' "$out/bin/gaming-mode"
-    ${lib.getExe pkgs.python3} -I -c 'import ast, sys; ast.parse(open(sys.argv[1], "rb").read(), sys.argv[1])' "$out/bin/gaming-mode"
-  '';
+  # Isolate the sudo entry point from user site-packages and PYTHON* variables.
+  gamingMode = pkgs.writers.makeScriptWriter {
+    interpreter = "${lib.getExe pkgs.python3} -I";
+  } "/bin/gaming-mode" ./gaming-mode.py;
 
   sunshineCleanup = pkgs.writeShellScript "sunshine-cleanup" ''
     ${systemctl} --user stop sunshine-idle-inhibit.service || true
