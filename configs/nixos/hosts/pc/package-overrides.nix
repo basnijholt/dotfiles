@@ -35,9 +35,6 @@
                 hash = "sha256-Xz5NVnrMuJIWb5iMhsDB/66d2V4rzuiRJUI7nxVaznk=";
               };
               vendorHash = "sha256-uve9hwFUf+AJC05tu8R5jii6llDGyEe3ZCxnnvede78=";
-              # llama.cpp >= b12651 includes nvml.h in ggml-cuda (loaded at
-              # runtime via dlopen), which nixpkgs' ollama does not provide yet.
-              buildInputs = oldAttrs.buildInputs ++ [ pkgs.cudaPackages.cuda_nvml_dev ];
               doCheck = false;
               # Build one CPU module for the Ryzen 9 3900X (Zen 2).
               cmakeFlags = [
@@ -90,32 +87,27 @@
                 find "$out" -name .git -print0 | xargs -0 rm -rf
               '';
             };
-            # ggml-cuda includes nvml.h (loaded at runtime via dlopen), which
-            # nixpkgs' llama-cpp does not provide yet.
-            buildInputs = oldAttrs.buildInputs ++ [ pkgs.cudaPackages.cuda_nvml_dev ];
-            npmRoot = "ui/apps/chat";
             npmDepsHash = "sha256-ogXf1Ay3TnCLbkMcXVHdZhxL3PzJdlMT+RyXpcy/Qrw=";
             # nixpkgs hardcodes the build number and commit of its own
             # release. Report ours in `llama-server --version`, `/props`,
             # and the web UI; flags appended later win in CMake.
             preConfigure = ''
-              pushd ${npmRoot}
+              pushd ${oldAttrs.npmRoot}
               LLAMA_BUILD_NUMBER=${version} npm run build
               popd
               cmakeFlagsArray+=("-DLLAMA_BUILD_COMMIT=$(cat COMMIT)")
             '';
             doCheck = false;
             # Target this host explicitly (Zen 2 CPU, RTX 3090 GPU). Replace
-            # the inherited test and CUDA flags rather than relying on flag order.
+            # the inherited CUDA architecture flag rather than relying on flag order.
             cmakeFlags =
-              (builtins.filter (
-                flag: builtins.match "-D(LLAMA_BUILD_TESTS|CMAKE_CUDA_ARCHITECTURES)(:[^=]+)?=.*" flag == null
-              ) (oldAttrs.cmakeFlags or [ ]))
+              (builtins.filter (flag: builtins.match "-DCMAKE_CUDA_ARCHITECTURES(:[^=]+)?=.*" flag == null) (
+                oldAttrs.cmakeFlags or [ ]
+              ))
               ++ [
                 "-DCMAKE_C_FLAGS=-march=znver2"
                 "-DCMAKE_CXX_FLAGS=-march=znver2"
                 "-DCMAKE_CUDA_ARCHITECTURES=86-real" # RTX 3090: sm_86 SASS only, no compute_86 PTX
-                "-DLLAMA_BUILD_TESTS=OFF"
                 "-DLLAMA_BUILD_NUMBER=${version}"
               ];
           });
