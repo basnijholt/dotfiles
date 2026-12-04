@@ -15,6 +15,7 @@ let
     bandwhich
     bat
     btop
+    bubblewrap # bwrap for opt-in MindRoom local OS shell sandboxing
     coreutils
     cups # lp command for network printing
     docker
@@ -60,6 +61,7 @@ let
     rclone
     ripgrep
     rsync
+    sops # Secrets editor
     sqlite
     starship
     tealdeer

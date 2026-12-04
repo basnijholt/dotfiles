@@ -7,7 +7,9 @@ in
   inherit siteDomain;
   publicBaseDomain = "lab.mindroom.chat";
   publicSiteDomain = siteDomain;
-  publicCinnyDomain = "chat.lab.mindroom.chat";
-  tuwunelVersion = "v1.9.3-mindroom.27";
-  tuwunelArchiveHash = "sha256-c8tgFEGcuiVAt39BpcW/SctuACeJgLX1jY6gB5OpftE=";
+  publicChatDomain = "chat.lab.mindroom.chat";
+  # Releases of the MindRoom Chat static build and the `current` symlink Caddy serves.
+  chatPublishedPath = "/var/www/mindroom-chat";
+  tuwunelVersion = "v2.1.0-mindroom.5";
+  tuwunelArchiveHash = "sha256-Dt0J2hP47X9I7qEfJGqlIOh8MdKgXnGCJB+QVibZphs=";
 }

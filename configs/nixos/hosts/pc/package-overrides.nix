@@ -1,10 +1,13 @@
 # PC-specific package overrides (CUDA, custom packages)
 # Note: allowUnfree is set in common/nixpkgs.nix
-{ pkgs, ... }:
+{ ... }:
 
 {
   nixpkgs.config = {
     cudaSupport = true;
+    # Build CUDA kernels only for the RTX 3090 instead of every supported GPU;
+    # this trades cache.nixos-cuda.org hits for ~10x faster local CUDA builds.
+    cudaCapabilities = [ "8.6" ];
     packageOverrides = pkgs: {
       ollama =
         (pkgs.ollama.override {
@@ -14,44 +17,31 @@
           (
             oldAttrs:
             let
-              # Ollama 0.30+ stages llama.cpp from the release's LLAMA_CPP_VERSION
-              # during postPatch. Keep this pin aligned with the overridden Ollama
-              # version; otherwise Ollama's compatibility patch can fail to apply.
+              # Keep this llama.cpp tag aligned with the release's
+              # LLAMA_CPP_VERSION; nixpkgs' postPatch checks that they match.
               llamaCppSrc = pkgs.fetchFromGitHub {
                 owner = "ggml-org";
                 repo = "llama.cpp";
-                tag = "b11232";
-                hash = "sha256-2+yobqi5pOI8FyMK2StFIWAOLR2JgQGh/7gX6o4k8JU=";
+                tag = "b12651";
+                hash = "sha256-GNdA6CFxrkFNSocjHhZT2ML53WkdvTSQBMieitPR1ts=";
               };
             in
             rec {
-              version = "0.35.1";
+              version = "0.40.18";
               src = pkgs.fetchFromGitHub {
                 owner = "ollama";
                 repo = "ollama";
                 rev = "v${version}";
-                hash = "sha256-5qJyJhqL/Zhfq2s/Z3x5Sq0GFgBai812cQkgNq82nm4=";
+                hash = "sha256-MO0AsCSNmrjf63NrdYzBDBL/xEftrHAacsf4gSXZf8g=";
               };
-              vendorHash = "sha256-45FfI47tNHBPYOBLRrwuhADCUtkjAhlFrExlEy9piMI=";
-              # This package only contains integration-tagged tests, so the
-              # generic Go test sweep otherwise reports "build constraints
-              # exclude all Go files".
-              excludedPackages = (oldAttrs.excludedPackages or [ ]) ++ [ "./integration" ];
-              postPatch = ''
-                substituteInPlace version/version.go \
-                  --replace-fail 0.0.0 '${version}'
-
-                rm cmd/launch/*_test.go
-                rm -r app
-
-                cp -r ${llamaCppSrc} $TMPDIR/llama-cpp-src
-                chmod -R +w $TMPDIR/llama-cpp-src
-                (
-                  cd $TMPDIR/llama-cpp-src
-                  cmake -DPATCH_DIR=$NIX_BUILD_TOP/source/llama/compat \
-                    -P $NIX_BUILD_TOP/source/cmake/apply-git-patches.cmake
-                )
-              '';
+              vendorHash = "sha256-1mzJrZUHH2ouP6I+LVojHbft7No5AumqKZVq0I/Ubsg=";
+              # llama.cpp >= b12651 includes nvml.h in ggml-cuda (loaded at
+              # runtime via dlopen), which nixpkgs' ollama does not provide yet.
+              buildInputs = oldAttrs.buildInputs ++ [ pkgs.cudaPackages.cuda_nvml_dev ];
+              passthru = oldAttrs.passthru // {
+                inherit llamaCppSrc;
+                llamaCppVersion = llamaCppSrc.tag;
+              };
             }
           );
 
@@ -69,20 +59,26 @@
           blasSupport = true;
         }).overrideAttrs
           (oldAttrs: rec {
-            version = "11433";
+            # Tracks master, not releases: release tags lag master by hours
+            # and skip build numbers. version is the build number (commit
+            # count) of rev; update-overrides.py updates both.
+            version = "12802";
             src = pkgs.fetchFromGitHub {
               owner = "ggml-org";
               repo = "llama.cpp";
-              tag = "b${version}";
-              hash = "sha256-zvvlsqHBSb0nktC7tdIoQqAvhhWB1uThnvW+Tkuk0A4=";
+              rev = "e8d7128fea197f1cdc4dcfb1af3bf33564197e8c";
+              hash = "sha256-CvykOaIFm5+EIbA3eBMgX2Q0AEPC6WOC7l2bGgbrCoU=";
               leaveDotGit = true;
               postFetch = ''
                 git -C "$out" rev-parse --short HEAD > $out/COMMIT
                 find "$out" -name .git -print0 | xargs -0 rm -rf
               '';
             };
-            npmRoot = "tools/ui";
-            npmDepsHash = "sha256-a17M+L3nLdRnN6WMB6imPFmwqG2g8uv+gwN0XTAUrf8=";
+            # ggml-cuda includes nvml.h (loaded at runtime via dlopen), which
+            # nixpkgs' llama-cpp does not provide yet.
+            buildInputs = oldAttrs.buildInputs ++ [ pkgs.cudaPackages.cuda_nvml_dev ];
+            npmRoot = "ui/apps/chat";
+            npmDepsHash = "sha256-A0KFXyMoHXyz6fcqCB4unwAJTLwgcr3BzfT8ULgKcNk=";
             # nixpkgs hardcodes the build number and commit of its own
             # release. Report ours in `llama-server --version`, `/props`,
             # and the web UI; flags appended later win in CMake.
@@ -103,17 +99,26 @@
             ];
           });
 
+      # whisper-cpp builds on llama-cpp's ggml. The llama-cpp override above
+      # drops GGML_BACKEND_DL, so linking against it needs libcuda.so.1, which
+      # the sandbox lacks. Only ffmpeg-full uses whisper-cpp here, so use the
+      # cached CPU build on top of the stock llama-cpp.
+      whisper-cpp = pkgs.whisper-cpp.override {
+        cudaSupport = false;
+        llama-cpp = pkgs.llama-cpp;
+      };
+
       # llama-swap from GitHub releases
       llama-swap =
         let
-          version = "262";
+          version = "276";
         in
         pkgs.runCommand "llama-swap" { } ''
           mkdir -p $out/bin
           tar -xzf ${
             pkgs.fetchurl {
               url = "https://github.com/mostlygeek/llama-swap/releases/download/v${version}/llama-swap_${version}_linux_amd64.tar.gz";
-              hash = "sha256-hxs+14kfjOBXQo9aNNOCmOBsNsaEjBE24FMI60MDr1A=";
+              hash = "sha256-N0k6D3JeQHo6ls8mknzATD5US5pVoRQeJnUQkB90rvg=";
             }
           } -C $out/bin
           chmod +x $out/bin/llama-swap

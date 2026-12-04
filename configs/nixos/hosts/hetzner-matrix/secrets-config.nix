@@ -3,6 +3,22 @@
 {
   age.identityPaths = [ "/etc/ssh/ssh_host_ed25519_key" ];
   age.secrets = {
+    imessage-appservice-env-tuwunel = {
+      file = ./secrets/imessage-appservice-env.age;
+      owner = "tuwunel";
+      group = "tuwunel";
+      mode = "0400";
+    };
+    imessage-appservice-env-wsproxy = {
+      file = ./secrets/imessage-appservice-env.age;
+      mode = "0400";
+    };
+    doublepuppet-appservice-env-tuwunel = {
+      file = ./secrets/doublepuppet-appservice-env.age;
+      owner = "tuwunel";
+      group = "tuwunel";
+      mode = "0400";
+    };
     registration-token = {
       file = ./secrets/registration-token.age;
       owner = "tuwunel";
@@ -57,6 +73,12 @@
     };
     sygnal-apns-key = {
       file = ./secrets/sygnal-apns-key.age;
+      owner = "root";
+      group = "root";
+      mode = "0400";
+    };
+    sygnal-fcm-service-account = {
+      file = ./secrets/sygnal-fcm-service-account.age;
       owner = "root";
       group = "root";
       mode = "0400";

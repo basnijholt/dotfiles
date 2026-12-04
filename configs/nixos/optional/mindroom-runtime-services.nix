@@ -84,6 +84,10 @@ in
           "MINDROOM_STORAGE_PATH=/home/basnijholt/.mindroom-lab/mindroom_data"
           "MINDROOM_LOG_FORMAT=json"
           "MINDROOM_TIMING=1"
+          # MindRoom's ~84 worker threads otherwise create 24 glibc malloc arenas
+          # holding 1.3-1.7 GB of freed-but-unreturned fragmentation (fordblks);
+          # capping at 2 prevents arena sprawl without single-arena lock contention.
+          "MALLOC_ARENA_MAX=2"
         ];
         ExecStart = "${mindroom-uv "/home/basnijholt/.mindroom-lab" "run"}";
         Restart = "on-failure";
@@ -113,6 +117,10 @@ in
           "MINDROOM_STORAGE_PATH=/home/basnijholt/.mindroom-chat/mindroom_data"
           "MINDROOM_LOG_FORMAT=json"
           "MINDROOM_TIMING=1"
+          # MindRoom's ~84 worker threads otherwise create 24 glibc malloc arenas
+          # holding 1.3-1.7 GB of freed-but-unreturned fragmentation (fordblks);
+          # capping at 2 prevents arena sprawl without single-arena lock contention.
+          "MALLOC_ARENA_MAX=2"
           "BACKEND_PORT=8766"
           # Public origin this runtime is reachable at (Caddy on host mindroom
           # routes the catch-all of mindroom.lab.mindroom.chat to this API on
@@ -138,65 +146,6 @@ in
       name = "mindroom-chat.service";
       dir = "/home/basnijholt/.mindroom-chat";
       extraEnvironment = [ "BACKEND_PORT=8766" ];
-    };
-
-    mindroom-cinny-dependencies = {
-      description = "Install MindRoom Chat dependencies";
-      after = [ "network-online.target" "git-checkout-cinny.service" ];
-      wants = [ "network-online.target" "git-checkout-cinny.service" ];
-      wantedBy = [ "multi-user.target" ];
-      path = with pkgs; [
-        bash
-        coreutils
-        nodejs_22
-      ];
-      serviceConfig = {
-        Type = "oneshot";
-        User = "basnijholt";
-        Group = "users";
-        WorkingDirectory = "/var/www/cinny";
-      };
-      script = ''
-        set -euo pipefail
-
-        lock_hash="$(sha256sum package-lock.json | cut -d ' ' -f 1)"
-        marker=".git/mindroom-node-modules-lock-hash"
-        if [ -d node_modules ] && [ -f "$marker" ] && [ "$(cat "$marker")" = "$lock_hash" ]; then
-          exit 0
-        fi
-
-        npm ci
-        printf '%s\n' "$lock_hash" > "$marker"
-      '';
-    };
-
-    mindroom-cinny = {
-      description = "MindRoom Chat web UI";
-      after = [
-        "network-online.target"
-        "git-checkout-cinny.service"
-        "mindroom-cinny-dependencies.service"
-      ];
-      wants = [
-        "network-online.target"
-        "git-checkout-cinny.service"
-        "mindroom-cinny-dependencies.service"
-      ];
-      requires = [ "mindroom-cinny-dependencies.service" ];
-      wantedBy = [ "multi-user.target" ];
-      path = with pkgs; [ bash nodejs_22 ];
-      serviceConfig = {
-        Type = "simple";
-        User = "basnijholt";
-        Group = "users";
-        WorkingDirectory = "/var/www/cinny";
-        Environment = [
-          "VITE_ALLOWED_HOSTS=chat.lab.mindroom.chat,127.0.0.1,localhost"
-        ];
-        ExecStart = "${pkgs.nodejs_22}/bin/npm start -- --host 127.0.0.1 --port 8090 --strictPort";
-        Restart = "always";
-        RestartSec = "5s";
-      };
     };
   };
 }

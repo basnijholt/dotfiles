@@ -3,9 +3,6 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    # Netdata 2.11.0 is missing an offline Go proxy substitution and fails in
-    # the Nix sandbox. Keep only Netdata on the last cached working revision.
-    nixpkgs-netdata.url = "github:NixOS/nixpkgs/0e251e24a4f24e036a084b6b4b2d2491af4167f4";
     home-manager = {
       url = "github:nix-community/home-manager";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -34,6 +31,10 @@
       url = "github:basnijholt/zfs-tenant";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    mindroom-sygnal = {
+      url = "github:mindroom-ai/mindroom-sygnal";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # NOTE: Do NOT use inputs.nixpkgs.follows here - nixos-raspberrypi needs
     # its own forked nixpkgs with boot.loader.raspberryPi support
     nixos-raspberrypi.url = "github:nvmd/nixos-raspberrypi/main";
@@ -43,7 +44,6 @@
     {
       self,
       nixpkgs,
-      nixpkgs-netdata,
       home-manager,
       home-manager-pi,
       disko,
@@ -51,6 +51,7 @@
       ragenix,
       zfs-unlock,
       zfs-tenant,
+      mindroom-sygnal,
       nixos-raspberrypi,
       ...
     }:
@@ -73,7 +74,6 @@
         extraModules:
         lib.nixosSystem {
           inherit system;
-          specialArgs = { inherit nixpkgs-netdata; };
           modules = commonModules home-manager ++ extraModules;
         };
 
@@ -81,6 +81,7 @@
         extraModules:
         lib.nixosSystem {
           system = "aarch64-linux";
+          specialArgs = { inherit mindroom-sygnal; };
           modules = commonModules home-manager ++ extraModules;
         };
 
@@ -183,35 +184,23 @@
           ./hosts/dev-vm/hardware-configuration.nix
         ];
 
-        # Private Arm cloud workstation for running coding-agent workloads.
-        gce-vm = mkHostArm [
+        # Google Compute Engine VM (x86_64): big dev box for coding agents.
+        gce-dev = mkHost [
           disko.nixosModules.disko
-          ./hosts/gce-vm/disko.nix
-          ./hosts/gce-vm/default.nix
-          ./hosts/gce-vm/hardware-configuration.nix
+          ./hosts/gce-dev/disko.nix
+          ./hosts/gce-dev/default.nix
+          ./hosts/gce-dev/hardware-configuration.nix
         ];
 
-        # Lightweight development LXC container for Incus
+        # Development LXC container for Incus (on the NAS), running T3 Code
         dev-lxc = mkHost [
           ./hosts/dev-lxc/default.nix
+          ./hosts/dev-lxc/t3code.nix
+          ./hosts/dev-lxc/scratch-cleanup.nix
           ./optional/lxc-container.nix
         ];
 
-        # Companion bot LXC container for Incus
-        mindroom-spouse = mkHost [
-          ragenix.nixosModules.default
-          ./hosts/mindroom-spouse/default.nix
-          ./optional/lxc-container.nix
-        ];
-
-        # Companion bot LXC container for Incus (mom; MindRoom only, no OpenClaw)
-        mindroom-mom = mkHost [
-          ragenix.nixosModules.default
-          ./hosts/mindroom-mom/default.nix
-          ./optional/lxc-container.nix
-        ];
-
-        # Lightweight development LXC container for Incus (on HP)
+        # MindRoom lab and runtime LXC container for Incus (on pc)
         mindroom = mkHost [
           ragenix.nixosModules.default
           ./hosts/mindroom/default.nix
@@ -232,6 +221,7 @@
         hetzner-matrix = mkHostArm [
           ragenix.nixosModules.default
           disko.nixosModules.disko
+          mindroom-sygnal.nixosModules.default
           ./hosts/hetzner-matrix/disko.nix
           ./hosts/hetzner-matrix/default.nix
           ./hosts/hetzner-matrix/hardware-configuration.nix
@@ -338,7 +328,6 @@
       };
 
       diskoConfigurations = {
-        pc = (import ./hosts/pc/disko.nix) { inherit lib; };
         nuc = (import ./hosts/nuc/disko.nix) { inherit lib; };
         hp = (import ./hosts/hp/disko.nix) { inherit lib; };
         nas = (import ./hosts/nas/disko.nix) { inherit lib; };

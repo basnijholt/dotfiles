@@ -9,10 +9,6 @@
   # Always on the charger, so keep the battery from sitting at 100%
   local.chargeLimit = 80;
 
-  # Remote Login. On macOS 26 this also lets FileVault be unlocked over SSH
-  # (from the LAN, Tailscale isn't up yet) after a reboot.
-  services.openssh.enable = true;
-
   # BetterDisplay keeps a virtual screen connected, so Screen Sharing still has
   # a display to show when the lid is closed and the internal panel is off.
   # It is a GUI app, so after a reboot it only starts once someone logs in.
@@ -21,6 +17,24 @@
     command = "/usr/bin/open -a BetterDisplay";
     serviceConfig.RunAtLoad = true;
   };
+
+  # Tailscale's GUI app only runs inside a login session, and its own
+  # "Launch at login" setting can be off. Open it at login so the Mac comes
+  # back on the tailnet after a reboot without anyone opening it by hand.
+  launchd.user.agents.tailscale = {
+    command = "/usr/bin/open -a Tailscale";
+    serviceConfig.RunAtLoad = true;
+  };
+  # Opening the app doesn't connect if it was stopped before. AlwaysOn makes it
+  # connect on launch and hides Disconnect. The Standalone app reads its
+  # system policies from these user defaults as well as from MDM profiles.
+  # The cask auto-updates, so brew bundle never upgrades it underneath AlwaysOn.
+  system.defaults.CustomUserPreferences."io.tailscale.ipn.macsys"."AlwaysOn.Enabled" = true;
+
+  # A macOS update restarts the Mac, and then Tailscale and the user agents
+  # stay down until someone logs in (FileVault rules out auto-login). Install
+  # macOS updates by hand instead.
+  system.defaults.SoftwareUpdate.AutomaticallyInstallMacOSUpdates = false;
 
   system.activationScripts.postActivation.text = ''
     # power.sleep.computer only covers idle sleep; closing the lid still sleeps without this.

@@ -24,6 +24,7 @@
     ~/.codex/hooks: configs/codex/hooks
     ~/.codex/hooks.json: configs/codex/hooks.json
     ~/.config/dask/distributed.yaml: configs/dask/distributed.yaml
+    ~/.config/deck/config.yaml: configs/deck/config.yaml
     ~/.config/dotbins/config.yaml: submodules/dotbins/dotbins.yaml
     ~/.config/git/attributes: configs/git/attributes
     ~/.config/git/forbidden-words: configs/git/forbidden-words
@@ -59,10 +60,12 @@
     ~/.pi/agent/models.json: configs/pi-agent/models.json
     ~/.pi/agent/settings.json: configs/pi-agent/settings.json
     ~/.local/bin/run: scripts/run.sh
+    ~/.local/bin/ssh-agent-sock: configs/nixos/common/ssh-agent-sock.sh
     ~/.local/bin/sync-dotfiles: scripts/sync-dotfiles.sh
     ~/.local/bin/sync-local-dotfiles: scripts/sync-local-dotfiles.sh
     ~/.local/bin/sync-bun: scripts/sync-bun.sh
     ~/.local/bin/sync-submodules: scripts/sync-submodules.sh
+    ~/.local/bin/sync-t3: scripts/sync-t3.sh
     ~/.local/bin/sync-uv: scripts/sync-uv.sh
     ~/.local/bin/zellij-rename-tabs: scripts/zellij-rename-tabs.py
     ~/.mambarc: configs/mamba/mambarc
@@ -70,6 +73,7 @@
     ~/.tmux.conf: submodules/tmux/.tmux.conf
     ~/.tmux.conf.local: submodules/tmux/.tmux.conf.local
     ~/.zshrc: configs/zsh/zshrc
+    ~/.zshenv: configs/zsh/zshenv
     ~/dotfiles/submodules/oh-my-zsh/themes/mytheme.zsh-theme: configs/zsh/mytheme.zsh-theme
 
 - shell:
@@ -128,6 +132,7 @@
       if: '[ "$(uname)" = "Darwin" ]'
 - link:
     ~/.gitconfig-sign: configs/git/gitconfig-sign
+    ~/.config/macos-hotkey-app-switcher/hotkeys.conf: configs/macos-hotkey-app-switcher/hotkeys.conf
     ~/.config/karabiner/karabiner.json: configs/karabiner/karabiner.json
     ~/Work/.stignore: configs/syncthing/stignore
     ~/Lightroom/.stignore: configs/syncthing/stignore

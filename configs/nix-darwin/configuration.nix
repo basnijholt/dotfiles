@@ -1,5 +1,15 @@
 { config, lib, pkgs, ... }:
 {
+  imports = [
+    {
+      options.local.screensaverIdleTime = lib.mkOption {
+        type = lib.types.int;
+        default = 600;
+        description = "Seconds of idle time before starting the screensaver, or 0 to disable it.";
+      };
+    }
+  ];
+
   # Required for current nix-darwin
   nixpkgs.hostPlatform = "aarch64-darwin"; # for Apple Silicon
 
@@ -24,7 +34,7 @@
     sops # Secrets editor
     cocoapods # required for Capacitor iOS builds (pod install)
   ]
-  ++ lib.optionals config.isPersonal [
+  ++ lib.optionals config.privacyApps [
     qbittorrent # Torrent client; the Homebrew cask is disabled for failing Gatekeeper
   ];
 
@@ -64,6 +74,27 @@
       autohide = true; # automatically hide and show the dock
       show-recents = false; # don't show recent apps
       static-only = false; # show only running apps
+
+      # Pinned Dock apps; replaces whatever is currently pinned
+      persistent-apps = [
+        { app = "/System/Applications/System Settings.app"; }
+        { app = "/System/Applications/Messages.app"; }
+        { app = "/System/Applications/Mail.app"; }
+        { app = "/Applications/Brave Browser.app"; }
+      ]
+      # Chrome is only installed on hosts with privacyApps (see homebrew.nix)
+      ++ lib.optionals config.privacyApps [
+        { app = "/Applications/Google Chrome.app"; }
+      ]
+      ++ [
+        { app = "/Applications/iTerm.app"; }
+      ];
+    };
+    NSGlobalDomain = {
+      # Tap to click, also for the login screen and other users
+      "com.apple.mouse.tapBehavior" = 1;
+      # Swipe between pages with two fingers
+      AppleEnableSwipeNavigateWithScrolls = true;
     };
     trackpad = {
       # Enable tap to click
@@ -71,16 +102,64 @@
 
       # Enable three finger drag
       TrackpadThreeFingerDrag = true;
+
+      # Three-finger swipes take priority over three-finger drag, so move
+      # them to four fingers (same as enabling the drag in System Settings)
+      TrackpadThreeFingerHorizSwipeGesture = 0;
+      TrackpadThreeFingerVertSwipeGesture = 0;
+      TrackpadFourFingerHorizSwipeGesture = 2;
+      TrackpadFourFingerVertSwipeGesture = 2;
     };
+    # KeepingYouAwake only keeps the system awake (caffeinate -i, not -di), so
+    # displays still turn off when idle and the screen still locks.
+    CustomUserPreferences."info.marcel-dierkes.KeepingYouAwake"."info.marcel-dierkes.KeepingYouAwake.AllowDisplaySleep" =
+      true;
   };
+
+  # Remote Login (SSH) on every Mac. On macOS 26 this also lets FileVault be
+  # unlocked over SSH (from the LAN, Tailscale isn't up yet) after a reboot.
+  services.openssh.enable = true;
 
   # Add ability to used TouchID for sudo
   security.pam.services.sudo_local.touchIdAuth = true;
 
-  # Configure Terminal.app to use Option as Meta key (for Alt+Arrow word navigation)
-  system.activationScripts.postActivation.text = ''
-    defaults write com.apple.Terminal useOptionAsMetaKey -bool true
-  '';
+  # Activation runs as root, so user defaults must be written as the primary user
+  system.activationScripts.postActivation.text =
+    let
+      user = lib.escapeShellArg config.system.primaryUser;
+      asUser = ''launchctl asuser "$(id -u -- ${user})" sudo --user=${user} --'';
+    in
+    ''
+      # Configure Terminal.app to use Option as Meta key (for Alt+Arrow word navigation)
+      ${asUser} defaults write com.apple.Terminal useOptionAsMetaKey -bool true
+
+      # Start the screensaver (which locks the screen) after an idle timeout. Needed
+      # on hosts that never turn the display off but still want to lock when idle.
+      # nix-darwin has no option for this per-host (ByHost) key.
+      ${asUser} defaults -currentHost write com.apple.screensaver idleTime -int ${toString config.local.screensaverIdleTime}
+
+      # Per-host (ByHost) copy of the three-finger drag settings; System Settings
+      # writes these too, but nix-darwin's trackpad options don't.
+      # threeFingerDragGesture must be a bool (activateSettings ignores an int). Delete
+      # first: writing true over an int 1 counts as unchanged and keeps the int.
+      ${asUser} defaults -currentHost delete NSGlobalDomain com.apple.trackpad.threeFingerDragGesture 2>/dev/null || true
+      ${asUser} defaults -currentHost write NSGlobalDomain com.apple.trackpad.threeFingerDragGesture -bool true
+      ${asUser} defaults -currentHost write NSGlobalDomain com.apple.trackpad.threeFingerHorizSwipeGesture -int 0
+      ${asUser} defaults -currentHost write NSGlobalDomain com.apple.trackpad.threeFingerVertSwipeGesture -int 0
+
+      # Apply trackpad settings without logging out
+      ${asUser} /System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings -u
+
+      # Never idle-sleep on AC power, so a plugged-in Mac stays reachable (Ollama,
+      # test runners, SSH) after its display turns off. Display sleep and battery
+      # settings are untouched. Runs after nix-darwin's power settings, so it wins.
+      pmset -c sleep 0
+
+      # Don't start Adobe Creative Cloud at login: its broker and Desktop Service sat at
+      # 100% CPU for hours on the M5. Opening the app by hand still works.
+      launchctl disable "gui/$(id -u -- ${user})/com.adobe.AdobeCreativeCloud"
+      launchctl disable "gui/$(id -u -- ${user})/com.adobe.ccxprocess"
+    '';
 
   # Create /etc/zshrc that loads the nix-darwin environment.
   programs.zsh = {

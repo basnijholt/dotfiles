@@ -1,15 +1,16 @@
 {
   siteDomain = "mindroom.chat";
   appDomain = "app.mindroom.chat";
-  cinnyDomain = "chat.mindroom.chat";
+  chatDomain = "chat.mindroom.chat";
   pushDomain = "push.mindroom.chat";
   iosPushAppId = "chat.mindroom.app";
+  androidPushAppId = "com.mindroom_ai.app";
+  androidFcmProjectId = "mindroom-468605";
   demoDomain = "demo.mindroom.chat";
   demoTuwunelPort = 8018;
   rtcJwtPort = 8090;
-  cinnyCheckoutPath = "/var/www/cinny";
-  cinnyPublishedPath = "/var/www/cinny-published";
-  cinnyCurrentPath = "/var/www/cinny-published/current";
-  tuwunelVersion = "v1.9.3-mindroom.27";
-  tuwunelArchiveHash = "sha256-3M7gus/QWvUEBcxYoQUCYJ5ILgep1rEVmWFzKv16OI8=";
+  # Releases of the MindRoom Chat static build and the `current` symlink Caddy serves.
+  chatPublishedPath = "/var/www/mindroom-chat";
+  tuwunelVersion = "v2.1.0-mindroom.5";
+  tuwunelArchiveHash = "sha256-74erN6ImP/tCgQetnvzvlE4/Q0tQscQczSxpYhmpA/c=";
 }

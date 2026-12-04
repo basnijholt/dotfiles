@@ -1,6 +1,9 @@
 # Disk cleanup defaults shared by hosts.
-{ config, lib, ... }:
+{ config, lib, pkgs, ... }:
 
+let
+  cleanup = import ./worktree-venv-cleanup.nix { inherit lib pkgs; };
+in
 {
   nix.gc = {
     automatic = lib.mkDefault true;
@@ -17,5 +20,22 @@
     enable = lib.mkDefault true;
     dates = lib.mkDefault "weekly";
     flags = lib.mkDefault [ "--all" ];
+  };
+
+  systemd.services.worktree-venv-cleanup = {
+    description = "Remove idle Git worktree virtual environments";
+    serviceConfig = {
+      Type = "oneshot";
+      User = "basnijholt";
+      ExecStart = lib.getExe cleanup;
+      Nice = 19;
+      IOSchedulingClass = "idle";
+    };
+  };
+
+  systemd.timers.worktree-venv-cleanup = {
+    wantedBy = [ "timers.target" ];
+    timerConfig.OnCalendar = "daily";
+    timerConfig.Persistent = true;
   };
 }

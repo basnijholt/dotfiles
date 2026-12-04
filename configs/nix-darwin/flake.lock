@@ -1,5 +1,25 @@
 {
   "nodes": {
+    "macos-hotkey-app-switcher": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1795213485,
+        "narHash": "sha256-zMHGCcgR7bAo6Bjt9c8ZgsE2N1/4Ux8V3M4CZm5gwuY=",
+        "owner": "basnijholt",
+        "repo": "macos-hotkey-app-switcher",
+        "rev": "a3e97aa9bf0ff5653b23846e7a7b47711e1ad089",
+        "type": "github"
+      },
+      "original": {
+        "owner": "basnijholt",
+        "repo": "macos-hotkey-app-switcher",
+        "type": "github"
+      }
+    },
     "nix-darwin": {
       "inputs": {
         "nixpkgs": [
@@ -38,6 +58,7 @@
     },
     "root": {
       "inputs": {
+        "macos-hotkey-app-switcher": "macos-hotkey-app-switcher",
         "nix-darwin": "nix-darwin",
         "nixpkgs": "nixpkgs"
       }

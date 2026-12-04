@@ -95,8 +95,10 @@ in
     # the autosnap_ snapshots that replication delivers — otherwise the
     # mirrors accumulate every source snapshot forever. Every source
     # delivers sanoid-named autosnap_* snapshots, so this policy covers all
-    # mirrors; the push/pull jobs additionally trim targets to the source's
-    # snapshot set with --delete-target-snapshots. Retention here is a
+    # mirrors; the push jobs additionally trim targets to the source's
+    # snapshot set with --delete-target-snapshots. The LAN pull jobs and
+    # hetzner-matrix's do not, so their sources can trim local history while
+    # this mirror keeps the long history. Retention here is a
     # superset of every source policy (nas-default above, zfs-default
     # elsewhere), so a target never keeps less history than its source
     # intends. Sanoid only prunes snapshots it named itself; syncoid sync
@@ -133,9 +135,28 @@ in
         useTemplate = [ "nas-backup-prune" ];
         recursive = true;
       };
+      # zfs-encrypt-migrate's stage: a snapshot taken on a staged copy makes
+      # its next incremental receive fail, and pruning there would drop
+      # snapshots the old copies keep for verification.
+      "tank/stage" = {
+        autosnap = false;
+        autoprune = false;
+        recursive = true;
+      };
       ssd = {
         useTemplate = [ "nas-default" ];
         recursive = "zfs";
+      };
+      # The tank mirror keeps history; three dailies give the NUC a common
+      # replication base through one missed run.
+      "ssd/incus/containers/dev-lxc" = {
+        useTemplate = [ "nas-default" ];
+        autosnap = false; # taken by ssd's recursion
+        frequently = 0;
+        hourly = 0;
+        daily = 3;
+        weekly = 0;
+        monthly = 0;
       };
     };
   };

@@ -13,6 +13,10 @@
     openFirewall = true;
   };
 
+  # cups-browsed only discovers remote printers, which this print server does
+  # not need. It sat at ~90% CPU for days on hp while the printer was offline.
+  services.printing.browsed.enable = false;
+
   # Enable web interface administration
   services.printing.extraConf = ''
     DefaultEncryption Never
@@ -41,9 +45,10 @@
     enable = true;
     nssmdns4 = true;
     openFirewall = true;
-    publish = {
-      enable = true;
-      userServices = true;
+    settings.publish = {
+      disable-publishing = false;
+      disable-user-service-publishing = false;
+      publish-addresses = true;
     };
   };
 

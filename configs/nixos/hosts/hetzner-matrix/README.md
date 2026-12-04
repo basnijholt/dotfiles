@@ -14,15 +14,13 @@ Nix-managed:
 - Matrix bridge services (`mautrix-signal`, `mautrix-whatsapp`, `mautrix-telegram`) and Tuwunel appservice wiring.
 - Caddy routing (`mindroom.chat`, `chat.mindroom.chat`, Matrix API, well-known, provisioning API proxy).
 - Local provisioning service systemd unit, environment, user/group, and state directory.
-- Runtime Git checkout presence/branch sync for:
-  - `/srv/mindroom` (branch `main`)
-  - `/var/www/cinny` (branch `dev`)
+- Runtime Git checkout presence/branch sync for `/srv/mindroom` (branch `main`).
 - agenix secret decryption and secret file ownership/mode.
 - Host-level config (networking, SSH options, zram, tailscale, etc.).
 
 Manual/runtime-managed:
 
-- MindRoom Chat build/deploy from `/var/www/cinny` into the published root at `/var/www/cinny-published/current`.
+- MindRoom Chat releases in `/var/www/mindroom-chat/releases` and the live `/var/www/mindroom-chat/current` symlink.
 - Website files in `/var/www/mindroom`.
 - DNS records at your DNS provider.
 
@@ -151,6 +149,7 @@ Current managed secrets:
 - `sso-apple-secret.age`
 - `sygnal-env.age`
 - `sygnal-apns-key.age`
+- `sygnal-fcm-service-account.age`
 - `signal-appservice-env.age`
 - `whatsapp-appservice-env.age`
 - `telegram-appservice-env.age`
@@ -173,13 +172,56 @@ https://mindroom.chat/_matrix/client/unstable/login/sso/callback/<client_id>
 Provider IDs and callback URLs are in Nix config, while client secrets are read from decrypted agenix files at runtime.
 The MindRoom provisioning service reads the Google desktop OAuth client secret from `google-oauth-client-secret.age`; the corresponding non-secret client ID is configured in `provisioning.nix`.
 
+#### Renew Apple web SSO
+
+The Apple web client secret is an ES256 JWT, not a permanent password.
+The original token expired on August 26, 2026 and caused HTTP 400 at Apple's token endpoint during the browser callback.
+The replacement uses key `C4RH73H7U8`, scoped to the existing `chat.mindroom.matrix` primary App ID, and expires on April 27, 2027 at 05:43:55 UTC.
+The previous key remains active; APNs and native iOS credentials are unchanged.
+
+With Node.js and `age` installed, generate a new 180-day JWT from the downloaded key:
+
+```bash
+node configs/nixos/hosts/hetzner-matrix/refresh-apple-sso-secret.mjs /path/to/AuthKey_C4RH73H7U8.p8
+node --test configs/nixos/hosts/hetzner-matrix/refresh-apple-sso-secret.test.mjs
+```
+
+The helper keeps plaintext in memory and writes only age ciphertext.
+`sso-apple-secret.age` is encrypted to the normal owner and server recipients.
+`sso-apple-key-C4RH73H7U8.p8.age` is a recovery copy encrypted only to the owner; it is not deployed or readable with the server's host key.
+Restore that key into a temporary directory outside the repository using the owner's SSH identity, then delete the temporary copy when finished.
+Commit only the encrypted files and deploy through the normal Nix/comin flow.
+For an urgent runtime update, preserve `/run/agenix/sso-apple-secret` ownership and mode `0400`; Tuwunel reads this file on each exchange, so replacing it atomically needs no restart.
+The encrypted source must also reach `main`, otherwise the next activation restores the old credential.
+
 ### Push gateway (Sygnal)
 
 Sygnal runs locally in a Podman container and is exposed via:
 
 `https://push.mindroom.chat/_matrix/push/v1/notify`
 
-Startup is intentionally gated. The `podman-sygnal` unit is skipped when the APNs key file is empty, either secret contains `CHANGE_ME`, or `SYGNAL_APNS_KEY_ID` is missing. The remaining environment variables below must also be present and valid for push notifications to work.
+After the `mindroom-sygnal` privacy PR merges, run `nix flake update mindroom-sygnal`
+from `configs/nixos` and commit the updated `flake.lock` before deploying this
+configuration.
+
+Caddy discards push access logs (`output discard`). Sygnal also disables access
+logs and uses `ERROR`-level logging with best-effort scrubbing of recognized
+identifiers.
+
+Aggregate metrics are published on the host loopback interface (not exposed
+publicly). After SSHing into the host, inspect them with:
+
+```bash
+curl -s http://127.0.0.1:8000/metrics | grep -E '^(mindroom_sygnal_|sygnal_)'
+```
+
+On activation and boot, `systemd.tmpfiles` removes old Caddy push access logs
+matching `/var/log/caddy/access-push.mindroom.chat*`, including compressed
+rotations. Archived journals and scheduled ZFS snapshots rotate out automatically.
+Manually held or named snapshots (such as `pre-tuwunel-*` on the NAS) remain
+until manually deleted.
+
+Startup is intentionally gated. The `podman-sygnal` unit is skipped when the APNs key or FCM service-account file is empty, any Sygnal secret contains `CHANGE_ME`, or `SYGNAL_APNS_KEY_ID` is missing. The remaining environment variables below must also be present and valid for push notifications to work.
 
 `sygnal-env.age` should decrypt to:
 
@@ -192,7 +234,9 @@ SYGNAL_APNS_PLATFORM=production
 
 `sygnal-apns-key.age` should decrypt to the Apple `.p8` private key contents for the same App ID / team.
 
-After updating both secrets:
+`sygnal-fcm-service-account.age` should decrypt to the GCP service-account JSON key (`mindroom-sygnal-fcm@mindroom-468605.iam.gserviceaccount.com`, role `roles/firebasecloudmessaging.admin`) used for Android FCM HTTP v1 push delivery.
+
+After updating the Sygnal secrets:
 
 ```bash
 sudo systemctl restart sygnal-setup podman-sygnal caddy
@@ -206,9 +250,22 @@ MindRoom iOS client values:
 - `push.ios.appId=chat.mindroom.app`
 - APNs topic / bundle ID: `chat.mindroom.app`
 
+MindRoom Android client values:
+
+- `push.android.gatewayUrl=https://push.mindroom.chat/_matrix/push/v1/notify`
+- `push.android.appId=com.mindroom_ai.app`
+- Firebase / GCP project ID: `mindroom-468605`
+
 ### Matrix bridges
 
 Signal, WhatsApp, and Telegram bridges are loopback-only appservices backed by Tuwunel appservice config in `tuwunel.nix`.
+
+The iMessage bridge runs in the logged-in GUI session on the always-on M2 Mac, managed by configs/nix-darwin/imessage.nix.
+This server runs a pinned mautrix-wsproxy container bound to 127.0.0.1:29331; Caddy exposes its /_matrix/client/unstable/fi.mau.as_sync websocket endpoint.
+Tuwunel's inline imessage appservice registration sends transactions to that proxy.
+The Mac's generated config.yaml takes its tokens from configs/nix-darwin/secrets/imessage-bridge-secrets.yaml.age, which must match secrets/imessage-appservice-env.age and doublepuppet-appservice-env.age here; rotate both sides together (see configs/nix-darwin/README.md).
+Apply both configurations and grant the Mac bridge Full Disk Access and Messages automation permissions.
+Check the proxy with systemctl is-active podman-mautrix-wsproxy and journalctl -u podman-mautrix-wsproxy -n 100 --no-pager.
 
 Health checks:
 
@@ -227,22 +284,11 @@ Onboarding flow:
 
 ### MindRoom Chat web client
 
-MindRoom Chat build artifacts are not pinned in Nix.
-The checkout at `/var/www/cinny` is ensured by the `git-checkout-cinny` systemd service.
-Caddy serves the published symlink at `/var/www/cinny-published/current`, so failed builds do not blank the live site.
-
-```bash
-# Refresh checkout to configured branch tip (skips pull if local changes exist)
-sudo systemctl start git-checkout-cinny
-
-# Build in a detached worktree and atomically publish the result
-mindroom-publish-cinny v4.10.5-mindroom.X
-```
-
-No `nixos-rebuild` is needed for MindRoom Chat-only updates.
-The publish command also sets a larger Node heap limit for the build and validates
-that `index.html`, `runtime-config.js`, and `assets/` exist before it updates the
-live symlink.
+MindRoom Chat build artifacts are not pinned in Nix, and nothing is built on this host.
+The dev repo's `scripts/mindroom-chat-publish.py` builds elsewhere, uploads to
+`/var/www/mindroom-chat/releases/<ts>-<ref>-<sha>`, then atomically flips the
+`/var/www/mindroom-chat/current` symlink that Caddy serves, so failed builds do not
+blank the live site. No `nixos-rebuild` is needed for MindRoom Chat-only updates.
 
 ### Local provisioning service code
 

@@ -47,7 +47,6 @@ There is a lot of stuff in this repository, but things I won't go without are:
 - [keychain](https://www.funtoo.org/Funtoo:Keychain) for SSH key management
 - [direnv](https://github.com/direnv/direnv/) for managing environment variables (especially for Python (`uv` and `micromamba`))
 - [zoxide](https://github.com/ajeetdsouza/zoxide) for jumping around directories (alternative to [`zsh-z`](https://github.com/agkozak/zsh-z))
-- [Keyboard Maestro](https://www.keyboardmaestro.com/) for keyboard shortcuts to switch between applications
 - [zsh-syntax-highlighting](https://github.com/zsh-users/zsh-syntax-highlighting) for syntax highlighting
 - [nix-darwin](https://github.com/nix-darwin/nix-darwin) for declarative macOS configuration
 
@@ -113,28 +112,27 @@ The “Mono” variant forces single‑width glyphs so powerline/nerd icons alig
 
 ### Installation for me (@basnijholt)
 
-First, you need to set up SSH authentication to access private submodules.
-
-<details>
-<summary><b>Using 1Password</b></summary>
-
-Install 1Password and set up the SSH agent:
+On a fresh Mac, run these in order (on Linux, install `git-lfs` with the package manager and skip the Homebrew and 1Password lines):
 
 ```bash
-export SSH_AUTH_SOCK=~/Library/Group\ Containers/2BUA8C4S2C.com.1password/t/agent.sock
-```
+# 1. Homebrew; the installer does not put brew on PATH for the current shell
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+eval "$(/opt/homebrew/bin/brew shellenv)"
 
-</details>
-
-```bash
-# Clone the repository with public submodules
+# 2. Git LFS, needed before cloning because submodules/mydotbins stores binaries in LFS
+brew install git-lfs
 git lfs install
-git clone --recurse-submodules -j8 git@github.com:basnijholt/dotfiles.git
-cd dotfiles
 
-# Run the installer. Approved hosts also clone/update dotfiles-secrets.
+# 3. SSH through the 1Password agent (install 1Password and enable its SSH agent first)
+export SSH_AUTH_SOCK=~/Library/Group\ Containers/2BUA8C4S2C.com.1password/t/agent.sock
+
+# 4. Clone and install. Approved hosts also clone/update dotfiles-secrets.
+git clone --recurse-submodules -j8 git@github.com:basnijholt/dotfiles.git ~/dotfiles
+cd ~/dotfiles
 ./install
 ```
+
+On macOS, open a new terminal and continue with [nix-darwin](#macos).
 
 ### Trying with Docker
 
@@ -181,26 +179,33 @@ This will give you an interactive Zsh session within an Ubuntu container, config
 │   ├── atuin                        # Shell history management
 │   ├── bash                         # Bash-specific configuration
 │   ├── bat                          # bat pager configuration
+│   ├── cargo
 │   ├── claude                       # Claude Code settings
+│   ├── cmux
 │   ├── codex                        # Codex CLI configuration
 │   ├── conda                        # Conda/Mamba configuration
 │   ├── dask                         # Dask distributed computing
+│   ├── deck
 │   ├── direnv                       # Directory-specific environment setup
 │   ├── gemini                       # Gemini settings
+│   ├── ghostty
 │   ├── git                          # Git configuration
 │   ├── hypr                         # Hyprland window manager config
 │   ├── iterm                        # iTerm2 profiles
 │   ├── karabiner                    # Keyboard customization for macOS
-│   ├── keyboard-maestro             # Keyboard Maestro macros and configurations
 │   ├── lazygit                      # lazygit configuration
 │   ├── mako                         # Wayland notifications (mako)
 │   ├── mamba                        # Mamba package manager settings
+│   ├── nano
 │   ├── nix-darwin                   # Nix configuration for macOS
 │   ├── nixos                        # NixOS system configurations
+│   ├── npm
 │   ├── nvim
 │   ├── opencode
+│   ├── pi-agent
 │   ├── shell                        # Shell-agnostic configurations
 │   ├── starship                     # Cross-shell prompt
+│   ├── sunshine
 │   ├── syncthing                    # File synchronization
 │   ├── wezterm                      # WezTerm terminal configuration
 │   ├── yazi
@@ -209,10 +214,9 @@ This will give you an interactive Zsh session within an Ubuntu container, config
 ├── install                          # Installation script
 ├── install.conf.yaml                # Dotbot configuration
 ├── submodules                       # Git submodules for external tools
-│   ├── autoenv                      # Directory-based environments
+│   ├── baspowers
 │   ├── dotbins                      # Binaries manager in dotfiles
 │   ├── dotbot                       # Dotfiles installation
-│   ├── mechabar                     # Waybar + Rofi theme (Hyprland)
 │   ├── mydotbins                    # CLI tool binaries managed by dotbins
 │   ├── oh-my-zsh                    # Zsh framework
 │   ├── rsync-time-backup            # Time-Machine style backup with rsync
@@ -220,9 +224,13 @@ This will give you an interactive Zsh session within an Ubuntu container, config
 │   ├── tmux                         # oh-my-tmux configuration
 │   ├── truenas-zfs-unlock           # Unlock ZFS pools on TrueNAS
 │   ├── zsh-autosuggestions          # Zsh autosuggestions plugin
-│   ├── zsh-fzf-history-search       # Fuzzy history search
-│   ├── zsh-syntax-highlighting      # Zsh syntax highlighting
-│   └── zsh-z                        # Frecent directory jumper
+│   └── zsh-syntax-highlighting      # Zsh syntax highlighting
+├── tests
+│   ├── test-submodule-urls.sh
+│   ├── test-sync-baspowers.sh
+│   ├── test-sync-local-dotfiles.sh
+│   ├── test-sync-secrets.sh
+│   └── test-sync-uv.sh
 └── uninstall.py                     # Uninstallation script
 ```
 
@@ -270,7 +278,6 @@ This setup allows my `.zshrc` to be as simple as:
 # zmodload zsh/zprof # Uncomment for profiling
 
 source ~/dotfiles/configs/shell/main.sh
-
 # zprof # Uncomment for profiling
 ```
 
@@ -326,27 +333,30 @@ The repository includes several useful utility scripts:
 <!-- ⚠️ This content is auto-generated by `markdown-code-runner`. -->
 ```bash
 scripts
-├── apt-update.sh                 # Debian/Ubuntu update: apt update/upgrade/autoremove/autoclean
-├── commit.py                     # Generate a conventional commit message from staged changes
+├── bootstrap.sh
+├── commit.py                   # Generate a conventional commit message from staged changes
 ├── create-dev-vm.sh
-├── fix_my_text_ollama.py         # Clipboard text grammar fix using a local Ollama model
-├── git-fixup-file.sh             # Remove a file from commits since branching from main
-├── nbviewer.sh                   # Share a Jupyter notebook via nbviewer (after upload)
-├── post-clone.sh                 # Initialize submodules with LFS skip for mydotbins, then init rest
-├── pypi-sha256.sh                # Print commands to update a conda-forge feedstock checksum
-├── rclone.sh                     # Scheduled backups to Backblaze B2 (and rsync to the NAS)
-├── remove-box.py                 # Strip box-drawing characters from copied code snippets
-├── rsync-time-machine.sh         # Create incremental Time Machine-like backups using rsync
-├── run.sh                        # Run a command from .dotbins platform bin directory
+├── git-credential-gitea.sh
+├── git-credential-portable.sh
+├── git-fixup-file.sh           # Remove a file from commits since branching from main
+├── install-git-hooks.py
+├── install-nano-syntax.sh
+├── merge-pr.sh
+├── pypi-sha256.sh              # Print commands to update a conda-forge feedstock checksum
+├── rclone.sh                   # Scheduled backups to Backblaze B2 (and rsync to the NAS)
+├── rsync-time-machine.sh       # Create incremental Time Machine-like backups using rsync
+├── run.sh                      # Run a command from .dotbins platform bin directory
 ├── signature.html
-├── sync-dotfiles.sh              # Push updater to hosts and trigger sync/install
-├── sync-local-dotfiles.sh        # On a host: pull latest and optionally run ./install
-├── sync-photos-to-nas.sh         # Sync photos to the NAS
+├── switch-agent-cli-ip.py
+├── sync-baspowers.sh
+├── sync-bun.sh
+├── sync-dotfiles.sh            # Push updater to hosts and trigger sync/install
+├── sync-local-dotfiles.sh      # On a host: pull latest and optionally run ./install
+├── sync-photos-to-nas.sh       # Sync photos to the NAS
+├── sync-secrets.sh
 ├── sync-submodules.sh
-├── sync-uv.sh              # Globally install uv tools I frequently use
-├── transcribe.py                 # Stream mic audio to a Wyoming ASR server (clipboard optional)
-├── upload-file.sh                # Upload files to various paste/file hosts
-├── voice_clipboard_assistant.py  # Voice command assistant for clipboard text via Ollama
+├── sync-t3.sh                  # Link this host's T3 Code server with the other T3 hosts
+├── sync-uv.sh                  # Globally install uv tools I frequently use
 └── zellij-rename-tabs.py
 ```
 
@@ -380,7 +390,6 @@ tools:
   duf: muesli/duf
   dust: bootandy/dust
   fd: sharkdp/fd
-  git-lfs: git-lfs/git-lfs
   hyperfine: sharkdp/hyperfine
   rg: BurntSushi/ripgrep
   yazi: sxyazi/yazi
@@ -391,11 +400,12 @@ tools:
       bash,zsh: |
         alias bat="bat --paging=never"
         alias cat="bat --plain --paging=never"
-  direnv:
-    repo: direnv/direnv
-    shell_code:
-      bash,zsh: |
-        eval "$(direnv hook __DOTBINS_SHELL__)"
+  bun:
+    repo: oven-sh/bun
+    arch_map:
+      amd64: x64
+      arm64: aarch64
+    asset_patterns:
   # ... and more
 ```
 
@@ -421,41 +431,40 @@ See the output of `dotbins status` below:
 <!-- OUTPUT:START -->
 <!-- ⚠️ This content is auto-generated by `markdown-code-runner`. -->
 ```bash
-✅ Loading configuration from: ~/.config/dotbins/config.yaml
+✅ Loading configuration from: ~/.dotbins/dotbins.yaml
                             ✅ Installed Tools Summary
 ┏━━━━━━━━━━━━┳━━━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━━━━━┓
 ┃ Tool       ┃ Version(s) ┃ Platforms                             ┃ Last Updated ┃
 ┡━━━━━━━━━━━━╇━━━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━━━━━┩
-│ atuin      │ 18.10.0    │ linux/amd64, linux/arm64, macos/arm64 │ 38d18h       │
-│ bat        │ 0.26.0     │ linux/amd64, linux/arm64, macos/arm64 │ 38d18h       │
-│ delta      │ 0.18.2     │ linux/amd64, linux/arm64, macos/arm64 │ 101d12h      │
-│ direnv     │ 2.37.1     │ linux/amd64, linux/arm64, macos/arm64 │ 54d          │
-│ duf        │ 0.9.1      │ linux/amd64, linux/arm64, macos/arm64 │ 54d          │
-│ dust       │ 1.2.3      │ linux/amd64, linux/arm64, macos/arm64 │ 54d          │
-│ eza        │ 0.23.4     │ linux/amd64, linux/arm64              │ 54d          │
-│ fd         │ 10.3.0     │ linux/amd64, linux/arm64, macos/arm64 │ 54d          │
-│ fzf        │ 0.67.0     │ linux/amd64, linux/arm64, macos/arm64 │ 4d22h        │
-│ git-lfs    │ 3.7.1      │ linux/amd64, linux/arm64, macos/arm64 │ 38d18h       │
-│ hyperfine  │ 1.20.0     │ linux/amd64, linux/arm64, macos/arm64 │ 4d22h        │
-│ lazygit    │ 0.56.0     │ linux/amd64, linux/arm64, macos/arm64 │ 26d21h       │
-│ micromamba │ 2.4.0-0    │ linux/amd64, linux/arm64, macos/arm64 │ 4d22h        │
-│ rg         │ 15.1.0     │ linux/amd64, linux/arm64, macos/arm64 │ 38d18h       │
-│ starship   │ 1.24.1     │ linux/amd64, linux/arm64, macos/arm64 │ 4d22h        │
-│ uv         │ 0.9.13     │ linux/amd64, linux/arm64, macos/arm64 │ 4d22h        │
-│ yazi       │ 25.5.31    │ linux/amd64, linux/arm64, macos/arm64 │ 54d          │
-│ zoxide     │ 0.9.8      │ linux/amd64, linux/arm64, macos/arm64 │ 54d          │
+│ atuin      │ 18.23.0    │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ bat        │ 0.26.1     │ linux/amd64, linux/arm64, macos/arm64 │ 356d1h       │
+│ bun        │ bun-v1.4.3 │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ delta      │ 0.20.1     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ direnv     │ 2.38.2     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ duf        │ 0.9.1      │ linux/amd64, linux/arm64, macos/arm64 │ 420d4h       │
+│ dust       │ 1.2.6      │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ eza        │ 0.23.5     │ linux/amd64, linux/arm64              │ 133d         │
+│ fd         │ 10.5.0     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ fzf        │ 0.74.5     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ git-lfs    │ 3.7.1      │ linux/amd64, linux/arm64, macos/arm64 │ 356d1h       │
+│ hyperfine  │ 2.0.0      │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ keychain   │ 3.0.7      │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ lazygit    │ 0.66.1     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ micromamba │ 2.9.0-0    │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ rg         │ 15.2.0     │ linux/amd64, linux/arm64, macos/arm64 │ 133d         │
+│ starship   │ 1.26.0     │ linux/amd64, linux/arm64, macos/arm64 │ 150d7h       │
+│ uv         │ 0.13.0     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ yazi       │ 26.9.1     │ linux/amd64, linux/arm64, macos/arm64 │ 50d1h        │
+│ zoxide     │ 0.10.0     │ linux/amd64, linux/arm64, macos/arm64 │ 150d7h       │
 └────────────┴────────────┴───────────────────────────────────────┴──────────────┘
 
 
-    ❌ Missing Tools (defined in config but not installed)
-┏━━━━━━━━━━┳━━━━━━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━┓
-┃ Tool     ┃ Repository             ┃ Platform ┃ Architecture ┃
-┡━━━━━━━━━━╇━━━━━━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━┩
-│ eza      │ eza-community/eza      │ macos    │ arm64        │
-│ keychain │ danielrobbins/keychain │ linux    │ amd64        │
-│ keychain │ danielrobbins/keychain │ linux    │ arm64        │
-│ keychain │ danielrobbins/keychain │ macos    │ arm64        │
-└──────────┴────────────────────────┴──────────┴──────────────┘
+❌ Missing Tools (defined in config but not installed)
+┏━━━━━━┳━━━━━━━━━━━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━━━━━━┓
+┃ Tool ┃ Repository        ┃ Platform ┃ Architecture ┃
+┡━━━━━━╇━━━━━━━━━━━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━━━━━━┩
+│ eza  │ eza-community/eza │ macos    │ arm64        │
+└──────┴───────────────────┴──────────┴──────────────┘
 
 Tip: Run dotbins sync to install missing tools
 ```
@@ -467,33 +476,26 @@ Tip: Run dotbins sync to install missing tools
 
 ### macOS
 
-Before running Nix-darwin, set the hostname to one of the `darwinConfigurations` in [`configs/nix-darwin/flake.nix`](configs/nix-darwin/flake.nix), since `darwin-rebuild` picks the configuration by `LocalHostName` (e.g. `basnijholt-macbook-pro-m2` for the always-on M2):
+The repository includes nix-darwin configuration for a reproducible macOS setup.
+Every Mac has an entry in `darwinConfigurations` in [`configs/nix-darwin/flake.nix`](configs/nix-darwin/flake.nix), named after its hostname (e.g. `basnijholt-macbook-pro-m2` for the always-on M2).
+Homebrew must be installed first (see [Installation for me](#installation-for-me-basnijholt)).
 
 ```bash
-NAME="basnijholt-macbook-pro-m5"
-sudo scutil --set HostName $NAME
-sudo scutil --set LocalHostName $NAME
-sudo scutil --set ComputerName $NAME
-dscacheutil -flushcache
-```
-
-The repository includes nix-darwin configuration for a reproducible macOS setup:
-
-```bash
-# Install Homebrew first if this is a fresh macOS machine
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-
 # Install Determinate Nix
 curl -fsSL https://install.determinate.systems/nix | sh -s -- install
 
-# Apply nix-darwin configuration
-nixswitch  # Alias for darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin
+# First switch: name the configuration explicitly.
+# Activation sets HostName, LocalHostName, and ComputerName to that name.
+sudo nix run nix-darwin -- switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5
+
+# Later switches (in a new terminal): darwin-rebuild finds the configuration by LocalHostName
+nixswitch  # Alias for sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin
 ```
 
 #### Homebrew packages
 
 The nix-darwin configuration manages Homebrew packages declaratively.
-See the [`configs/nix-darwin/homebrew.nix`](`configs/nix-darwin/homebrew.nix`) file for the list of packages.
+See the [`configs/nix-darwin/homebrew.nix`](configs/nix-darwin/homebrew.nix) file for the list of packages.
 
 ### Linux
 
@@ -513,7 +515,7 @@ The repository includes scripts to easily sync your dotfiles to remote machines:
 
 ## 🔐 Secrets Management
 
-Sensitive information is stored in a separate private repository with additional encryption using GPG and [git-secret](https://github.com/sobolevn/git-secret). The structure is as follows:
+Sensitive information is stored in a separate private repository with additional encryption using GPG and [git-secret](https://github.com/sobolevn/git-secret).
 
 On approved hostnames, `scripts/sync-secrets.sh` clones the private repository into `secrets/` or fast-forwards its existing `main` checkout, then runs `secrets/install`. Other hosts skip it without contacting the private repository or running a retained installer. GitHub SSH authentication and the appropriate GPG key are still required.
 
@@ -528,7 +530,8 @@ Steps common to both:
 - Update your details in `configs/git/gitconfig-personal` (copy from `gitconfig-personal.example`).
 - Adjust `configs/shell/`, `install.conf.yaml`, and `submodules/dotbins/dotbins.yaml` to taste.
 
-Details: starting from `main` (advanced)
+<details>
+<summary><b>Starting from <code>main</code> (advanced)</b></summary>
 
 ```bash
 # Clone with submodules
@@ -540,6 +543,8 @@ cp configs/git/gitconfig-personal.example configs/git/gitconfig-personal
 
 ./install
 ```
+
+</details>
 
 ## 📚 Additional Resources
 

@@ -1,5 +1,14 @@
 { pkgs, ... }:
 
+let
+  # An encrypted tank dataset stays unmounted until its key arrives after
+  # boot. Refuse its share until then, so nothing writes into the directory
+  # below. %P is the share's path, so this fits shares at a dataset's root.
+  whenMounted = {
+    "root preexec" = "${pkgs.util-linux}/bin/mountpoint -q %P";
+    "root preexec close" = "yes";
+  };
+in
 {
   services.samba = {
     enable = true;
@@ -27,7 +36,7 @@
         "server min protocol" = "SMB2_02";
       };
 
-      timemachine = {
+      timemachine = whenMounted // {
         path = "/mnt/tank/timemachine";
         browseable = "yes";
         "read only" = "no";
@@ -36,7 +45,7 @@
         "fruit:time machine max size" = "0";
       };
 
-      photos = {
+      photos = whenMounted // {
         path = "/mnt/tank/photos";
         browseable = "yes";
         "read only" = "no";
@@ -45,14 +54,14 @@
         "fruit:encoding" = "native";
       };
 
-      media = {
+      media = whenMounted // {
         path = "/mnt/tank/media";
         browseable = "yes";
         "read only" = "no";
         "valid users" = "basnijholt marcella";
       };
 
-      share = {
+      share = whenMounted // {
         path = "/mnt/tank/share";
         browseable = "yes";
         "guest ok" = "yes";
@@ -88,10 +97,10 @@
   services.avahi = {
     enable = true;
     nssmdns4 = true;
-    publish = {
-      enable = true;
-      addresses = true;
-      workstation = true;
+    settings.publish = {
+      disable-publishing = false;
+      publish-addresses = true;
+      publish-workstation = true;
     };
   };
 
@@ -101,9 +110,14 @@
     after = [ "zfs.target" ];
     before = [ "samba-smbd.service" ];
     wantedBy = [ "multi-user.target" ];
-    path = [ pkgs.coreutils ];
+    path = [
+      pkgs.coreutils
+      pkgs.util-linux
+    ];
     script = ''
-      test -d /mnt/tank/timemachine
+      # Until its key arrives after boot, the path is the empty directory
+      # below the dataset; the dataset keeps its own root's owner and mode.
+      mountpoint -q /mnt/tank/timemachine || exit 0
       chown root:timemachine /mnt/tank/timemachine
 
       actual="$(stat -c '%U:%G %a' /mnt/tank/timemachine)"

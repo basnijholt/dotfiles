@@ -16,10 +16,7 @@ HOSTS=(
   # VM/LXC hosts
   "nix-cache"
   "docker-lxc"
-  "gce-vm"
   "mindroom"
-  "mindroom-spouse"
-  "mindroom-mom"
   # Cloud hosts
   "hetzner-matrix"
   "hetzner"

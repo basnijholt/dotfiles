@@ -1,8 +1,9 @@
-# AI and machine learning services (Ollama, llama-swap, Wyoming)
+# AI and machine learning services (Ollama, llama-swap)
 { pkgs, ... }:
 
 let
   vllmSwap = "/var/lib/vllm-swap/current/bin/vllm-swap";
+  atomicInkling = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Inkling-2-Mini-GGUF/snapshots/309509848b3151419aa26d069eb03db57fd29a00";
 in
 {
   imports = [ ./vllm-swap.nix ];
@@ -10,7 +11,9 @@ in
   # --- Ollama ---
   services.ollama = {
     enable = true;
-    package = pkgs.ollama-cuda;
+    # The pinned sm_86 build from package-overrides.nix; it has CUDA because
+    # cudaSupport is set globally, unlike the separate ollama-cuda attribute.
+    package = pkgs.ollama;
     host = "0.0.0.0";
     openFirewall = true;
     environmentVariables = {
@@ -42,25 +45,102 @@ in
 
     models:  # Ordered from newest to oldest
 
-      "qwen38-vllm:27b-uncensored":
-        name: "Qwen3.8 27B · vLLM · Uncensored"
-        description: "AutoRound INT4, DFlash2, 128K context."
-        cmd: "${vllmSwap} start uncensored ''${PORT}"
+      # HyperInkling, a vLLM sm86 port; the recipe lives in the vllm-swap component
+      # (stacks: club-3090-vllm/swap). Source: https://github.com/Pento95/HyperInkling
+      "inkling-2:mini-vllm":
+        name: "Inkling 2 Mini · vLLM (HyperInkling)"
+        description: "INT4 GPTQ, DSpark, 128K context, GPU 0 only."
+        cmd: "${vllmSwap} start inkling ''${PORT}"
         proxy: "http://127.0.0.1:''${PORT}"
-        useModelName: "qwen3.8-27b-uncensored"
+        useModelName: "inkling-2-mini"
         capabilities:
           context: 131072
         ttl: 0
         unloadTimeout: 120
 
+      # Released 2026-11-20. Thinking Machines' looped MoE: 26.4B total, 5.4B
+      # active, 1M context, image input. UD-Q8_K_XL keeps the original
+      # NVFP4/MXFP8 expert weights (lossless); size 22.9 GB.
+      # Mainline llama.cpp reads only the Mainline_Support layout (the root
+      # GGUFs need Unsloth's fork) and needs ggml-org/llama.cpp#32704.
+      # Source: https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/tree/main/Mainline_Support
+      # Sampling follows Unsloth's recommendation (temp 1.0, no truncation).
+      # Reasoning depth is the request's reasoning_effort (default high).
+      # AtomicChat's per-tensor "Atomic Dynamic" quant: AD-Q6_K matches Q8_0 quality
+      # (97.6% top-1 vs BF16) at 23.8 GB, so with --fit it sits fully on the two GPUs
+      # with no experts on the CPU. Pinned to a repo revision; download it by hand:
+      #   hf download AtomicChat/Inkling-2-Mini-GGUF Inkling-2-Mini-AD-Q6_K.gguf \
+      #     mmproj-Inkling-2-Mini-F16.gguf --revision <rev>
+      # Source: https://huggingface.co/AtomicChat/Inkling-2-Mini-GGUF
+      "inkling-2:mini-atomic":
+        name: "Inkling 2 Mini · llama.cpp (AtomicChat AD-Q6_K)"
+        description: "AD-Q6_K GGUF, 128K context, vision, both GPUs."
+        cmd: |
+          ${pkgs.llama-cpp}/bin/llama-server
+          --model ${atomicInkling}/Inkling-2-Mini-AD-Q6_K.gguf
+          --mmproj ${atomicInkling}/mmproj-Inkling-2-Mini-F16.gguf
+          --port ''${PORT}
+          --ctx-size 131072
+          --fit on
+          --fit-target 2048,2048
+          --parallel 1
+          --batch-size 2048
+          --ubatch-size 512
+          --flash-attn on
+          --cache-type-k q8_0
+          --cache-type-v q8_0
+          --split-mode layer
+          --temp 1.0
+          --top-p 1.0
+          --top-k 0
+          --min-p 0.0
+          --jinja
+
+      "inkling-2:mini":
+        name: "Inkling 2 Mini · llama.cpp"
+        description: "UD-Q8_K_XL GGUF with vision support."
+        cmd: |
+          ${pkgs.llama-cpp}/bin/llama-server
+          --hf-repo unsloth/Inkling-2-Mini-GGUF
+          --hf-file Mainline_Support/Inkling-2-Mini-UD-Q8_K_XL.gguf_file
+          --mmproj-url https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/mmproj-F16.gguf
+          --port ''${PORT}
+          --ctx-size 131072
+          --fit on
+          --fit-target 2048,2048
+          --fit-ctx 16384
+          --parallel 1
+          --batch-size 2048
+          --ubatch-size 512
+          --flash-attn on
+          --cache-type-k q8_0
+          --cache-type-v q8_0
+          --split-mode layer
+          --temp 1.0
+          --top-p 1.0
+          --top-k 0
+          --min-p 0.0
+          --jinja
+
+      "qwen38-vllm:27b-uncensored":
+        name: "Qwen3.8 27B · vLLM · Uncensored"
+        description: "AutoRound INT4, DFlash2, 256K context."
+        cmd: "${vllmSwap} start uncensored ''${PORT}"
+        proxy: "http://127.0.0.1:''${PORT}"
+        useModelName: "qwen3.8-27b-uncensored"
+        capabilities:
+          context: 262144
+        ttl: 0
+        unloadTimeout: 120
+
       "qwen38-vllm:27b":
         name: "Qwen3.8 27B · vLLM"
-        description: "AutoRound INT4, DFlash2, 128K context."
+        description: "AutoRound INT4, DFlash2, 256K context."
         cmd: "${vllmSwap} start normal ''${PORT}"
         proxy: "http://127.0.0.1:''${PORT}"
         useModelName: "qwen3.8-27b"
         capabilities:
-          context: 131072
+          context: 262144
         ttl: 0
         unloadTimeout: 120
 
@@ -218,6 +298,21 @@ in
           ${pkgs.llama-cpp}/bin/llama-server
           --model-url https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-UD-Q4_K_XL.gguf
           --mmproj-url https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/mmproj-F16.gguf
+          --port ''${PORT}
+          --ctx-size 65536
+          --batch-size 2048
+          --ubatch-size 512
+          --threads 1
+          --jinja
+
+      # Uploaded 2026-06-13, size 7.5 GB, max ctx: 131072
+      # Source: https://huggingface.co/mradermacher/gemma-4-12B-it-uncensored-heretic-GGUF
+      "gemma-4:12b-q4-uncensored":
+        cmd: |
+          ${pkgs.llama-cpp}/bin/llama-server
+          --hf-repo mradermacher/gemma-4-12B-it-uncensored-heretic-GGUF
+          --hf-file gemma-4-12B-it-uncensored-heretic.Q4_K_M.gguf
+          --mmproj-url https://huggingface.co/mradermacher/gemma-4-12B-it-uncensored-heretic-GGUF/resolve/main/gemma-4-12B-it-uncensored-heretic.mmproj-f16.gguf
           --port ''${PORT}
           --ctx-size 65536
           --batch-size 2048
@@ -511,7 +606,6 @@ in
           --jinja
 
       # Uploaded 2025-12-15, size 21.3 GB, max ctx: 1048576, layers: 52
-      # TODO: Not in cache yet - run script after downloading
       "nemotron-3-nano:30b-q4":
         cmd: |
           ${pkgs.llama-cpp}/bin/llama-server
@@ -546,15 +640,29 @@ in
           --threads 8
           --jinja
 
-      # Uploaded 2025-09-04, size 0.3 GB, max ctx: 2048, layers: 24
-      "embeddinggemma:300m":
+      # Uploaded 2026-10-06, size 0.3 GB, max ctx: 8192
+      # Text only: --no-mmproj skips the 0.6 GB vision/audio projector. Needs
+      # gemma-embedding2 support (ggml-org/llama.cpp#30054). A non-causal model
+      # needs its whole input in one ubatch, so inputs are capped at 4K tokens:
+      # the 8K ubatch's 1 GB compute buffer does not fit beside vLLM, while
+      # 4K uses about 1 GB in total. It runs on GPU 0, which has more room
+      # than GPU 1: Qwen3-ASR on GPU 1 needs headroom for activations, and
+      # transcribing clips over ~10 s ran out of CUDA memory there.
+      # Clients add the query/document prompts themselves.
+      "embeddinggemma-2":
         cmd: |
           ${pkgs.llama-cpp}/bin/llama-server
-          -hf ggml-org/embeddinggemma-300M-GGUF
+          -hf ggml-org/embeddinggemma-2-GGUF:Q8_0
+          --no-mmproj
           --port ''${PORT}
           --embeddings
-          --batch-size 2048
-          --ubatch-size 2048
+          --ctx-size 16384
+          --parallel 4
+          --batch-size 4096
+          --ubatch-size 4096
+        env:
+          - "CUDA_VISIBLE_DEVICES=0"
+        ttl: 0
 
       # settings: https://www.reddit.com/r/LocalLLaMA/comments/1oo7kqy/comment/nn2dn8l/
       # settings: https://www.reddit.com/r/LocalLLaMA/comments/1n61mm7/comment/nc99fji/
@@ -662,7 +770,7 @@ in
     healthCheckTimeout: 28800  # 8 hours for large model download + loading
 
     # TTL keeps models in memory for specified seconds after last use
-    ttl: 3600  # Keep models loaded for 1 hour (like OLLAMA_KEEP_ALIVE)
+    globalTTL: 3600  # Keep models loaded for 1 hour (like OLLAMA_KEEP_ALIVE)
 
     # Groups allow running multiple models simultaneously
     groups:
@@ -672,7 +780,7 @@ in
         swap: false       # Don't swap models within this group
         exclusive: false  # Don't unload other groups when loading this
         members:
-          - "embeddinggemma:300m"
+          - "embeddinggemma-2"
   '';
 
   systemd.services.llama-swap = {
@@ -697,40 +805,5 @@ in
       PrivateTmp = true;
       NoNewPrivileges = true;
     };
-  };
-
-  # --- Wyoming Faster Whisper ---
-  services.wyoming.faster-whisper.servers.main = {
-    enable = false; # Temporarily disabled
-    model = "large-v3-turbo";
-    language = "auto";
-    device = "cuda";
-    uri = "tcp://0.0.0.0:10300";
-  };
-
-  # --- Wyoming Faster Whisper Hardening ---
-  # Auto-restart on failure (including OOM kills)
-  systemd.services.wyoming-faster-whisper-main = {
-    serviceConfig = {
-      Restart = "on-failure";
-      RestartSec = 10;
-      # Memory limits to prevent system-wide OOM
-      MemoryMax = "16G";
-      MemoryHigh = "14G";
-    };
-  };
-
-  # --- Wyoming Piper TTS ---
-  services.wyoming.piper.servers.yoda = {
-    enable = false; # Temporarily disabled
-    voice = "en-us-ryan-high";
-    uri = "tcp://0.0.0.0:10200";
-    useCUDA = true;
-  };
-
-  # --- Wyoming OpenWakeWord ---
-  services.wyoming.openwakeword = {
-    enable = false; # Temporarily disabled
-    uri = "tcp://0.0.0.0:10400";
   };
 }

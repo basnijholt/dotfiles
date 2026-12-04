@@ -77,6 +77,7 @@ nixos-rebuild switch --flake .#pi4 --target-host root@pi4.local --build-host roo
 
 ## Troubleshooting
 
-- **No WiFi**: Check `wifi.nix` exists, verify with `nmcli device status`
+- **No WiFi**: `nmcli connection show Home-WiFi` and `nmcli device status` (comin builds never include the gitignored `wifi.nix`)
+- **WiFi dropped and came back**: `journalctl -u pi4-wifi-watchdog` shows what the watchdog did (reconnect, reboot)
 - **Won't boot from SSD**: Update Pi EEPROM via Raspberry Pi Imager
 - **ZFS errors**: Don't add `zfsutil` to fileSystems options

@@ -13,6 +13,8 @@
 
     # Host-specific modules (Tier 3)
     ./networking.nix
+    ./tang.nix
+    ./wifi-watchdog.nix
     ./zfs-unlock-client.nix
   ];
 

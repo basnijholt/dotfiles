@@ -3,7 +3,8 @@ let
   constants = import ./constants.nix;
   inherit (constants)
     publicSiteDomain
-    publicCinnyDomain
+    publicChatDomain
+    chatPublishedPath
     ;
 in
 {
@@ -28,6 +29,7 @@ in
 
             handle /.well-known/matrix/client {
               header Content-Type application/json
+              header Access-Control-Allow-Origin "*"
               respond 200 {
                 body "{\"m.homeserver\":{\"base_url\":\"https://${publicSiteDomain}\"}}"
                 close
@@ -55,13 +57,12 @@ in
         '';
       };
 
-      "${publicCinnyDomain}:80" = {
-        extraConfig = ''
-          reverse_proxy 127.0.0.1:8090 {
-            lb_try_duration 5s
-            lb_try_interval 100ms
-          }
-        '';
+      # MindRoom Chat, published from another machine with the dev repo's
+      # scripts/mindroom-chat-publish.py (nothing is built on this host).
+      "${publicChatDomain}:80" = {
+        extraConfig = import ../../optional/mindroom-chat-caddy.nix {
+          root = "${chatPublishedPath}/current";
+        };
       };
     };
   };

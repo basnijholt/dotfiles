@@ -2,7 +2,7 @@
 
 let
   constants = import ./constants.nix;
-  inherit (constants) siteDomain cinnyDomain tuwunelVersion tuwunelArchiveHash;
+  inherit (constants) siteDomain chatDomain tuwunelVersion tuwunelArchiveHash;
 
   tuwunelArchive = pkgs.fetchurl {
     url = "https://github.com/mindroom-ai/mindroom-tuwunel/releases/download/${tuwunelVersion}/tuwunel-${tuwunelVersion}-linux-aarch64.tar.gz";
@@ -64,9 +64,22 @@ let
     # Previews otherwise reject every domain. The pinned Tuwunel filters
     # private/loopback addresses before connections and on redirects.
     url_preview_domain_explicit_allowlist = ["*"]
-    # MindRoom Chat on the web and in the iOS/Android apps (mindroom://auth/...)
-    # gets SSO login tokens without the extra Continue Sign-In page.
-    sso_trusted_redirect_hosts = ["${cinnyDomain}", "mindroom"]
+    # OpenID tokens prove a user's identity to whoever holds them, so keep them short-lived;
+    # clients (MindRoom Chat, Element Call, MindRoom) use them right after requesting.
+    openid_token_ttl = 120
+    # Bind each OpenID token to the MindRoom deployment the client names, so a token
+    # sent to one deployment cannot be replayed at another (mindroom-ai/mindroom-tuwunel#105).
+    mindroom_openid_audience = true
+    # MindRoom Chat on the web gets SSO login tokens without the "Continue sign-in"
+    # page. Since v1.9.4 this list replaces the fork's sso_trusted_redirect_hosts.
+    # It also limits OIDC dynamic client registration to these redirect hosts
+    # (element.io covers Element X iOS's https://element.io/oauth/ios/... redirect).
+    # The apps' mindroom://auth/... callbacks have host "auth", so they still
+    # see the page.
+    oidc_registration_allowed_redirect_hosts = ["${chatDomain}", "element.io"]
+    # Show Tuwunel's sign-in page (password + all configured SSO providers) for
+    # OIDC clients instead of redirecting straight to the default provider.
+    oidc_native_auth = true
 
     # Keep one-off OAuth repair commands out of this public repository.
     [global.well_known]
@@ -150,6 +163,37 @@ let
     [[global.appservice.telegram.users]]
     regex = "^@telegram_.*:mindroom\\.chat$"
     exclusive = true
+
+    [global.appservice.imessage]
+    id = "imessage"
+    url = "http://127.0.0.1:29331"
+    as_token = "$TUWUNEL_IMESSAGE_AS_TOKEN"
+    hs_token = "$TUWUNEL_IMESSAGE_HS_TOKEN"
+    sender_localpart = "$TUWUNEL_IMESSAGE_SENDER_LOCALPART"
+    rate_limited = false
+    receive_ephemeral = true
+
+    [[global.appservice.imessage.users]]
+    regex = "^@imessagebot:mindroom\\.chat$"
+    exclusive = true
+
+    [[global.appservice.imessage.users]]
+    regex = "^@imessage_.*:mindroom\\.chat$"
+    exclusive = true
+
+    # Double puppeting for the iMessage bridge (login_shared_secret: as_token:...). Without a url, Tuwunel pushes
+    # no events here, so the bridge no longer receives every event from the owner's rooms, which it did while the
+    # owner was in its own namespace.
+    [global.appservice.doublepuppet]
+    id = "doublepuppet"
+    as_token = "$TUWUNEL_DOUBLEPUPPET_AS_TOKEN"
+    hs_token = "$TUWUNEL_DOUBLEPUPPET_HS_TOKEN"
+    sender_localpart = "_doublepuppet"
+    rate_limited = false
+
+    [[global.appservice.doublepuppet.users]]
+    regex = "^@basnijholt:mindroom\\.chat$"
+    exclusive = false
   '';
 in
 {
@@ -189,6 +233,8 @@ in
         config.age.secrets.signal-appservice-env-tuwunel.path
         config.age.secrets.whatsapp-appservice-env-tuwunel.path
         config.age.secrets.telegram-appservice-env-tuwunel.path
+        config.age.secrets.imessage-appservice-env-tuwunel.path
+        config.age.secrets.doublepuppet-appservice-env-tuwunel.path
       ];
       ExecStart = "${tuwunelPackage}/bin/tuwunel";
       Restart = "on-failure";

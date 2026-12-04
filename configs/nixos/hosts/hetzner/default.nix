@@ -8,6 +8,7 @@
   imports = [
     # Optional modules
     ../../optional/zfs-sanoid.nix
+    ../../optional/zfs-disk-alert.nix
 
     # Host-specific modules (Tier 3)
     ./networking.nix
@@ -48,6 +49,44 @@
     "https://cache.nixos.org/"
     "https://nix-community.cachix.org"
   ];
+
+  # Small disk (37.5G pool): a month of comin generations held ~12 GiB of
+  # store paths, which left no room to build packages missing from the
+  # aarch64 binary cache and filled the pool on 2026-11-05.
+  nix.gc.options = "--delete-older-than 7d";
+
+  services.journald.settings.Journal.SystemMaxUse = "200M";
+
+  # Keep short rollback for Docker layers and journals. Leave zroot/websites on
+  # zfs-default because the NAS pull deletes snapshots removed from the source.
+  services.sanoid = {
+    templates.hetzner-var = {
+      autosnap = true;
+      autoprune = true;
+      frequently = 0;
+      hourly = 0;
+      daily = 2;
+      weekly = 0;
+      monthly = 0;
+    };
+    templates.hetzner-home = {
+      autosnap = true;
+      autoprune = true;
+      frequently = 6;
+      hourly = 24;
+      daily = 7;
+      weekly = 1;
+      monthly = 1;
+    };
+    datasets."zroot/var" = {
+      useTemplate = [ "hetzner-var" ];
+      recursive = true;
+    };
+    datasets."zroot/home" = {
+      useTemplate = [ "hetzner-home" ];
+      recursive = true;
+    };
+  };
 
   # Limit build parallelism to prevent OOM on small VPS
   nix.settings.max-jobs = 1;

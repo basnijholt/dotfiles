@@ -18,12 +18,13 @@
     ./tuwunel-demo.nix
     ./caddy.nix
     ./matrix-rtc.nix
-    ./cinny.nix
+    ./mindroom-chat.nix
     ./provisioning.nix
     ./sygnal.nix
     ./signal.nix
     ./whatsapp.nix
     ./telegram.nix
+    ./imessage.nix
   ];
 
   # ── General server config ──────────────────────────────────────────
@@ -63,6 +64,15 @@
   # Keep live switches compatible with the currently running generation.
   services.dbus.implementation = "dbus";
 
+  # Small disk: keep one weekly and one monthly snapshot here. Sanoid still
+  # takes them, and the NAS mirror of tuwunel and var
+  # (nas-replicate-hetzner-matrix, pruned by nas-backup-prune) keeps the
+  # long history.
+  services.sanoid.templates.zfs-default = {
+    weekly = lib.mkForce 1;
+    monthly = lib.mkForce 1;
+  };
+
   # Limit build parallelism on small VPS
   nix.settings.max-jobs = 2;
   nix.settings.cores = 2;
@@ -72,9 +82,6 @@
     enable = true;
     memoryPercent = 50;
   };
-
-  # ZFS
-  networking.hostId = "a1b2c3d4"; # Generate with: head -c4 /dev/urandom | od -A none -t x4 | tr -d ' '
 
   # Tailscale for management
   services.tailscale.enable = lib.mkForce true;

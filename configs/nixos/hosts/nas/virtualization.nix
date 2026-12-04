@@ -111,6 +111,30 @@ let
         else
           echo "Skipping nix-cache: Incus instance not imported"
         fi
+
+        if instance_exists dev-lxc; then
+          set_config dev-lxc boot.autostart true
+          set_config dev-lxc user.autostart true
+          # Coding agents (T3 Code) on spare cores: at most 16 of the 20
+          # threads. A 20% allowance sets cpu.weight to 20 against the
+          # default 100, so dev-lxc yields to docker and nix-cache under
+          # contention but may still use all 16 threads when they idle.
+          # (limits.cpu.priority only subtracts 10 - priority from 100.)
+          set_config dev-lxc limits.cpu 16
+          set_config dev-lxc limits.cpu.allowance 20%
+          # Host memory is the NAS's limit (see the docker cap above). Swap
+          # must be a size: "true" with limits.memory set means no swap.
+          set_config dev-lxc limits.memory 12GiB
+          set_config dev-lxc limits.memory.swap 4GiB
+          # Docker inside the container, like the mindroom LXC on pc
+          set_config dev-lxc security.nesting true
+          ensure_device dev-lxc eth0 nic nictype=bridged parent=br0
+          ensure_device dev-lxc root disk path=/ pool=ssd size=200GiB
+          # Snapshots use pool space, not dev-lxc's 200 GiB quota; tank/backups keeps history.
+          ${incus} storage volume set ssd container/dev-lxc zfs.use_refquota=true
+        else
+          echo "Skipping dev-lxc: Incus instance not created"
+        fi
   '';
 in
 {
@@ -161,8 +185,8 @@ in
             name = "ssd";
             driver = "zfs";
             config = {
-              source = "ssd/.ix-virt";
-              "zfs.pool_name" = "ssd/.ix-virt";
+              source = "ssd/incus";
+              "zfs.pool_name" = "ssd/incus";
             };
           }
         ];
@@ -236,5 +260,52 @@ in
   systemd.services.incus = {
     wants = [ "zfs.target" ];
     after = [ "zfs.target" ];
+  };
+
+  # The keys of the encrypted datasets arrive from the pi4 after boot
+  # (zfs-unlock). Incus storage lives on ssd, and the docker instance binds
+  # the ssd tree and /mnt/tank, so hold Incus back until the datasets the
+  # receiver unlocks are mounted. Otherwise instances autostart against locked
+  # datasets, and the media apps act on an empty /mnt/tank/media. No instance
+  # uses tank/timemachine, so a failed unlock there must not hold them all
+  # back. Wants rather than Requires, so a restart of this unit never
+  # restarts Incus.
+  systemd.services.nas-wait-zfs-unlock = {
+    description = "Wait for the zfs-unlock datasets to be mounted";
+    wants = [ "zfs.target" ];
+    after = [ "zfs.target" ];
+    before = [ "incus.service" ];
+    wantedBy = [ "incus.service" ];
+    path = [
+      config.boot.zfs.package
+      pkgs.gawk
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      TimeoutStartSec = "infinity";
+    };
+    # The receiver mounts each subtree parents first, one dataset at a time,
+    # so wait for all of ssd's tree. Check only the top of each tank root:
+    # tank/backups' replication targets can hold a dataset that never mounts.
+    # The gate therefore does not cover the docker instance's B2 job, which
+    # reads tank/backups' ssd mirror.
+    script = ''
+      # ready ROOT SCOPE: ROOT exists, its key is loaded, and every dataset in
+      # SCOPE (zfs list depth flags) that should be mounted is.
+      ready() {
+        rows=$(zfs list -H -o canmount,mountpoint,mounted $2 "$1" 2>/dev/null) &&
+          [ "$(zfs get -H -o value keystatus "$1")" != unavailable ] &&
+          [ -z "$(printf '%s\n' "$rows" |
+            awk -F'\t' '$1 == "on" && $2 != "legacy" && $2 != "none" && $3 != "yes"')" ]
+      }
+      for root in ${lib.escapeShellArgs (lib.remove "tank/timemachine" config.services.zfs-unlock.receiver.datasets)}; do
+        if [ "$root" = ssd ]; then scope=-r; else scope="-d 0"; fi
+        echo "waiting for $root"
+        until ready "$root" "$scope"; do
+          sleep 5
+        done
+      done
+    '';
   };
 }

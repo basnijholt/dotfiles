@@ -14,6 +14,16 @@ let
     zfs
   ];
 
+  # Drop when nixpkgs ships sanoid > 2.3.0.
+  syncoidBookmarkFix = pkgs.sanoid.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [
+      (pkgs.fetchpatch {
+        url = "https://github.com/jimsalterjrs/sanoid/commit/89d3cbcda381f3ddbceea66913b7d7a62af42841.patch";
+        hash = "sha256-cF0RXuNGJKN7SFLMGfhhnYpKHA5s0r5jpH/fcRGRXx4=";
+      })
+    ];
+  });
+
   syncoidCommon = [
     "--recursive"
     "--compress=lz4"
@@ -22,15 +32,18 @@ let
   syncoidVolume = [ "--compress=lz4" ];
 
   syncoidSsdExcludes = [
-    # Keep .ix-virt backed up: it is part of Incus recovery fidelity.
+    # Keep Incus storage backed up: it is part of restore fidelity.
     # The nix-cache container is rebuildable and large, so skip only that
     # container dataset instead of excluding all Incus storage.
-    "--exclude-datasets=^ssd/\\.ix-virt/containers/nix-cache($|/)"
+    "--exclude-datasets=^ssd/incus/containers/nix-cache($|/)"
   ];
 
   mkSyncoidArgs = extraArgs: pkgs.lib.escapeShellArgs (syncoidCommon ++ extraArgs);
   mkSyncoidCommonArgs = mkSyncoidArgs [ ];
-  mkSyncoidSsdArgs = mkSyncoidArgs syncoidSsdExcludes;
+  # The ssd pool root is its own encryption root, created fresh rather than
+  # received, so it shares no snapshot with the root of either mirror. It
+  # holds no data; only its children are replicated.
+  mkSyncoidSsdArgs = mkSyncoidArgs (syncoidSsdExcludes ++ [ "--skip-parent" ]);
   mkSyncoidVolumeArgs = pkgs.lib.escapeShellArgs syncoidVolume;
   unmountedReceiveOptions = pkgs.lib.escapeShellArg "u o mountpoint=none o readonly=on";
   unmountedVolumeReceiveOptions = pkgs.lib.escapeShellArg "u o readonly=on";
@@ -96,8 +109,10 @@ let
 
       # --no-privilege-elevation: the remote user is non-root on purpose
       # and must never attempt sudo; its zfs rights are delegated.
-      # --delete-target-snapshots keeps the mirror matched to the source's
-      # retention, like every other mirror here.
+      # No --delete-target-snapshots: like hetzner-matrix's mirror, this one
+      # holds the long history (pruned by nas-backup-prune), so a source can
+      # trim its own snapshots to free disk without losing NAS restore points.
+      # Manually named snapshots stay here until deleted by hand.
       datasets="home var root"
       if ssh -i ${src.key} -o BatchMode=yes -o ConnectTimeout=10 \
           nas-replication@${src.addr} zfs list zroot/incus >/dev/null 2>&1; then
@@ -129,7 +144,6 @@ let
         if ! syncoid ${mkSyncoidCommonArgs} \
           "''${dataset_args[@]}" \
           --no-privilege-elevation \
-          --delete-target-snapshots \
           --recvoptions=${unmountedReceiveOptions} \
           --sshkey=${src.key} \
           --sshport=22 \
@@ -148,7 +162,6 @@ let
             target_volume="tank/backups/${host}/''${volume#zroot/}"
             if ! syncoid ${mkSyncoidVolumeArgs} \
               --no-privilege-elevation \
-              --delete-target-snapshots \
               --recvoptions=${unmountedVolumeReceiveOptions} \
               --sshkey=${src.key} \
               --sshport=22 \
@@ -262,7 +275,7 @@ let
     {
       # Check the child separately; a fresh sibling can mask its stale state.
       label = "local ssd docker container mirror";
-      dataset = "tank/backups/ssd/.ix-virt/containers/docker";
+      dataset = "tank/backups/ssd/incus/containers/docker";
       maxAgeHours = 36;
       deferDuringTankScan = true;
     }
@@ -475,21 +488,22 @@ in
         exit 0
       fi
 
-      # Both SSD mirrors create and prune snapshots on the same source tree.
+      # This job and sanoid create and prune snapshots on the source tree
+      # that the nuc mirror sends from.
       exec 9>/run/lock/nas-ssd-replication.lock
       flock 9
 
       syncoid ${mkSyncoidSsdArgs} ssd tank/backups/ssd
 
-      # syncoid gives newly received .ix-virt children canmount=on and a real
+      # syncoid gives newly received Incus children canmount=on and a real
       # mountpoint under the mirror root, but tank/backups/ssd is readonly=on,
       # so `zfs mount -a` cannot create their mountpoint directories. That
       # fails zfs-mount.service, which fails the whole nixos-rebuild switch and
       # blocks comin deploys. Cannot fix this with --recvoptions mountpoint=none
       # because docker/* must stay mounted for the B2 job, so normalize only the
       # Incus subtree. `zfs set` has no recursive flag.
-      if zfs list tank/backups/ssd/.ix-virt >/dev/null 2>&1; then
-        zfs list -H -o name -r tank/backups/ssd/.ix-virt | while read -r dataset; do
+      if zfs list tank/backups/ssd/incus >/dev/null 2>&1; then
+        zfs list -H -o name -r tank/backups/ssd/incus | while read -r dataset; do
           zfs set canmount=noauto "$dataset"
         done
       fi
@@ -539,7 +553,17 @@ in
       # snapshots (nuc's sanoid deliberately excludes zroot/backups), so
       # trim it to the source's retention here — without this the mirror
       # accumulates every ssd snapshot forever.
-      syncoid ${mkSyncoidSsdArgs} \
+      # Raw sends (-w) keep the ssd pool's encryption: the nuc stores only
+      # ciphertext and never holds the key, so restoring from it needs the
+      # ssd passphrase.
+      # --no-sync-snap: send up to the newest existing snapshot. Both ssd jobs
+      # run as host nas, so with sync snapshots of its own this job would
+      # prune the local job's syncoid_nas_ incremental base. A replicated
+      # dataset without any snapshot fails the run; sanoid snapshots all of ssd.
+      ${syncoidBookmarkFix}/bin/syncoid ${mkSyncoidSsdArgs} \
+        --sendoptions=w \
+        --no-sync-snap \
+        --create-bookmark \
         --delete-target-snapshots \
         --recvoptions=${unmountedReceiveOptions} \
         --sshkey=${nucReplicationKey} \
@@ -549,6 +573,14 @@ in
         --sshoption=ServerAliveInterval=30 \
         --sshoption=ServerAliveCountMax=3 \
         ssd root@192.168.1.2:zroot/backups
+
+      # Keep the newest source bookmark per dataset as an incremental base.
+      older_bookmarks="$(zfs list -H -r -t bookmark -o name -S createtxg ssd \
+        | gawk -F '#' 'NF == 2 && seen[$1]++')"
+      while IFS= read -r bookmark; do
+        [ -n "$bookmark" ] || continue
+        zfs destroy "$bookmark"
+      done <<< "$older_bookmarks"
     '';
     serviceConfig = {
       Type = "oneshot";
@@ -643,11 +675,12 @@ in
       # zroot/tuwunel is the Matrix RocksDB; zroot/var holds the mautrix
       # bridge state and secrets under /var/lib. The rest of zroot (root,
       # nix, home) is rebuildable from this repo.
-      # --delete-target-snapshots keeps the mirror matched to the source's
-      # retention.
+      # Unlike the other mirrors, no --delete-target-snapshots: hetzner-matrix
+      # keeps only one weekly and one monthly snapshot on its small disk, so
+      # this mirror holds the long history, pruned by nas-backup-prune.
+      # Manually named snapshots (pre-tuwunel-*) stay until deleted by hand.
       for dataset in tuwunel var; do
         syncoid ${mkSyncoidCommonArgs} \
-          --delete-target-snapshots \
           --sshkey=${hetznerMatrixReplicationKey} \
           --sshport=22 \
           --sshoption=BatchMode=yes \
@@ -735,6 +768,25 @@ in
   systemd.timers.nas-replicate-nuc = mkPullTimer pullSources.nuc;
   systemd.timers.nas-replicate-hp = mkPullTimer pullSources.hp;
   systemd.timers.nas-replicate-pi4 = mkPullTimer pullSources.pi4;
+
+  # The pi4 serves Tang and pushes the ssd/tank/backups keys after a NAS
+  # boot, and it is Wi-Fi only. Alert within the hour when it drops off the
+  # LAN instead of finding out at the next reboot or nightly pull.
+  systemd.services.nas-pi4-reachability = {
+    description = "Check that the pi4 answers ping";
+    restartIfChanged = false;
+    unitConfig.OnFailure = [ "nas-health-alert@%n.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      # First reply wins; allow 60 s so a single lost packet is no alert.
+      ExecStart = "${pkgs.iputils}/bin/ping -q -c 1 -w 60 ${pullSources.pi4.addr}";
+    };
+  };
+
+  systemd.timers.nas-pi4-reachability = {
+    wantedBy = [ "timers.target" ];
+    timerConfig.OnCalendar = "hourly";
+  };
 
   systemd.services.nas-replication-watchdog = {
     description = "Check NAS replication snapshot freshness";
