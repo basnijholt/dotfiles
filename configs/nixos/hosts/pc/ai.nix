@@ -1,5 +1,5 @@
 # AI and machine learning services (Ollama, llama-swap)
-{ pkgs, ... }:
+{ config, pkgs, ... }:
 
 let
   vllmSwap = "/var/lib/vllm-swap/current/bin/vllm-swap";
@@ -103,8 +103,10 @@ in
         cmd: |
           ${pkgs.strata}/bin/strata-server
           --engine strata
-          --config /etc/strata/qwen4-35b-a3b.json
+          --config ${config.environment.etc."strata/qwen4-35b-a3b.json".source}
           --port ''${PORT}
+        env:
+          - "STRATA_INLINE_IMAGES_ONLY=1"
         proxy: "http://127.0.0.1:''${PORT}"
         checkEndpoint: /health
         capabilities:

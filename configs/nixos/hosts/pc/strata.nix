@@ -5,15 +5,7 @@ let
   modelDir = "${stateDir}/models/qwen4-35b-a3b";
   trunk = "${modelDir}/trunk40.gguf";
   bin = "${pkgs.strata}/bin";
-in
-{
-  systemd.tmpfiles.rules = [
-    "d ${stateDir} 0750 basnijholt users - -"
-    "d ${stateDir}/models 0750 basnijholt users - -"
-    "d ${modelDir} 0750 basnijholt users - -"
-  ];
-
-  environment.etc."strata/qwen4-35b-a3b.json".text = builtins.toJSON {
+  serverConfig = {
     exe = "${bin}/strata-qwen4-gguf";
     cwd = modelDir;
     log = "${stateDir}/qwen4-35b-a3b.log";
@@ -69,4 +61,19 @@ in
       gpu = false;
     };
   };
+in
+{
+  systemd.tmpfiles.rules = [
+    "d ${stateDir} 0750 basnijholt users - -"
+    "d ${stateDir}/models 0750 basnijholt users - -"
+    "d ${modelDir} 0750 basnijholt users - -"
+  ];
+
+  # Let llama-swap stop the model process tree before systemd reaps leftovers.
+  systemd.services.llama-swap.serviceConfig.KillMode = "mixed";
+
+  # Embed the store path in the swap command so JSON changes trigger watch-config.
+  environment.etc."strata/qwen4-35b-a3b.json".source = pkgs.writeText "strata-qwen4-35b-a3b.json" (
+    builtins.toJSON serverConfig
+  );
 }

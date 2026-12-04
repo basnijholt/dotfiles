@@ -51,43 +51,65 @@ def prepare(hf_dir, out, force):
     out.mkdir(parents=True, exist_ok=True)
     with (out / ".prepare.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        with tempfile.TemporaryDirectory(prefix=".prepare-", dir=out) as tmp:
-            stage = Path(tmp)
-            for name, rel in INPUTS.items():
-                target = (snapshot / rel).resolve(strict=True)
-                link = out / name
-                if link.is_symlink() and link.resolve() == target:
+        links = {}
+        for name, rel in INPUTS.items():
+            target = (snapshot / rel).resolve(strict=True)
+            link = out / name
+            if link.is_symlink():
+                if link.resolve() == target:
                     continue
-                if link.exists() and not link.is_symlink():
-                    raise ValueError(f"refusing to replace non-symlink {link}")
-                if link.is_symlink() and link.exists() and not force:
+                if link.exists() and not force:
                     raise ValueError(
                         f"{link} points to another snapshot; use --force to change it"
                     )
-                (stage / name).symlink_to(target)
-                (stage / name).replace(link)
+            elif link.exists():
+                raise ValueError(f"refusing to replace non-symlink {link}")
+            links[link] = target
 
-            trunk = out / "trunk40.gguf"
-            src = snapshot / INPUTS["source-trunk.gguf"]
-            if (
-                force
-                or not complete(out, [trunk.name], src)
-                or trunk.stat().st_mtime_ns
-                < (out / "source-trunk.gguf").lstat().st_mtime_ns
-            ):
+        trunk = out / "trunk40.gguf"
+        src = snapshot / INPUTS["source-trunk.gguf"]
+        pack = out / "pack"
+        profile = out / qwen4.GGUF_PROFILE_FILE
+        rt = out / "mtp-rt"
+        rebuild_trunk = (
+            force
+            or out / "source-trunk.gguf" in links
+            or not complete(out, [trunk.name], src)
+        )
+        rebuild_pack = rebuild_trunk or not complete(
+            pack,
+            [
+                "native_experts.txt",
+                "tokenizer/vocab.json",
+                "tokenizer/chat_template.jinja",
+            ],
+            trunk,
+        )
+        rebuild_profile = force or not complete(out, [profile.name])
+        rebuild_rt = force or not complete(
+            rt, ["dense.bin", "dense.txt", "experts.bin", "experts.txt"]
+        )
+
+        with tempfile.TemporaryDirectory(prefix=".prepare-", dir=out) as tmp:
+            stage = Path(tmp)
+            # Finish independent work before replacing any published model artifacts.
+            if rebuild_trunk:
                 run("qwen4_split_gguf.py", "--gguf", src, "--out", stage / trunk.name)
-                (stage / trunk.name).replace(trunk)
+            if rebuild_profile:
+                qwen4.write_uniform_profile(stage / profile.name)
+            if rebuild_rt:
+                # The embedded MTP is Q6_K; mtp_qwen4_rt.py expects Unsloth's Q8_0 sidecar.
+                # Use v0.2.26 setup's preferred pipeline on the pinned Qwen BF16 checkpoint.
+                repo = f"https://huggingface.co/{qwen4.MTP_REPO}/resolve/{qwen4.HF_REVISION}/"
+                work = stage / "mtp-bf16"
+                packed = stage / qwen4.GGUF_MTP_PACKED
+                run("mtp_fetch.py", "fetch", "--out", work, "--repo", repo)
+                run("mtp_pack.py", "--src", work, "--experts", "q8_0", "--out", packed)
+                run("mtp_rt.py", "--gguf", packed, "--out", stage / rt.name)
 
-            pack = out / "pack"
-            if force or not complete(
-                pack,
-                [
-                    "native_experts.txt",
-                    "tokenizer/vocab.json",
-                    "tokenizer/chat_template.jinja",
-                ],
-                trunk,
-            ):
+            if rebuild_trunk:
+                (stage / trunk.name).replace(trunk)
+            if rebuild_pack:
                 # iq_pack records the absolute native GGUF path, so pass the published trunk.
                 run(
                     "iq_pack.py",
@@ -100,30 +122,15 @@ def prepare(hf_dir, out, force):
                 if pack.exists():
                     shutil.rmtree(pack)
                 (stage / pack.name).rename(pack)
-
-            profile = qwen4.GGUF_PROFILE_FILE
-            if force or not complete(out, [profile]):
-                qwen4.write_uniform_profile(stage / profile)
-                (stage / profile).replace(out / profile)
-
-            rt = out / "mtp-rt"
-            if force or not complete(
-                rt, ["dense.bin", "dense.txt", "experts.bin", "experts.txt"]
-            ):
-                # The embedded MTP is Q6_K; mtp_qwen4_rt.py expects Unsloth's Q8_0 sidecar.
-                # Use v0.2.26 setup's preferred pipeline on the pinned Qwen BF16 checkpoint.
-                repo = f"https://huggingface.co/{qwen4.MTP_REPO}/resolve/{qwen4.HF_REVISION}/"
-                work = (
-                    out / ".mtp-bf16"
-                )  # Retain partial downloads for the upstream fetcher's resume logic.
-                packed = stage / qwen4.GGUF_MTP_PACKED
-                run("mtp_fetch.py", "fetch", "--out", work, "--repo", repo)
-                run("mtp_pack.py", "--src", work, "--experts", "q8_0", "--out", packed)
-                run("mtp_rt.py", "--gguf", packed, "--out", stage / rt.name)
+            if rebuild_profile:
+                (stage / profile.name).replace(profile)
+            if rebuild_rt:
                 if rt.exists():
                     shutil.rmtree(rt)
                 (stage / rt.name).rename(rt)
-                shutil.rmtree(work)
+            for link, target in links.items():
+                (stage / link.name).symlink_to(target)
+                (stage / link.name).replace(link)
     print(f"Strata Qwen4 model ready in {out}")
 
 

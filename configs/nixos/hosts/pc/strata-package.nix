@@ -108,6 +108,12 @@ stdenvNoCC.mkDerivation {
         $'    if build is None and "--native" in args:\n        build = qwen4_family.GGUF_BUILD\n    be = str(cfg.get("backend") or "cuda").lower()' \
       --replace-fail 'gguf = qwen4_family.is_gguf_build(qwen4_family.build_of_model_name(cfg.get("model_name")))' \
         'gguf = qwen4_family.is_gguf_build(build)'
+
+    # The proxy accepts untrusted image references. Never resolve them as
+    # local paths or network requests when opt-in inline-only mode is active.
+    substituteInPlace terminal/serve/server.py \
+      --replace-fail '        if source.startswith(("http://", "https://")):' \
+        $'        if os.environ.get("STRATA_INLINE_IMAGES_ONLY") == "1":\n            raise ValueError("only inline data: image URLs are allowed")\n        if source.startswith(("http://", "https://")):'
   '';
 
   installPhase = ''
