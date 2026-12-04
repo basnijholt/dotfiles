@@ -104,9 +104,17 @@ startup_netburst = false
 grant_admin_to_first_user = false
 registration_shared_secret = "{secret}"
 log = "warn"
-rocksdb_cache_capacity_mb = 32.0
+
+[global.rocksdb]
+cache_capacity_mb = 32.0
 '''
-                + ('url_preview_domain_explicit_allowlist = ["*"]\n' if enabled else "")
+                + (
+                    '\n[global.media.url_preview]\n'
+                    'domain_explicit_allowlist = ["*"]\n'
+                    'x_fxtwitter_enabled = true\n'
+                    if enabled
+                    else ""
+                )
             )
             env["CONDUWUIT_CONFIG"] = str(config)
             with open(root / "server.log", "w") as log:

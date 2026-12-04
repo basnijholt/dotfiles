@@ -68,13 +68,16 @@ Runtime uses:
 
 Important: changing `server_name` on an existing Tuwunel database is not supported. Set this before first real use, or wipe/recreate the Matrix database first.
 
-URL previews allow public websites with `url_preview_domain_explicit_allowlist = ["*"]`.
-Without an allowlist Tuwunel refuses every preview URL, so the client shows a
-loading card that disappears. The current pinned version checks IP literals,
-DNS answers, redirects, and response peers against its default IP denylist;
-keep those protections enabled. A proxy that resolves destinations remotely
-needs equivalent destination filtering. The wildcard bypasses domain denylist
-rules; replace it with specific allowed domains if domain restrictions are wanted.
+`tuwunel.nix` enables public URL previews with `domain_explicit_allowlist = ["*"]`
+under `[global.media.url_preview]`. Without an allowlist Tuwunel refuses every
+preview URL. The same table sets `x_fxtwitter_enabled = true` for structured
+X/Twitter previews on MindRoom builds with FxTwitter support.
+
+The wildcard bypasses `domain_explicit_denylist`, not IP filtering. `tuwunel.nix`
+relies on Tuwunel's built-in `ip_range_denylist`, which covers loopback, RFC1918,
+Tailscale CGNAT (`100.64.0.0/10`), link-local and metadata (`169.254.0.0/16`),
+and IPv6 ULA (`fc00::/7`). A proxy that resolves destinations remotely needs
+equivalent destination filtering.
 
 Apply through the Nix rebuild below, then check an authenticated Matrix
 `/_matrix/client/v1/media/preview_url` request for a public URL. Check that a

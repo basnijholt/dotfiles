@@ -61,9 +61,6 @@ let
     mindroom_edit_purge_interval_secs = 3600
     mindroom_edit_purge_batch_size = 10000
     max_request_size = 25165824
-    # Previews otherwise reject every domain. The pinned Tuwunel filters
-    # private/loopback addresses before connections and on redirects.
-    url_preview_domain_explicit_allowlist = ["*"]
     # OpenID tokens prove a user's identity to whoever holds them, so keep them short-lived;
     # clients (MindRoom Chat, Element Call, MindRoom) use them right after requesting.
     openid_token_ttl = 120
@@ -80,6 +77,11 @@ let
     # Show Tuwunel's sign-in page (password + all configured SSO providers) for
     # OIDC clients instead of redirecting straight to the default provider.
     oidc_native_auth = true
+
+    # Public previews still use Tuwunel's built-in IP range denylist.
+    [global.media.url_preview]
+    domain_explicit_allowlist = ["*"]
+    x_fxtwitter_enabled = true
 
     # Keep one-off OAuth repair commands out of this public repository.
     [global.well_known]
