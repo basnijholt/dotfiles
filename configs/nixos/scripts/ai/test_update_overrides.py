@@ -86,7 +86,23 @@ class GitHubHeadersTests(unittest.TestCase):
             capture_output=True,
             text=True,
             check=False,
+            env=None,
         )
+
+    def test_ignores_env_tokens_when_gh_host_is_enterprise(self, run):
+        run.return_value = subprocess.CompletedProcess([], 0, "stored-token\n", "")
+        with patch.dict(
+            "os.environ",
+            GH_HOST="tenant.ghe.com",
+            GH_TOKEN="tenant-secret",
+            GITHUB_TOKEN="tenant-fallback",
+        ):
+            self.assertEqual(
+                update_overrides.github_headers(),
+                {"Authorization": "Bearer stored-token"},
+            )
+        run.assert_called_once()
+        self.assertEqual(run.call_args.kwargs["env"], {"GH_HOST": "tenant.ghe.com"})
 
     def test_no_header_when_gh_is_missing(self, run):
         run.side_effect = FileNotFoundError

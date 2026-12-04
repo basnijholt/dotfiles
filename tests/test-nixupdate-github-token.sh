@@ -2,7 +2,7 @@
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || exit 1
 bash_bin=$(command -v bash) || exit 1
-test_root=$(mktemp -d "$repo_root/.nixupdate-test.XXXXXX") || exit 1
+test_root=$(mktemp -d "${TMPDIR:-/tmp}/nixupdate-test.XXXXXX") || exit 1
 trap 'rm -rf "$test_root"' EXIT
 
 mkdir -p "$test_root"/{bin,gh,home/dotfiles/configs/{nixos,nix-darwin}} || exit 1
@@ -18,7 +18,7 @@ case "${0##*/}" in
       printf 'not logged in\n' >&2
       exit 1
     fi
-    printf '%s\n' test-token
+    printf '%s\n' "${GH_TOKEN:-${GITHUB_TOKEN:-test-token}}"
     ;;
   nix|sudo)
     printf '%s\n' "${0##*/} $*" "${NIX_CONFIG-<unset>}" >>"$TEST_ROOT/commands.log"
@@ -33,10 +33,9 @@ done
 ln -s "$test_root/mock" "$test_root/gh/gh" || exit 1
 
 cat >"$test_root/check.sh" <<'CHECK' || exit 1
-unset NIX_CONFIG GH_FAIL BASH_ENV
+unset NIX_CONFIG GH_FAIL BASH_ENV GH_HOST GH_TOKEN GITHUB_TOKEN
 # Set PATH after startup so system shell configuration cannot override it.
 export PATH="$TEST_ROOT/bin:$TEST_ROOT/gh"
-export GH_HOST=github.enterprise.test
 if [[ "$TEST_OS" == Darwin ]]; then
   # Simulate reloading after the previous macOS alias was installed.
   alias nixupdate='echo old'
@@ -64,6 +63,11 @@ check_update() {
 
 check_update "$token_line" "$gh_args"
 assert_equal '' "${NIX_CONFIG+x}"
+
+GH_HOST=tenant.ghe.com GH_TOKEN=tenant-secret GITHUB_TOKEN=tenant-fallback \
+  check_update "$token_line" "$gh_args"
+GH_HOST=github.com GH_TOKEN=public-token \
+  check_update 'extra-access-tokens = github.com=public-token' "$gh_args"
 
 existing=$'experimental-features = flakes\nmax-jobs = 2'
 export NIX_CONFIG="$existing"

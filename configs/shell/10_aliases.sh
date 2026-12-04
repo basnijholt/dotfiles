@@ -52,7 +52,12 @@ if [[ $- == *i* ]]; then
     _nix_with_github_token() {
         local token
         if [[ ${NIX_CONFIG:-} != *github.com=* ]] && command -v gh >/dev/null 2>&1; then
-            token="$(gh auth token --hostname github.com 2>/dev/null || true)"
+            if [[ -n ${GH_HOST:-} && $GH_HOST != github.com ]]; then
+                # GH_TOKEN and GITHUB_TOKEN can also be Enterprise Cloud tokens.
+                token="$(GH_TOKEN= GITHUB_TOKEN= gh auth token --hostname github.com 2>/dev/null || true)"
+            else
+                token="$(gh auth token --hostname github.com 2>/dev/null || true)"
+            fi
             if [[ -n "$token" ]]; then
                 NIX_CONFIG=${NIX_CONFIG:+"$NIX_CONFIG"$'\n'}"extra-access-tokens = github.com=${token}" "$@"
                 return

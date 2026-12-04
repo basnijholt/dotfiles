@@ -49,7 +49,14 @@ def parse_version(version: str) -> tuple[int, ...] | None:
 
 def github_headers() -> dict[str, str]:
     """Return GitHub API authentication headers if a token is available."""
-    token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
+    token = gh_env = None
+    if (gh_host := os.getenv("GH_HOST")) and gh_host != "github.com":
+        # GH_TOKEN and GITHUB_TOKEN can also be Enterprise Cloud tokens.
+        gh_env = os.environ.copy()
+        gh_env.pop("GH_TOKEN", None)
+        gh_env.pop("GITHUB_TOKEN", None)
+    else:
+        token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
     if not token:
         try:
             result = subprocess.run(
@@ -57,6 +64,7 @@ def github_headers() -> dict[str, str]:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=gh_env,
             )
         except OSError:
             return {}
