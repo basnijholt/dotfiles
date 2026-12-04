@@ -1,5 +1,10 @@
 # aliases.sh - meant to be sourced in .bash_profile/.zshrc
 
+# Clear the old macOS alias before the function definitions below are parsed.
+if [[ $- == *i* ]]; then
+    unalias nixupdate 2>/dev/null || true
+fi
+
 if [[ $- == *i* ]]; then
     alias cdw="cd ~/Work/ "
     alias cdc="cd ~/Code/ "
@@ -47,7 +52,7 @@ if [[ $- == *i* ]]; then
     _nix_with_github_token() {
         local token
         if [[ ${NIX_CONFIG:-} != *github.com=* ]] && command -v gh >/dev/null 2>&1; then
-            token="$(gh auth token 2>/dev/null || true)"
+            token="$(gh auth token --hostname github.com 2>/dev/null || true)"
             if [[ -n "$token" ]]; then
                 NIX_CONFIG=${NIX_CONFIG:+"$NIX_CONFIG"$'\n'}"extra-access-tokens = github.com=${token}" "$@"
                 return

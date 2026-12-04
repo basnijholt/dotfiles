@@ -11,7 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 SCRIPT_PATH = Path(__file__).with_name("update-overrides.py")
 SPEC = importlib.util.spec_from_file_location("update_overrides", SCRIPT_PATH)
@@ -82,7 +82,10 @@ class GitHubHeadersTests(unittest.TestCase):
             update_overrides.github_headers(), {"Authorization": "Bearer cli-token"}
         )
         run.assert_called_once_with(
-            ["gh", "auth", "token"], capture_output=True, text=True, check=False
+            ["gh", "auth", "token", "--hostname", "github.com"],
+            capture_output=True,
+            text=True,
+            check=False,
         )
 
     def test_no_header_when_gh_is_missing(self, run):
@@ -119,6 +122,33 @@ class GitHubRequestsTests(unittest.TestCase):
             "https://api.github.com/repos/o/r/commits",
             params={"per_page": 1},
             headers=API_HEADERS,
+        )
+
+    def test_retries_authenticated_401_once_without_headers(self, get, _):
+        url = "https://api.github.com/repos/o/r/commits"
+        params = {"per_page": 1}
+        rejected = Mock(status_code=401)
+        success = Mock(status_code=200)
+        get.side_effect = [rejected, success]
+
+        self.assertIs(update_overrides.github_get(url, params=params), success)
+        self.assertEqual(
+            get.call_args_list,
+            [call(url, params=params, headers=API_HEADERS), call(url, params=params)],
+        )
+        rejected.raise_for_status.assert_not_called()
+        success.raise_for_status.assert_called_once_with()
+
+    def test_does_not_retry_unauthenticated_401(self, get, headers):
+        error = update_overrides.requests.HTTPError
+        headers.return_value = {}
+        get.return_value = Mock(status_code=401)
+        get.return_value.raise_for_status.side_effect = error
+
+        with self.assertRaises(error):
+            update_overrides.latest_release("o/r", "v")
+        get.assert_called_once_with(
+            "https://api.github.com/repos/o/r/releases", headers={}
         )
 
     def test_raw_github_content_is_unauthenticated(self, get, headers):

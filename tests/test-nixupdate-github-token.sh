@@ -36,6 +36,11 @@ cat >"$test_root/check.sh" <<'CHECK' || exit 1
 unset NIX_CONFIG GH_FAIL BASH_ENV
 # Set PATH after startup so system shell configuration cannot override it.
 export PATH="$TEST_ROOT/bin:$TEST_ROOT/gh"
+export GH_HOST=github.enterprise.test
+if [[ "$TEST_OS" == Darwin ]]; then
+  # Simulate reloading after the previous macOS alias was installed.
+  alias nixupdate='echo old'
+fi
 source "$ALIASES"
 
 assert_equal() {
@@ -47,6 +52,7 @@ assert_equal() {
 
 command_log="$TEST_ROOT/commands.log"
 gh_log="$TEST_ROOT/gh.log"
+gh_args='auth token --hostname github.com'
 token_line='extra-access-tokens = github.com=test-token'
 check_update() {
   : >"$command_log"
@@ -56,19 +62,19 @@ check_update() {
   assert_equal "$2" "$(<"$gh_log")"
 }
 
-check_update "$token_line" 'auth token'
+check_update "$token_line" "$gh_args"
 assert_equal '' "${NIX_CONFIG+x}"
 
 existing=$'experimental-features = flakes\nmax-jobs = 2'
 export NIX_CONFIG="$existing"
-check_update "$existing"$'\n'"$token_line" 'auth token'
+check_update "$existing"$'\n'"$token_line" "$gh_args"
 assert_equal "$existing" "$NIX_CONFIG"
 
 export NIX_CONFIG="$existing"$'\nextra-access-tokens = github.com=already-configured'
 check_update "$NIX_CONFIG" ''
 
 export NIX_CONFIG="$existing"
-GH_FAIL=1 check_update "$existing" 'auth token'
+GH_FAIL=1 check_update "$existing" "$gh_args"
 PATH="$TEST_ROOT/bin" check_update "$existing" ''
 
 unset NIX_CONFIG
@@ -78,7 +84,7 @@ start_dir=$PWD
 nixupdate >/dev/null
 assert_equal "$start_dir" "$PWD"
 assert_equal '' "${NIX_CONFIG+x}"
-assert_equal 'auth token' "$(<"$gh_log")"
+assert_equal "$gh_args" "$(<"$gh_log")"
 if [[ "$TEST_OS" == Linux ]]; then
   update='nix flake update'
   rebuild='sudo nixos-rebuild switch --flake .#test-host'
