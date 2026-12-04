@@ -88,15 +88,20 @@
               popd
               cmakeFlagsArray+=("-DLLAMA_BUILD_COMMIT=$(cat COMMIT)")
             '';
-            # Target this host explicitly: Zen 2 CPU and RTX 3090 GPU. Using
-            # znver2 instead of GGML_NATIVE avoids llama.cpp overriding the
-            # explicit CUDA target with a sandbox-time GPU probe.
-            cmakeFlags = (oldAttrs.cmakeFlags or [ ]) ++ [
-              "-DCMAKE_C_FLAGS=-march=znver2"
-              "-DCMAKE_CXX_FLAGS=-march=znver2"
-              "-DCMAKE_CUDA_ARCHITECTURES=86" # RTX 3090 - needed since sandbox has no GPU
-              "-DLLAMA_BUILD_NUMBER=${version}"
-            ];
+            doCheck = false;
+            # Target this host explicitly (Zen 2 CPU, RTX 3090 GPU). Replace
+            # the inherited test and CUDA flags rather than relying on flag order.
+            cmakeFlags =
+              (builtins.filter (
+                flag: builtins.match "-D(LLAMA_BUILD_TESTS|CMAKE_CUDA_ARCHITECTURES)(:[^=]+)?=.*" flag == null
+              ) (oldAttrs.cmakeFlags or [ ]))
+              ++ [
+                "-DCMAKE_C_FLAGS=-march=znver2"
+                "-DCMAKE_CXX_FLAGS=-march=znver2"
+                "-DCMAKE_CUDA_ARCHITECTURES=86-real" # RTX 3090: sm_86 SASS only, no compute_86 PTX
+                "-DLLAMA_BUILD_TESTS=OFF"
+                "-DLLAMA_BUILD_NUMBER=${version}"
+              ];
           });
 
       # whisper-cpp builds on llama-cpp's ggml. The llama-cpp override above
