@@ -69,6 +69,8 @@
     });
   };
 
+  environment.systemPackages = [ pkgs.mutter ]; # gdctl for GNOME display switching.
+
   systemd.user.services.sunshine.serviceConfig = {
     # Wake without unlocking GNOME; let wake failures trigger Sunshine's restart policy.
     ExecStartPre = "/home/basnijholt/.config/hypr/scripts/sunshine-mode.sh wake";
