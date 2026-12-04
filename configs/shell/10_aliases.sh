@@ -44,6 +44,18 @@ if [[ $- == *i* ]]; then
     alias killagent="pkill -9 -f '[a]gent-cli'"
     alias y='yazi '
 
+    _nix_flake_update() {
+        local token=""
+        if [[ ${NIX_CONFIG:-} != *github.com=* ]]; then
+            token="$(gh auth token --hostname github.com 2>/dev/null || true)"
+        fi
+        if [[ -n "$token" ]]; then
+            NIX_CONFIG=${NIX_CONFIG:+"$NIX_CONFIG"$'\n'}"extra-access-tokens = github.com=$token" nix flake update "$@"
+        else
+            nix flake update "$@"
+        fi
+    }
+
     if [[ `uname` == 'Darwin' ]]; then
         alias j='jupyter notebook'
         alias ci='code-insiders'
@@ -61,7 +73,7 @@ if [[ $- == *i* ]]; then
             fi
             sudo darwin-rebuild switch "${args[@]}" --flake "$flake"
         }
-        alias nixupdate="cd ~/dotfiles/configs/nix-darwin && nix flake update --extra-experimental-features nix-command --extra-experimental-features flakes && nixswitch && cd -"
+        alias nixupdate="cd ~/dotfiles/configs/nix-darwin && _nix_flake_update --extra-experimental-features nix-command --extra-experimental-features flakes && nixswitch && cd -"
         nosleep() {
             sudo pmset -a disablesleep 1
         }
@@ -92,12 +104,12 @@ if [[ $- == *i* ]]; then
             sudo nixos-rebuild switch --flake ~/dotfiles/configs/nixos#$(hostname) "${args[@]}"
         }
 
-        nixupdate() {
+        function nixupdate() {  # Don't expand the macOS alias on reload.
             local args=()
             if [[ -n "$1" ]]; then
                 args=(--option max-jobs "$1" --option cores "$1")
             fi
-            cd ~/dotfiles/configs/nixos && nix flake update && sudo nixos-rebuild switch --flake .#$(hostname) "${args[@]}" && cd -
+            cd ~/dotfiles/configs/nixos && _nix_flake_update && sudo nixos-rebuild switch --flake .#$(hostname) "${args[@]}" && cd -
         }
 
         alias nixcacheupdate="~/dotfiles/configs/nixos/scripts/upgrade-from-cache.sh"
