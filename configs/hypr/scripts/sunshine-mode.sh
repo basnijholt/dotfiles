@@ -27,19 +27,27 @@ Set SUNSHINE_MODE_BACKEND=hypr or gnome to override session detection.
   wake    Wake GNOME displays for KMS probing without unlocking the session.
   start   On GNOME, save ${gnome_real}'s mode and scale and switch to ${gnome_dummy} only.
           On Hyprland, enable ${dummy_output} and focus stream workspace ${stream_workspace}.
+          Turn on gaming-mode if installed.
   stop    Restore the normal desktop and disable the dummy if the real output is available.
+          Turn off gaming-mode if this stream attempted to enable it.
   status  Print 'streaming' if the dummy output is active, 'normal' otherwise.
 EOF
 }
 
 gaming_mode_on() {
-  command -v gaming-mode >/dev/null 2>&1 || return 0
-  mkdir -p -- "$(dirname -- "$gaming_mode_stamp")" && : >"$gaming_mode_stamp" && gaming-mode on >&2 && return 0
+  if ! command -v gaming-mode >/dev/null 2>&1; then
+    return 0
+  fi
+  if mkdir -p -- "$(dirname -- "$gaming_mode_stamp")" && : >"$gaming_mode_stamp" && gaming-mode on >&2; then
+    return 0
+  fi
   printf 'Warning: gaming-mode on failed\n' >&2
 }
 
 gaming_mode_off() {
-  [[ -f $gaming_mode_stamp ]] || return 0
+  if [[ ! -f $gaming_mode_stamp ]]; then
+    return 0
+  fi
   if ! command -v gaming-mode >/dev/null 2>&1 || gaming-mode off >&2; then
     rm -f -- "$gaming_mode_stamp" || true
   else
@@ -126,9 +134,13 @@ gnome_monitor() {
 drm_enabled() {
   local path found=0
   for path; do
-    [[ -e $path ]] || continue
+    if [[ ! -e $path ]]; then
+      continue
+    fi
     found=1
-    [[ $(<"$path") == enabled ]] && return 0
+    if [[ $(<"$path") == enabled ]]; then
+      return 0
+    fi
   done
   ((found == 0)) # Skip this check if there are no sysfs files.
 }
@@ -136,8 +148,10 @@ drm_enabled() {
 gnome_wake() {
   local action="$1" deadline remaining power
   local -a dbus=(gdbus call --session --dest "$mutter_bus" --object-path /org/gnome/Mutter/DisplayConfig)
-  "${dbus[@]}" --timeout 3 --method org.freedesktop.DBus.Properties.Set "$mutter_bus" PowerSaveMode '<int32 0>' >/dev/null ||
-    [[ $action == start ]] || return 1
+  if ! "${dbus[@]}" --timeout 3 --method org.freedesktop.DBus.Properties.Set "$mutter_bus" PowerSaveMode '<int32 0>' >/dev/null &&
+    [[ $action != start ]]; then
+    return 1
+  fi
   if [[ $action == start ]]; then
     # Only a paired client starting a stream clears the lock shield: an Xbox
     # controller on this auto-login PC can't type a password into GNOME.
@@ -156,6 +170,12 @@ gnome_wake() {
   return 1
 }
 
+valid_saved_state() {
+  local mode="$1" scale="$2" extra="$3"
+  [[ -z $extra && ( $mode == - || $mode =~ $gnome_mode_re ) &&
+    $scale =~ ^[0-9]+([.][0-9]+)?$ && $scale == *[1-9]* ]]
+}
+
 # Restore the desktop after either a stop or a failed start.
 gnome_stop() {
   local state connected active mode scale saved_mode saved_scale extra
@@ -165,14 +185,17 @@ gnome_stop() {
     printf '%s is not connected; leaving %s enabled\n' "$gnome_real" "$gnome_dummy" >&2
     return 0
   fi
-  if [[ $active == 0 && -f "$gnome_state_file" ]] && read -r saved_mode saved_scale extra <"$gnome_state_file" &&
-     [[ -z $extra && ( $saved_mode == - || $saved_mode =~ $gnome_mode_re ) &&
-        $saved_scale =~ ^[0-9]+([.][0-9]+)?$ && $saved_scale == *[1-9]* ]]; then
-    [[ $saved_mode == - ]] || mode=$saved_mode
+  if [[ $active == 0 && -f "$gnome_state_file" ]] &&
+    read -r saved_mode saved_scale extra <"$gnome_state_file" && valid_saved_state "$saved_mode" "$saved_scale" "$extra"; then
+    if [[ $saved_mode != - ]]; then
+      mode=$saved_mode
+    fi
     scale=$saved_scale
   fi
   local -a args=(-L -M "$gnome_real")
-  [[ $mode == - ]] || args+=(--mode "$mode") # Otherwise Mutter picks the preferred mode.
+  if [[ $mode != - ]]; then
+    args+=(--mode "$mode") # Otherwise Mutter picks the preferred mode.
+  fi
   "$gdctl" set -l logical "${args[@]}" --scale "$scale" --primary >/dev/null && rm -f -- "$gnome_state_file"
 }
 
@@ -204,14 +227,18 @@ gnome_start() {
     while (( (remaining = deadline - SECONDS) > 0 )); do
       if state=$(timeout "$remaining" "$gdctl" show | gnome_monitor "$gnome_dummy"); then
         read -r _ active _ <<<"$state"
-        [[ $active == 1 ]] && drm_enabled "$drm_dir"/card*-"$drm_connector"/enabled && return 0
+        if [[ $active == 1 ]] && drm_enabled "$drm_dir"/card*-"$drm_connector"/enabled; then
+          return 0
+        fi
       fi
       sleep 0.2
     done
     printf '%s did not become active (Mutter and DRM) within %ss\n' "$gnome_dummy" "$enable_timeout" >&2
     gnome_stop >/dev/null 2>&1 || true
   fi
-  ((started_inhibitor == 0)) || systemctl --user stop "$inhibit_unit.service" >/dev/null 2>&1 || true
+  if ((started_inhibitor)); then
+    systemctl --user stop "$inhibit_unit.service" >/dev/null 2>&1 || true
+  fi
   return 1
 }
 
@@ -227,7 +254,9 @@ case "${1:-}" in
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
-[[ $1 != stop ]] || gaming_mode_off
+if [[ $1 == stop ]]; then
+  gaming_mode_off
+fi
 backend="${SUNSHINE_MODE_BACKEND:-}"
 case "$backend" in
   '')
@@ -242,21 +271,32 @@ case "$backend" in
       exit 1
     fi ;;
   hypr) find_hypr_session || true ;;
-  gnome) [[ $1 != wake ]] || gnome_active wake || exit 0 ;;
+  gnome)
+    if [[ $1 == wake ]] && ! gnome_active wake; then
+      exit 0
+    fi ;;
   *) printf 'Invalid SUNSHINE_MODE_BACKEND: %s (expected hypr or gnome)\n' "$backend" >&2; exit 2 ;;
 esac
 if [[ $backend == gnome && $1 != wake ]]; then
-  [[ $1 != stop ]] || systemctl --user stop "$inhibit_unit.service" >/dev/null 2>&1 || true
-  gdctl=${GNOME_GDCTL:-$(command -v gdctl ||
-    printf '%s\n' /nix/store/*-mutter-*/bin/gdctl | sort -t- -k3V | tail -n1)}
-  command -v -- "$gdctl" >/dev/null || { printf 'GNOME display control requires gdctl (or set GNOME_GDCTL)\n' >&2; exit 1; }
+  if [[ $1 == stop ]]; then
+    systemctl --user stop "$inhibit_unit.service" >/dev/null 2>&1 || true
+  fi
+  gdctl=${GNOME_GDCTL:-gdctl}
+  if ! command -v -- "$gdctl" >/dev/null; then
+    printf 'GNOME display control requires gdctl (or set GNOME_GDCTL)\n' >&2
+    exit 1
+  fi
 fi
 case "$backend:$1" in
   gnome:wake) gnome_wake wake ;;
-  gnome:start) gnome_start; gaming_mode_on ;;
+  gnome:start)
+    gnome_start
+    gaming_mode_on ;;
   gnome:*) "gnome_$1" ;;
   hypr:wake) ;;
-  hypr:start) start_streaming; gaming_mode_on ;;
+  hypr:start)
+    start_streaming
+    gaming_mode_on ;;
   hypr:stop) stop_streaming ;;
   hypr:status) status ;;
 esac
