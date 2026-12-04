@@ -4,13 +4,16 @@
 let
   gamingGpuIndex = 0;
   gamingGpuPowerLimitW = 350; # RTX 3090 reference TDP; nvidia-undervolt.nix owns the normal limit.
+  activeMarker = "/run/gaming-mode.active";
   aiServices = [
     "llama-swap.service"
     "ollama.service"
   ];
   systemctl = "${pkgs.systemd}/bin/systemctl";
   nvidiaSmi = "/run/current-system/sw/bin/nvidia-smi";
-  governors = "/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor";
+  cpufreq = "/sys/devices/system/cpu/cpu*/cpufreq";
+  governors = "${cpufreq}/scaling_governor";
+  eppFiles = "${cpufreq}/energy_performance_preference";
 
   gamingModeRoot = pkgs.writeShellScript "gaming-mode-root" ''
     set -euo pipefail
@@ -22,6 +25,7 @@ let
     fi
     rc=0 governor=powersave
     if [[ $1 == on ]]; then
+      : >${activeMarker}
       ${systemctl} stop ${lib.escapeShellArgs aiServices}
       if [[ -x ${nvidiaSmi} ]] && ${nvidiaSmi} --query-gpu=name --format=csv,noheader >/dev/null 2>&1; then
         ${nvidiaSmi} -i ${toString gamingGpuIndex} --power-limit=${toString gamingGpuPowerLimitW} >/dev/null
@@ -32,7 +36,13 @@ let
       [[ ! -w $path ]] || printf '%s\n' "$governor" >"$path" || rc=1
     done
     if [[ $1 == off ]]; then
+      # amd-pstate-epp rejects EPP writes until the governor is powersave.
+      for path in ${eppFiles}; do
+        [[ ! -w $path ]] || printf '%s\n' balance_performance >"$path" || rc=1
+      done
+      ${systemctl} try-restart power-profiles-daemon.service || rc=1
       ${systemctl} restart nv-power-limit.service || rc=1
+      ${pkgs.coreutils}/bin/rm -f -- ${activeMarker} || rc=1
       ${systemctl} start ${lib.escapeShellArgs aiServices} || rc=1
     fi
     exit "$rc"
@@ -60,13 +70,20 @@ let
           '$1 ~ /^[0-9]+([.][0-9]+)?$/ { print ($1 >= limit ? "high" : "normal") }' <<<"$power")
         [[ -n $power_band ]] || power=unavailable
         # /dev/null keeps sort off stdin when no cpufreq files exist.
-        governor=$(${pkgs.coreutils}/bin/sort -u /dev/null ${governors} 2>/dev/null | ${pkgs.coreutils}/bin/paste -sd ',') || governor=
+        unique_values() {
+          ${pkgs.coreutils}/bin/sort -u /dev/null "$@" 2>/dev/null | ${pkgs.coreutils}/bin/paste -sd ','
+        }
+        governor=$(unique_values ${governors}) || governor=
+        epp=$(unique_values ${eppFiles}) || epp=
+        mode=mixed
         case "''${states[*]}:$governor:$power_band" in
-          'inactive inactive:performance:high') mode=on ;;
-          'active active:powersave:normal') mode=off ;;
-          *) mode=mixed ;;
+          'inactive inactive:performance:high')
+            if [[ -z $epp || $epp == performance ]]; then mode=on; fi ;;
+          'active active:powersave:normal')
+            if [[ ,$epp, != *,performance,* ]]; then mode=off; fi ;;
         esac
-        printf 'GPU ${toString gamingGpuIndex} power limit: %s\nCPU governor: %s\ngaming-mode: %s\n' "$power" "''${governor:-unavailable}" "$mode" ;;
+        printf 'GPU ${toString gamingGpuIndex} power limit: %s\nCPU governor: %s\nCPU EPP: %s\ngaming-mode: %s\n' \
+          "$power" "''${governor:-unavailable}" "''${epp:-unavailable}" "$mode" ;;
       -h|--help) usage ;;
       *) usage >&2; exit 2 ;;
     esac
@@ -152,6 +169,10 @@ in
     pkgs.mutter # gdctl for GNOME display switching.
     gamingMode
   ];
+
+  # Keep NixOS switches and Comin from starting the AI services mid-game.
+  systemd.services.llama-swap.unitConfig.ConditionPathExists = "!${activeMarker}";
+  systemd.services.ollama.unitConfig.ConditionPathExists = "!${activeMarker}";
 
   security.sudo.extraRules = lib.singleton {
     users = [ "basnijholt" ];
