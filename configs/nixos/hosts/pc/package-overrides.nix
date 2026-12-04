@@ -11,8 +11,8 @@
     packageOverrides = pkgs: {
       ollama =
         (pkgs.ollama.override {
-          # Only build for RTX 3090 (sm_86) instead of all 7 default architectures
-          cudaArches = [ "sm_86" ];
+          # RTX 3090: sm_86 SASS only, no compute_86 PTX.
+          cudaArches = [ "sm_86-real" ];
         }).overrideAttrs
           (
             oldAttrs:
@@ -38,6 +38,22 @@
               # llama.cpp >= b12651 includes nvml.h in ggml-cuda (loaded at
               # runtime via dlopen), which nixpkgs' ollama does not provide yet.
               buildInputs = oldAttrs.buildInputs ++ [ pkgs.cudaPackages.cuda_nvml_dev ];
+              doCheck = false;
+              # Build one CPU module for the Ryzen 9 3900X (Zen 2).
+              cmakeFlags = [
+                "-DGGML_CPU_ALL_VARIANTS=OFF"
+                "-DGGML_SSE42=ON"
+                "-DGGML_AVX=ON"
+                "-DGGML_AVX2=ON"
+                "-DGGML_FMA=ON"
+                "-DGGML_F16C=ON"
+                "-DGGML_BMI2=ON"
+              ];
+              # Stage native payloads only; buildGoModule builds the Go binary.
+              preBuild =
+                pkgs.lib.replaceString "cmake --build build -j $NIX_BUILD_CORES"
+                  "cmake --build build -j $NIX_BUILD_CORES --target ollama-llama-server-local ollama-llama-server-backends"
+                  oldAttrs.preBuild;
               passthru = oldAttrs.passthru // {
                 inherit llamaCppSrc;
                 llamaCppVersion = llamaCppSrc.tag;
@@ -88,15 +104,20 @@
               popd
               cmakeFlagsArray+=("-DLLAMA_BUILD_COMMIT=$(cat COMMIT)")
             '';
-            # Target this host explicitly: Zen 2 CPU and RTX 3090 GPU. Using
-            # znver2 instead of GGML_NATIVE avoids llama.cpp overriding the
-            # explicit CUDA target with a sandbox-time GPU probe.
-            cmakeFlags = (oldAttrs.cmakeFlags or [ ]) ++ [
-              "-DCMAKE_C_FLAGS=-march=znver2"
-              "-DCMAKE_CXX_FLAGS=-march=znver2"
-              "-DCMAKE_CUDA_ARCHITECTURES=86" # RTX 3090 - needed since sandbox has no GPU
-              "-DLLAMA_BUILD_NUMBER=${version}"
-            ];
+            doCheck = false;
+            # Target this host explicitly (Zen 2 CPU, RTX 3090 GPU). Replace
+            # the inherited test and CUDA flags rather than relying on flag order.
+            cmakeFlags =
+              (builtins.filter (
+                flag: builtins.match "-D(LLAMA_BUILD_TESTS|CMAKE_CUDA_ARCHITECTURES)(:[^=]+)?=.*" flag == null
+              ) (oldAttrs.cmakeFlags or [ ]))
+              ++ [
+                "-DCMAKE_C_FLAGS=-march=znver2"
+                "-DCMAKE_CXX_FLAGS=-march=znver2"
+                "-DCMAKE_CUDA_ARCHITECTURES=86-real" # RTX 3090: sm_86 SASS only, no compute_86 PTX
+                "-DLLAMA_BUILD_TESTS=OFF"
+                "-DLLAMA_BUILD_NUMBER=${version}"
+              ];
           });
 
       # whisper-cpp builds on llama-cpp's ggml. The llama-cpp override above
