@@ -78,6 +78,11 @@ let
     # OIDC clients instead of redirecting straight to the default provider.
     oidc_native_auth = true
 
+    # Public previews still use Tuwunel's built-in IP range denylist.
+    [global.media.url_preview]
+    domain_explicit_allowlist = ["*"]
+    x_fxtwitter_enabled = true
+
     # Keep one-off OAuth repair commands out of this public repository.
     [global.well_known]
     client = "https://${siteDomain}"
