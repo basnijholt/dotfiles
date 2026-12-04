@@ -24,10 +24,12 @@ in
     backend = "cuda";
     host = "127.0.0.1";
     # The proxy keeps the incoming Host header. IP literals and localhost
-    # already pass Strata's Host check; only add our local DNS names.
+    # already pass Strata's Host check; list the DNS names clients use.
     allowed_hosts = [
       "pc"
       "pc.local"
+      "llama.local"
+      "llama.lab.nijho.lt"
     ];
     gpu = [
       0
@@ -57,7 +59,6 @@ in
           max-context = 262144;
           kv = "int8";
           vram-reserve-mib = 512;
-          spec = 2; # Replaced by the Qwen4 MTP flags at server startup.
           vision = true;
         };
     vision = {

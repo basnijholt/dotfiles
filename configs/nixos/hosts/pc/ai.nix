@@ -112,7 +112,6 @@ in
           out: [text]
           tools: true
           context: 262144
-        ttl: 0
         unloadTimeout: 120
 
       # HyperInkling, a vLLM sm86 port; the recipe lives in the vllm-swap component
