@@ -1,10 +1,5 @@
 # aliases.sh - meant to be sourced in .bash_profile/.zshrc
 
-# Clear the old macOS alias before the function definitions below are parsed.
-if [[ $- == *i* ]]; then
-    unalias nixupdate 2>/dev/null || true
-fi
-
 if [[ $- == *i* ]]; then
     alias cdw="cd ~/Work/ "
     alias cdc="cd ~/Code/ "
@@ -49,21 +44,16 @@ if [[ $- == *i* ]]; then
     alias killagent="pkill -9 -f '[a]gent-cli'"
     alias y='yazi '
 
-    _nix_with_github_token() {
-        local token
-        if [[ ${NIX_CONFIG:-} != *github.com=* ]] && command -v gh >/dev/null 2>&1; then
-            if [[ -n ${GH_HOST:-} && $GH_HOST != github.com ]]; then
-                # GH_TOKEN and GITHUB_TOKEN can also be Enterprise Cloud tokens.
-                token="$(GH_TOKEN= GITHUB_TOKEN= gh auth token --hostname github.com 2>/dev/null || true)"
-            else
-                token="$(gh auth token --hostname github.com 2>/dev/null || true)"
-            fi
-            if [[ -n "$token" ]]; then
-                NIX_CONFIG=${NIX_CONFIG:+"$NIX_CONFIG"$'\n'}"extra-access-tokens = github.com=${token}" "$@"
-                return
-            fi
+    _nix_flake_update() {
+        local token=""
+        if [[ ${NIX_CONFIG:-} != *github.com=* ]]; then
+            token="$(gh auth token --hostname github.com 2>/dev/null || true)"
         fi
-        "$@"
+        if [[ -n "$token" ]]; then
+            NIX_CONFIG=${NIX_CONFIG:+"$NIX_CONFIG"$'\n'}"extra-access-tokens = github.com=$token" nix flake update "$@"
+        else
+            nix flake update "$@"
+        fi
     }
 
     if [[ `uname` == 'Darwin' ]]; then
@@ -83,11 +73,7 @@ if [[ $- == *i* ]]; then
             fi
             sudo darwin-rebuild switch "${args[@]}" --flake "$flake"
         }
-        nixupdate() {
-            cd ~/dotfiles/configs/nix-darwin &&
-                _nix_with_github_token nix flake update --extra-experimental-features nix-command --extra-experimental-features flakes &&
-                nixswitch && cd -
-        }
+        alias nixupdate="cd ~/dotfiles/configs/nix-darwin && _nix_flake_update --extra-experimental-features nix-command --extra-experimental-features flakes && nixswitch && cd -"
         nosleep() {
             sudo pmset -a disablesleep 1
         }
@@ -118,13 +104,12 @@ if [[ $- == *i* ]]; then
             sudo nixos-rebuild switch --flake ~/dotfiles/configs/nixos#$(hostname) "${args[@]}"
         }
 
-        nixupdate() {
+        function nixupdate() {  # Don't expand the macOS alias on reload.
             local args=()
             if [[ -n "$1" ]]; then
                 args=(--option max-jobs "$1" --option cores "$1")
             fi
-            cd ~/dotfiles/configs/nixos && _nix_with_github_token nix flake update &&
-                sudo nixos-rebuild switch --flake .#$(hostname) "${args[@]}" && cd -
+            cd ~/dotfiles/configs/nixos && _nix_flake_update && sudo nixos-rebuild switch --flake .#$(hostname) "${args[@]}" && cd -
         }
 
         alias nixcacheupdate="~/dotfiles/configs/nixos/scripts/upgrade-from-cache.sh"

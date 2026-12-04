@@ -18,7 +18,6 @@ resumes where it stopped.
 """
 
 import itertools
-import os
 import re
 import subprocess
 import sys
@@ -47,46 +46,10 @@ def parse_version(version: str) -> tuple[int, ...] | None:
         return None
 
 
-def github_headers() -> dict[str, str]:
-    """Return GitHub API authentication headers if a token is available."""
-    token = gh_env = None
-    if (gh_host := os.getenv("GH_HOST")) and gh_host != "github.com":
-        # GH_TOKEN and GITHUB_TOKEN can also be Enterprise Cloud tokens.
-        gh_env = os.environ.copy()
-        gh_env.pop("GH_TOKEN", None)
-        gh_env.pop("GITHUB_TOKEN", None)
-    else:
-        token = os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN")
-    if not token:
-        try:
-            result = subprocess.run(
-                ["gh", "auth", "token", "--hostname", "github.com"],
-                capture_output=True,
-                text=True,
-                check=False,
-                env=gh_env,
-            )
-        except OSError:
-            return {}
-        if result.returncode != 0:
-            return {}
-        token = result.stdout.strip()
-    return {"Authorization": f"Bearer {token}"} if token else {}
-
-
-def github_get(url: str, **kwargs) -> requests.Response:
-    """Fetch a GitHub API URL, retrying without the token if it is rejected."""
-    headers = github_headers()
-    response = requests.get(url, headers=headers, **kwargs)
-    if headers and response.status_code == 401:
-        response = requests.get(url, **kwargs)
-    response.raise_for_status()
-    return response
-
-
 def latest_release(repo: str, prefix: str) -> str:
     """Return the highest numeric version among the repository's recent releases."""
-    response = github_get(f"https://api.github.com/repos/{repo}/releases")
+    response = requests.get(f"https://api.github.com/repos/{repo}/releases")
+    response.raise_for_status()
     tags = (release["tag_name"] for release in response.json())
     versions = [tag[len(prefix) :] for tag in tags if tag.startswith(prefix)]
     return max(filter(parse_version, versions), key=parse_version)
@@ -98,9 +61,10 @@ def latest_commit(repo: str) -> tuple[str, str]:
     llama.cpp numbers builds by commit count. With one commit per page, the
     last page of the commit list is that count.
     """
-    response = github_get(
+    response = requests.get(
         f"https://api.github.com/repos/{repo}/commits", params={"per_page": 1}
     )
+    response.raise_for_status()
     build = re.search(r"[?&]page=(\d+)", response.links["last"]["url"])[1]
     return build, response.json()[0]["sha"]
 
