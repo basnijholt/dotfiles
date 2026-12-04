@@ -1,4 +1,6 @@
 # Gaming configuration (Bluetooth, Xbox controllers, Steam)
+{ pkgs, ... }:
+
 {
   # --- Bluetooth ---
   services.blueman.enable = true;
@@ -50,6 +52,21 @@
     autoStart = true;
     capSysAdmin = true;
     openFirewall = true;
+
+    # The initial probe skips render-device bookkeeping, so the first client
+    # launch re-probes before the prep hook can wake a blanked GNOME display.
+    # Fail on source drift so this workaround gets reviewed on upgrades.
+    package = pkgs.sunshine.overrideAttrs (old: {
+      postPatch =
+        (old.postPatch or "")
+        + "\n"
+        + ''
+          probe_tail=$'      BOOST_LOG(debug) << "ENCODER STATUS ACTIVE_AV1_MODE: "sv << active_av1_mode;\n    }\n\n'
+          substituteInPlace src/video.cpp --replace-fail \
+            "$probe_tail    return 0;" \
+            "$probe_tail"$'    (void) platf::needs_encoder_reenumeration();\n    return 0;'
+        '';
+    });
   };
 
   # KMS probing needs an awake display, but service startup must not unlock GNOME.
