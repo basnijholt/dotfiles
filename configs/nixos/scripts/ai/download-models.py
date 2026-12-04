@@ -5,35 +5,50 @@
 # ]
 # ///
 import os
-import yaml
 import shlex
 import subprocess
 import sys
 
+import yaml
+
 CONFIG_YAML_PATH = "/etc/llama-swap/config.yaml"
+MODEL_SOURCE_ARGS = {"-hf", "--hf-repo", "--model-url"}
+DOWNLOAD_VALUE_ARGS = MODEL_SOURCE_ARGS | {"--hf-file", "--mmproj-url"}
 
 
 def parse_args_from_cmd(cmd_str):
-    """
-    Extracts relevant arguments (-hf, --hf-repo, --hf-file, --mmproj-url)
-    from the command string.
-    """
-    args = shlex.split(cmd_str)
+    """Extract model and projector download arguments from a llama-server command."""
+    args = iter(shlex.split(cmd_str))
     relevant_args = []
-
-    i = 0
-    while i < len(args):
-        arg = args[i]
-
-        if arg in ["-hf", "--hf-repo", "--hf-file", "--mmproj-url"]:
+    for arg in args:
+        if arg in DOWNLOAD_VALUE_ARGS:
+            value = next(args, None)
+            if value is not None:
+                relevant_args.extend((arg, value))
+        elif arg in {"--no-mmproj", "--no-mmproj-auto"}:
             relevant_args.append(arg)
-            if i + 1 < len(args):
-                relevant_args.append(args[i + 1])
-                i += 1
-
-        i += 1
-
     return relevant_args
+
+
+def download_model(dl_args):
+    if "--mmproj-url" in dl_args:
+        # Neither llama download nor llama-completion accepts an explicit projector URL.
+        cli_cmd = [
+            "llama-cli",
+            *dl_args,
+            "--single-turn",
+            "-p",
+            "System check",
+            "-n",
+            "1",
+            "--no-display-prompt",
+        ]
+    else:
+        # HF projector discovery works here without loading the model or its projector.
+        cli_cmd = ["llama", "download", *dl_args]
+
+    print(f"  Running: {shlex.join(cli_cmd)}")
+    subprocess.run(cli_cmd, check=True, stdin=subprocess.DEVNULL)
 
 
 def main():
@@ -65,37 +80,19 @@ def main():
         print(f"Processing model: {model_name}")
         dl_args = parse_args_from_cmd(cmd)
 
-        if not dl_args:
-            print("  Warning: No HuggingFace arguments found in command. Skipping.")
+        if MODEL_SOURCE_ARGS.isdisjoint(dl_args):
+            print("  Warning: No model download arguments found in command. Skipping.")
             continue
 
-        # Construct llama-completion command
-        # We use -p "check" -n 1 to just load the model and generate 1 token, ensuring it's downloaded.
-        # We assume llama-completion is in the PATH.
-        cli_cmd = (
-            ["llama-completion"]
-            + dl_args
-            + [
-                "-p",
-                "System check",
-                "-n",
-                "1",
-                "--no-display-prompt",
-            ]
-        )
-
-        print(f"  Running: {' '.join(cli_cmd)}")
-
         try:
-            # We allow it to fail if it's just a download check, but ideally it succeeds.
-            # Using subprocess.call to show output to user so they see download progress.
-            subprocess.run(cli_cmd, check=True, stdin=subprocess.DEVNULL)
+            download_model(dl_args)
             print("  -> Success/Verified.")
         except subprocess.CalledProcessError:
             print("  -> Failed (or maybe just interrupted).")
-        except FileNotFoundError:
+        except FileNotFoundError as error:
             print(
-                "  -> Error: 'llama-completion' not found in PATH. Please run inside a 'nix-shell -p llama-cpp' or similar."
+                f"  -> Error: {error.filename!r} not found in PATH. "
+                "Please use llama.cpp build 12974 or newer."
             )
             return
 

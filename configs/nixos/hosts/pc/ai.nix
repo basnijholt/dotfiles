@@ -45,6 +45,49 @@ in
 
     models:  # Ordered from newest to oldest
 
+      # Released 2026-12-03. Qwen4 35B-A3B MoE (3B active, 1M native context,
+      # vision, 20B n-gram engram, embedded MTP).
+      # UD-Q5_K_XL: 27.84 GB GPU weights (with embedded Q6_K MTP head) +
+      # 15.36 GB Q5_1 engram split. llama.cpp auto-discovers the 0.90 GB
+      # mmproj-BF16.gguf from the same Hugging Face repo.
+      # Needs mainline llama.cpp with ggml-org/llama.cpp#33626 or later.
+      # Source: https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF
+      # llama.cpp marks per_layer_token_embd TENSOR_READ_LAZY, so --load-mode mmap
+      # and --lazy-mode on keep the engram lazily mmap'd on CPU without -ot,
+      # which would abort --fit.
+      # Sampling follows Unsloth's thinking-mode recommendation. The chat
+      # template defaults to reasoning_effort=high with preserve_thinking enabled.
+      # Omit --chat-template-kwargs so callers can pass reasoning_effort=off.
+      "qwen4:35b-a3b":
+        name: "Qwen4 35B-A3B · llama.cpp"
+        description: "UD-Q5_K_XL GGUF with Q5_1 engram (SSD mmap), vision, and MTP."
+        cmd: |
+          ${pkgs.llama-cpp}/bin/llama-server
+          --hf-repo unsloth/Qwen4-35B-A3B-GGUF
+          --hf-file UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf
+          --port ''${PORT}
+          --ctx-size 131072
+          --fit on
+          --fit-target 2048,2048
+          --parallel 1
+          --batch-size 2048
+          --ubatch-size 512
+          --flash-attn on
+          --cache-type-k q8_0
+          --cache-type-v q8_0
+          --split-mode layer
+          --load-mode mmap
+          --lazy-mode on
+          --spec-type draft-mtp
+          --spec-draft-n-max 2
+          --temp 1.0
+          --top-p 0.95
+          --top-k 20
+          --min-p 0.0
+          --presence-penalty 0.0
+          --repeat-penalty 1.0
+          --jinja
+
       # HyperInkling, a vLLM sm86 port; the recipe lives in the vllm-swap component
       # (stacks: club-3090-vllm/swap). Source: https://github.com/Pento95/HyperInkling
       "inkling-2:mini-vllm":
