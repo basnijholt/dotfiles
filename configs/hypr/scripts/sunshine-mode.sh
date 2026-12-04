@@ -319,8 +319,8 @@ gnome_start() {
   local started_inhibitor=0
   gnome_unlock_and_wake
   if ! systemctl --user is-active --quiet "$inhibit_unit.service" 2>/dev/null; then
-    if systemd-run --user --unit="$inhibit_unit" --collect gnome-session-inhibit \
-      --inhibit idle --reason "Sunshine streaming" sleep infinity </dev/null >/dev/null 2>&1; then
+    if systemd-run --user --unit="$inhibit_unit" --collect -p PartOf=sunshine.service \
+      gnome-session-inhibit --inhibit idle --reason "Sunshine streaming" sleep infinity </dev/null >/dev/null 2>&1; then
       started_inhibitor=1
     else
       printf 'Could not start %s.service; GNOME may blank the display while streaming\n' "$inhibit_unit" >&2

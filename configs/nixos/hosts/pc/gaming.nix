@@ -69,7 +69,7 @@
     });
   };
 
-  # KMS probing needs an awake display, but service startup must not unlock GNOME.
+  # Wake without unlocking GNOME; let wake failures trigger Sunshine's restart policy.
   systemd.user.services.sunshine.serviceConfig.ExecStartPre =
-    "-/home/basnijholt/.config/hypr/scripts/sunshine-mode.sh wake";
+    "/home/basnijholt/.config/hypr/scripts/sunshine-mode.sh wake";
 }
