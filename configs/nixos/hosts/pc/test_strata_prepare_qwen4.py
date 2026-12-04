@@ -46,6 +46,9 @@ def prepared(tmp_path, monkeypatch):
                 "native_experts.txt",
                 "tokenizer/vocab.json",
                 "tokenizer/chat_template.jinja",
+                "tokenizer/merges.txt",
+                "tokenizer/token_type.json",
+                "tokenizer/tokenizer.json",
                 "index.txt",
                 "dense.bin",
             ):
@@ -164,11 +167,21 @@ def test_successful_force_switches_snapshot_and_then_skips_rebuild(
     prep.prepare(new, out, force=False)
 
 
-def test_repack_uses_existing_trunk(prepared, monkeypatch):
+@pytest.mark.parametrize(
+    "file",
+    [
+        "index.txt",
+        "tokenizer/merges.txt",
+        "tokenizer/token_type.json",
+        "tokenizer/tokenizer.json",
+    ],
+)
+def test_repack_uses_existing_trunk(prepared, monkeypatch, file):
     prep, old, _, out = prepared
     trunk = out / "trunk40.gguf"
     inode = trunk.stat().st_ino
-    (out / "pack" / "index.txt").unlink()
+    managed = out / "pack" / file
+    managed.unlink()
     run = prep.run
 
     def check_source(tool, *args):
@@ -178,7 +191,7 @@ def test_repack_uses_existing_trunk(prepared, monkeypatch):
 
     monkeypatch.setattr(prep, "run", check_source)
     prep.prepare(old, out, force=False)
-    assert (out / "pack" / "index.txt").is_file()
+    assert managed.is_file()
     assert trunk.stat().st_ino == inode
 
 
@@ -198,4 +211,72 @@ def test_unexpected_pack_metadata_is_not_published(prepared, monkeypatch, file):
     monkeypatch.setattr(prep, "run", change_metadata)
     with pytest.raises(ValueError, match=file):
         prep.prepare(new, out, force=True)
+    assert published(out) == before
+
+
+@pytest.mark.parametrize("file", ["pack/full/weights.bin", "mtp-rt/dense.bin"])
+def test_uninitialized_output_refuses_existing_artifacts(prepared, monkeypatch, file):
+    prep, old, _, initialized = prepared
+    out = initialized.with_name("uninitialized")
+    path = out / file
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"existing weights")
+    before = published(out)
+    monkeypatch.setattr(prep, "run", lambda *_: pytest.fail("unexpected rebuild"))
+
+    with pytest.raises(ValueError, match="use --force"):
+        prep.prepare(old, out, force=False)
+    assert published(out) == before
+
+
+@pytest.mark.parametrize("unmanaged", ["file", "directory", "symlink"])
+def test_repair_refuses_unmanaged_pack_entries(prepared, monkeypatch, unmanaged):
+    prep, old, _, out = prepared
+    pack = out / "pack"
+    (pack / "tokenizer" / "merges.txt").unlink()
+    if unmanaged == "file":
+        (pack / "unrelated.bin").write_bytes(b"keep me")
+    elif unmanaged == "directory":
+        (pack / "full").mkdir()
+    else:
+        vocab = pack / "tokenizer" / "vocab.json"
+        vocab.unlink()
+        vocab.symlink_to(out / "trunk40.gguf")
+    before = published(out)
+    monkeypatch.setattr(prep, "run", lambda *_: pytest.fail("unexpected rebuild"))
+
+    with pytest.raises(ValueError, match="unmanaged.*use --force"):
+        prep.prepare(old, out, force=False)
+    assert published(out) == before
+
+
+@pytest.mark.parametrize(
+    ("name", "kind"),
+    [
+        ("pack", "symlink"),
+        ("pack", "file"),
+        ("mtp-rt", "symlink"),
+        ("mtp-rt", "file"),
+        ("trunk40.gguf", "symlink"),
+        ("trunk40.gguf", "directory"),
+        ("expert-profile-40x256.bin", "symlink"),
+        ("expert-profile-40x256.bin", "directory"),
+    ],
+)
+def test_force_refuses_wrong_output_types(prepared, monkeypatch, name, kind):
+    prep, old, _, initialized = prepared
+    out = initialized.with_name("unsafe")
+    out.mkdir()
+    path = out / name
+    if kind == "symlink":
+        path.symlink_to(initialized / name)
+    elif kind == "directory":
+        path.mkdir()
+    else:
+        path.write_bytes(b"not a directory")
+    before = published(out)
+    monkeypatch.setattr(prep, "run", lambda *_: pytest.fail("unexpected rebuild"))
+
+    with pytest.raises(ValueError, match=f"refusing to replace.*{name}"):
+        prep.prepare(old, out, force=True)
     assert published(out) == before

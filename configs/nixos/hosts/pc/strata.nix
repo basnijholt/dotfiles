@@ -72,7 +72,8 @@ in
   # Let llama-swap stop the model process tree before systemd reaps leftovers.
   systemd.services.llama-swap.serviceConfig.KillMode = "mixed";
 
-  # Embed the store path in the swap command so JSON changes trigger watch-config.
+  # ai.nix embeds this store path in the llama-swap YAML, so a JSON change
+  # changes the YAML derivation and fires the service's reloadTriggers.
   environment.etc."strata/qwen4-35b-a3b.json".source = pkgs.writeText "strata-qwen4-35b-a3b.json" (
     builtins.toJSON serverConfig
   );

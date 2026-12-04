@@ -30,7 +30,11 @@ PACK_FILES = (
     "compat-bf16.json",
     "tokenizer/vocab.json",
     "tokenizer/chat_template.jinja",
+    "tokenizer/merges.txt",
+    "tokenizer/token_type.json",
+    "tokenizer/tokenizer.json",
 )
+MTP_RT_FILES = ("dense.bin", "dense.txt", "experts.bin", "experts.txt")
 
 
 def run(tool, *args):
@@ -71,6 +75,23 @@ def stage_pack(pack, source, trunk):
             raise ValueError(f"{path}: unexpected staging path in pack metadata")
 
 
+def check_directory(path, files, force):
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise ValueError(f"refusing to replace {path}: expected a real directory")
+    if force or not path.exists():
+        return
+    allowed_files = set(map(Path, files))
+    allowed_dirs = {parent for name in allowed_files for parent in name.parents}
+    for entry in path.rglob("*"):
+        relative = entry.relative_to(path)
+        if not entry.is_symlink() and (
+            (entry.is_dir() and relative in allowed_dirs)
+            or (entry.is_file() and relative in allowed_files)
+        ):
+            continue
+        raise ValueError(f"refusing to overwrite unmanaged entry {entry}; use --force")
+
+
 def prepare(hf_dir, out, force):
     snapshots = (
         [hf_dir]
@@ -101,20 +122,33 @@ def prepare(hf_dir, out, force):
             links[link] = target
 
         trunk = out / "trunk40.gguf"
-        src = snapshot / INPUTS["source-trunk.gguf"]
         pack = out / "pack"
         profile = out / qwen4.GGUF_PROFILE_FILE
         rt = out / "mtp-rt"
+        source_link = out / "source-trunk.gguf"
+        if not force and not source_link.exists():
+            for path in (trunk, pack, profile, rt):
+                if path.exists() or path.is_symlink():
+                    raise ValueError(
+                        f"refusing to overwrite existing output {path}; use --force"
+                    )
+
+        src = snapshot / INPUTS[source_link.name]
         rebuild_trunk = (
-            force
-            or out / "source-trunk.gguf" in links
-            or not complete(out, [trunk.name], src)
+            force or source_link in links or not complete(out, [trunk.name], src)
         )
         rebuild_pack = rebuild_trunk or not complete(pack, PACK_FILES, trunk)
         rebuild_profile = force or not complete(out, [profile.name])
-        rebuild_rt = force or not complete(
-            rt, ["dense.bin", "dense.txt", "experts.bin", "experts.txt"]
-        )
+        rebuild_rt = force or not complete(rt, MTP_RT_FILES)
+        for path, rebuild in ((trunk, rebuild_trunk), (profile, rebuild_profile)):
+            if rebuild and (
+                path.is_symlink() or (path.exists() and not path.is_file())
+            ):
+                raise ValueError(f"refusing to replace {path}: expected a regular file")
+        if rebuild_pack:
+            check_directory(pack, PACK_FILES, force)
+        if rebuild_rt:
+            check_directory(rt, MTP_RT_FILES, force)
 
         with tempfile.TemporaryDirectory(prefix=".prepare-", dir=out) as tmp:
             stage = Path(tmp)
@@ -171,7 +205,7 @@ def main():
     parser.add_argument(
         "--force",
         action="store_true",
-        help="rebuild prepared outputs and allow replacing source symlinks",
+        help="rebuild outputs, replacing existing output contents and source symlinks",
     )
     args = parser.parse_args()
     try:

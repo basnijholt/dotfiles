@@ -858,11 +858,13 @@ in
     description = "llama-swap - OpenAI compatible proxy with automatic model swapping";
     after = [ "network.target" ];
     wantedBy = [ "multi-user.target" ];
+    reloadTriggers = [ config.environment.etc."llama-swap/config.yaml".source ];
     serviceConfig = {
       Type = "simple";
       User = "basnijholt";
       Group = "users";
       ExecStart = "${pkgs.llama-swap}/bin/llama-swap --config /etc/llama-swap/config.yaml --listen 0.0.0.0:9292 --watch-config";
+      ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
       Restart = "always";
       RestartSec = 10;
       # Environment for CUDA support
