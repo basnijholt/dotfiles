@@ -35,9 +35,7 @@ EOF
 }
 
 gaming_mode_on() {
-  if ! command -v gaming-mode >/dev/null 2>&1; then
-    return 0
-  fi
+  command -v gaming-mode >/dev/null 2>&1 || return 0
   if mkdir -p -- "$(dirname -- "$gaming_mode_stamp")" && : >"$gaming_mode_stamp" && gaming-mode on >&2; then
     return 0
   fi
@@ -45,9 +43,7 @@ gaming_mode_on() {
 }
 
 gaming_mode_off() {
-  if [[ ! -f $gaming_mode_stamp ]]; then
-    return 0
-  fi
+  [[ -f $gaming_mode_stamp ]] || return 0
   if ! command -v gaming-mode >/dev/null 2>&1 || gaming-mode off >&2; then
     rm -f -- "$gaming_mode_stamp" || true
   else
@@ -134,13 +130,9 @@ gnome_monitor() {
 drm_enabled() {
   local path found=0
   for path; do
-    if [[ ! -e $path ]]; then
-      continue
-    fi
+    [[ -e $path ]] || continue
     found=1
-    if [[ $(<"$path") == enabled ]]; then
-      return 0
-    fi
+    [[ $(<"$path") == enabled ]] && return 0
   done
   ((found == 0)) # Skip this check if there are no sysfs files.
 }
