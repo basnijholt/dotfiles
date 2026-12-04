@@ -51,7 +51,9 @@ in
       # 15.36 GB Q5_1 engram split. llama.cpp auto-discovers the 0.90 GB
       # mmproj-BF16.gguf from the same Hugging Face repo and runs it on GPU 0
       # with --image-min-tokens 1024. All 42/42 layers offload to GPU at 256K
-      # context with --ubatch-size 1024.
+      # context with --batch-size 4096 and --ubatch-size 512. Compared with
+      # 2048/1024, this saves ~1.6 GiB of VRAM across both RTX 3090s
+      # (~1 GiB on GPU 1) and improves long-prompt prefill.
       # Needs mainline llama.cpp with ggml-org/llama.cpp#33626 or later.
       # Source: https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF
       # llama.cpp marks per_layer_token_embd TENSOR_READ_LAZY, so --load-mode mmap
@@ -73,8 +75,8 @@ in
           --fit on
           --fit-target 1024,1024
           --parallel 1
-          --batch-size 2048
-          --ubatch-size 1024
+          --batch-size 4096
+          --ubatch-size 512
           --flash-attn on
           --cache-type-k q8_0
           --cache-type-v q8_0
