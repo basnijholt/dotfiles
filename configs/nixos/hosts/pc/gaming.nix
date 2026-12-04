@@ -69,7 +69,9 @@
     });
   };
 
-  # Wake without unlocking GNOME; let wake failures trigger Sunshine's restart policy.
-  systemd.user.services.sunshine.serviceConfig.ExecStartPre =
-    "/home/basnijholt/.config/hypr/scripts/sunshine-mode.sh wake";
+  systemd.user.services.sunshine.serviceConfig = {
+    # Wake without unlocking GNOME; let wake failures trigger Sunshine's restart policy.
+    ExecStartPre = "/home/basnijholt/.config/hypr/scripts/sunshine-mode.sh wake";
+    ExecStopPost = "-${pkgs.systemd}/bin/systemctl --user stop sunshine-idle-inhibit.service";
+  };
 }

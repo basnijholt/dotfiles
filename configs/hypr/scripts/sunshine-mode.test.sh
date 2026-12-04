@@ -193,7 +193,7 @@ check test ! -s "$test_dir/start-output"
 check test "$(sed -n 's/^gdbus .* --method //p' "$log")" = \
   "$(printf '%s\n' "$power_set" "$unlock" "$power_get" "$power_get")"
 check grep -Fxq "session /run/user/$UID unix:path=/run/user/$UID/bus" "$log"
-check grep -Fxq 'systemd-run --user --unit=sunshine-idle-inhibit --collect -p PartOf=sunshine.service gnome-session-inhibit --inhibit idle --reason Sunshine streaming sleep infinity' "$log"
+check grep -Fxq 'systemd-run --user --unit=sunshine-idle-inhibit --collect gnome-session-inhibit --inhibit idle --reason Sunshine streaming sleep infinity' "$log"
 check grep -Fxq 'gdctl set -l logical -L -M DP-1 --mode 5120x2160@120.000 --scale 1.6666666269302368 -L -M HDMI-1 --mode 1920x1080@119.879 --scale 1 --primary --right-of DP-1' "$log"
 check test "$(bash "$script" status)" = streaming
 
