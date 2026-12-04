@@ -13,6 +13,7 @@ gnome_real="${GNOME_REAL_OUTPUT:-DP-1}"
 gnome_dummy="${GNOME_DUMMY_OUTPUT:-HDMI-1}"
 gnome_dummy_mode="${GNOME_DUMMY_MODE:-3840x2160@60.000}"
 gnome_state_file="${SUNSHINE_GNOME_STATE_FILE:-$XDG_RUNTIME_DIR/sunshine-gnome-real.state}"
+gaming_mode_stamp="${SUNSHINE_GAMING_MODE_STAMP:-$XDG_RUNTIME_DIR/sunshine-gaming-mode.active}"
 gnome_mode_re='^[1-9][0-9]*x[1-9][0-9]*i?@[0-9]+([.][0-9]+)?([+]vrr)?$'
 drm_dir="${SUNSHINE_DRM_SYSFS_DIR:-/sys/class/drm}"
 drm_connector="${SUNSHINE_DRM_CONNECTOR:-$dummy_output}"
@@ -29,6 +30,21 @@ Set SUNSHINE_MODE_BACKEND=hypr or gnome to override session detection.
   stop    Restore the normal desktop and disable the dummy if the real output is available.
   status  Print 'streaming' if the dummy output is active, 'normal' otherwise.
 EOF
+}
+
+gaming_mode_on() {
+  command -v gaming-mode >/dev/null 2>&1 || return 0
+  mkdir -p -- "$(dirname -- "$gaming_mode_stamp")" && : >"$gaming_mode_stamp" && gaming-mode on >&2 && return 0
+  printf 'Warning: gaming-mode on failed\n' >&2
+}
+
+gaming_mode_off() {
+  [[ -f $gaming_mode_stamp ]] || return 0
+  if ! command -v gaming-mode >/dev/null 2>&1 || gaming-mode off >&2; then
+    rm -f -- "$gaming_mode_stamp" || true
+  else
+    printf 'Warning: gaming-mode off failed\n' >&2
+  fi
 }
 
 hypr_active() { hyprctl monitors -j 2>/dev/null | jq -e 'type == "array"' >/dev/null 2>&1; }
@@ -211,6 +227,7 @@ case "${1:-}" in
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
+[[ $1 != stop ]] || gaming_mode_off
 backend="${SUNSHINE_MODE_BACKEND:-}"
 case "$backend" in
   '')
@@ -236,9 +253,10 @@ if [[ $backend == gnome && $1 != wake ]]; then
 fi
 case "$backend:$1" in
   gnome:wake) gnome_wake wake ;;
+  gnome:start) gnome_start; gaming_mode_on ;;
   gnome:*) "gnome_$1" ;;
   hypr:wake) ;;
-  hypr:start) start_streaming ;;
+  hypr:start) start_streaming; gaming_mode_on ;;
   hypr:stop) stop_streaming ;;
   hypr:status) status ;;
 esac
