@@ -53,4 +53,7 @@
     capSysAdmin = true;
     openFirewall = true;
   };
+
+  # Expose gnome-session-inhibit to Sunshine and its transient user service.
+  environment.systemPackages = [ pkgs.gnome-session ];
 }

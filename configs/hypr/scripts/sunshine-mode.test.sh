@@ -11,4 +11,197 @@ if rg -Fq '"${real_output},disable"' "$script"; then
   exit 1
 fi
 
+test_dir=$(mktemp -d)
+trap 'rm -rf "$test_dir"' EXIT
+export TEST_DIR="$test_dir"
+export PATH="$test_dir/bin:$PATH"
+export XDG_RUNTIME_DIR="$test_dir/runtime"
+unset DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE
+unset SUNSHINE_MODE_BACKEND GNOME_GDCTL GNOME_DUMMY_MODE GNOME_DUMMY_DEFAULT_MODE
+unset GNOME_REAL_OUTPUT GNOME_DUMMY_OUTPUT HYPR_REAL_OUTPUT HYPR_DUMMY_OUTPUT HYPR_DUMMY_RULE SUNSHINE_MODE_WORKSPACE
+export SUNSHINE_DRM_SYSFS_DIR="$test_dir/drm"
+export SUNSHINE_MODE_TIMEOUT=1
+export SUNSHINE_CLIENT_WIDTH=1920 SUNSHINE_CLIENT_HEIGHT=1080 SUNSHINE_CLIENT_FPS=120
+mkdir -p "$test_dir/bin" "$XDG_RUNTIME_DIR" "$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-1"
+log="$test_dir/commands"
+
+cat >"$test_dir/bin/stub" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+name=${0##*/}
+state=${TEST_DIR:?}
+printf '%s %s\n' "$name" "$*" >>"$state/commands"
+case "$name:$1" in
+  gdctl:show)
+    printf 'Monitors:\n'
+    if [[ ! -f $state/missing-dp ]]; then
+      printf '├──Monitor DP-1 (Dell Inc. 40")\n'
+      if [[ ${2:-} == -m ]]; then
+        printf '│  └──Modes (1)\n│      └──1920x1080@120.000\n'
+      elif [[ -f $state/inactive-dp ]]; then
+        printf '│  └──Preferred mode\n│      └──2560x1440@60.000\n'
+      else
+        printf '│  └──Current mode\n│      └──5120x2160@120.000\n'
+      fi
+    fi
+    cat <<'DISPLAY'
+└──Monitor HDMI-1 (IDV 28")
+   ├──Product: AOC28E850.HDR
+DISPLAY
+    if [[ ${2:-} == -m ]]; then
+      cat <<'DISPLAY'
+   └──Modes (5)
+       ├──3840x2160@60.000
+       ├──1920x1080@60.000
+       ├──1920x1080@121.000
+       ├──1920x1080@119.879
+       └──1920x1200@120.000
+DISPLAY
+    fi
+    printf '\nLogical monitors:\n'
+    if [[ ! -f $state/missing-dp && ! -f $state/inactive-dp ]]; then
+      cat <<'DISPLAY'
+├──Logical monitor #1
+│  ├──Scale: 1.6666666269302368
+│  └──Monitors: (1)
+│      └──DP-1 (Dell Inc. 40")
+DISPLAY
+    fi
+    if [[ -f $state/gnome-streaming ]]; then
+      cat <<'DISPLAY'
+└──Logical monitor #2
+   ├──Scale: 1.0
+   └──Monitors: (1)
+       └──HDMI-1 (IDV 28")
+DISPLAY
+    fi
+    ;;
+  gdctl:set)
+    if [[ " $* " == *' -M HDMI-1 '* ]]; then
+      touch "$state/gnome-streaming"
+    else
+      rm -f "$state/gnome-streaming"
+    fi
+    ;;
+  gdbus:call)
+    case " $* " in
+      *' org.freedesktop.DBus.NameHasOwner '*) printf '(true,)\n' ;;
+      *' org.gnome.ScreenSaver.SetActive false '*)
+        printf 'session %s %s\n' "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >>"$state/commands"
+        rm -f "$state/waking"
+        ;;
+      *' PowerSaveMode '*)
+        if [[ -f $state/waking ]]; then
+          printf '(<0>,)\n'
+        else
+          touch "$state/waking"
+          printf '(<3>,)\n'
+        fi
+        ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  systemctl:--user)
+    case "$2" in
+      is-active) [[ -f $state/inhibitor ]] ;;
+      stop) rm -f "$state/inhibitor" ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  systemd-run:--user)
+    printf 'transient service stdout must not reach Sunshine\n'
+    printf 'transient service stderr must not reach Sunshine\n' >&2
+    touch "$state/inhibitor"
+    ;;
+  hyprctl:monitors)
+    [[ ${HYPRLAND_INSTANCE_SIGNATURE:-} == active-hypr ]] || exit 1
+    printf '[{"name":"DP-1"},{"name":"HDMI-A-1"}]\n'
+    ;;
+  hyprctl:workspaces) printf '[{"monitor":"HDMI-A-1","id":10,"name":"10"}]\n' ;;
+  hyprctl:dispatch|hyprctl:keyword) ;;
+  *) exit 1 ;;
+esac
+STUB
+chmod +x "$test_dir/bin/stub"
+for name in gdctl gdbus systemd-run systemctl hyprctl; do
+  ln -s stub "$test_dir/bin/$name"
+done
+
+check() {
+  if ! "$@"; then
+    printf 'Assertion failed: %s\nLogged commands:\n' "$*" >&2
+    cat "$log" >&2
+    exit 1
+  fi
+}
+
+# The physical output alone doesn't imply streaming. Auto-detect GNOME by
+# either the desktop name or the session bus, even with a stale Hypr signature.
+check test "$(XDG_CURRENT_DESKTOP=ubuntu:GNOME bash "$script" status)" = normal
+check test "$(HYPRLAND_INSTANCE_SIGNATURE=stale bash "$script" status)" = normal
+check grep -Fq 'org.freedesktop.DBus.NameHasOwner org.gnome.Mutter.DisplayConfig' "$log"
+
+: >"$log"
+printf 'enabled\n' >"$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-1/enabled"
+# Exercise the override and session defaults as if launched by a user service.
+XDG_RUNTIME_DIR='' SUNSHINE_MODE_BACKEND=gnome GNOME_GDCTL="$test_dir/bin/gdctl" \
+  bash "$script" start >"$test_dir/start-output" 2>&1 || {
+    cat "$test_dir/start-output" >&2
+    exit 1
+  }
+check test ! -s "$test_dir/start-output"
+check grep -Fq 'org.gnome.ScreenSaver.SetActive false' "$log"
+check grep -Fxq "session /run/user/$UID unix:path=/run/user/$UID/bus" "$log"
+check test "$(grep -c 'PowerSaveMode' "$log")" = 2
+check grep -Fxq 'systemd-run --user --unit=sunshine-idle-inhibit --collect gnome-session-inhibit --inhibit idle --reason Sunshine streaming sleep infinity' "$log"
+check grep -Fxq 'gdctl set -l logical -L -M DP-1 --mode 5120x2160@120.000 --scale 1.6666666269302368 -L -M HDMI-1 --mode 1920x1080@119.879 --scale 1 --primary --right-of DP-1' "$log"
+check test "$(bash "$script" status)" = streaming
+
+bash "$script" start
+check test "$(grep -c '^systemd-run ' "$log")" = 1
+bash "$script" stop
+check grep -Fxq 'systemctl --user stop sunshine-idle-inhibit.service' "$log"
+check grep -Fxq 'gdctl set -l logical -L -M DP-1 --mode 5120x2160@120.000 --scale 1.6666666269302368 --primary' "$log"
+check test "$(bash "$script" status)" = normal
+
+# Mutter listing the dummy as active is not enough if KMS is still disabled.
+printf 'disabled\n' >"$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-1/enabled"
+if bash "$script" start 2>"$test_dir/warning"; then
+  printf 'start must wait for the DRM connector to become enabled\n' >&2
+  exit 1
+fi
+check grep -Fq 'HDMI-1 did not become active' "$test_dir/warning"
+check test ! -e "$test_dir/inhibitor"
+
+# A connected but inactive DP-1 can still be restored, using its preferred mode.
+touch "$test_dir/inactive-dp"
+bash "$script" stop
+check grep -Fxq 'gdctl set -l logical -L -M DP-1 --mode 2560x1440@60.000 --scale 1 --primary' "$log"
+rm "$test_dir/inactive-dp"
+
+# In the absence of the real monitor, the dummy must be usable on its own.
+rm "$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-1/enabled"
+touch "$test_dir/missing-dp"
+: >"$log"
+SUNSHINE_CLIENT_FPS=144 bash "$script" start
+check grep -Fxq 'gdctl set -l logical -L -M HDMI-1 --mode 3840x2160@60.000 --scale 1 --primary' "$log"
+GNOME_DUMMY_MODE=1920x1080@60.000 bash "$script" start
+check grep -Fxq 'gdctl set -l logical -L -M HDMI-1 --mode 1920x1080@60.000 --scale 1 --primary' "$log"
+: >"$log"
+bash "$script" stop 2>"$test_dir/warning"
+check grep -Fq 'leaving HDMI-1 enabled' "$test_dir/warning"
+check grep -Fxq 'systemctl --user stop sunshine-idle-inhibit.service' "$log"
+check test "$(grep -c '^gdctl set ' "$log")" = 0
+check test "$(bash "$script" status)" = streaming
+
+# A responsive Hyprland instance takes precedence and keeps workspace handling.
+: >"$log"
+XDG_CURRENT_DESKTOP=GNOME HYPRLAND_INSTANCE_SIGNATURE=active-hypr bash "$script" start
+XDG_CURRENT_DESKTOP=GNOME HYPRLAND_INSTANCE_SIGNATURE=active-hypr bash "$script" stop
+check grep -Fxq 'hyprctl keyword monitor HDMI-A-1,3840x2160@60,auto,1' "$log"
+check grep -Fxq 'hyprctl dispatch workspace 10' "$log"
+check grep -Fxq 'hyprctl dispatch moveworkspacetomonitor 10 DP-1' "$log"
+check grep -Fxq 'hyprctl keyword monitor HDMI-A-1,disable' "$log"
+check test "$(grep -c '^gdctl ' "$log")" = 0
+
 printf 'sunshine-mode tests passed\n'

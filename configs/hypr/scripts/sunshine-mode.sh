@@ -1,18 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Sunshine invokes this through global_prep_cmd from its user service, where
-# the Hyprland session variables are not inherited.
+# Sunshine's user service may not inherit the graphical session variables.
 if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
-  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  export XDG_RUNTIME_DIR="/run/user/$UID"
+fi
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+  export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 fi
 
-if [[ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" && -d "$XDG_RUNTIME_DIR/hypr" ]]; then
-  hypr_instance_dir="$(find "$XDG_RUNTIME_DIR/hypr" -mindepth 1 -maxdepth 1 -type d | head -n1 || true)"
-  if [[ -n "$hypr_instance_dir" ]]; then
-    export HYPRLAND_INSTANCE_SIGNATURE="${hypr_instance_dir##*/}"
+hypr_active() {
+  hyprctl monitors -j 2>/dev/null | jq -e 'type == "array"' >/dev/null 2>&1
+}
+
+find_hypr_session() {
+  local instance
+  if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && hypr_active; then
+    return 0
   fi
-fi
+  for instance in "$XDG_RUNTIME_DIR"/hypr/*; do
+    [[ -S "$instance/.socket.sock" ]] || continue
+    if HYPRLAND_INSTANCE_SIGNATURE="${instance##*/}" hypr_active; then
+      export HYPRLAND_INSTANCE_SIGNATURE="${instance##*/}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+mutter_bus=org.gnome.Mutter.DisplayConfig
+mutter_path=/org/gnome/Mutter/DisplayConfig
+
+gnome_active() {
+  local desktop="${XDG_CURRENT_DESKTOP:-}" owner
+  [[ ":${desktop,,}:" == *:gnome:* ]] && return 0
+  owner=$(gdbus call --session --timeout 1 --dest org.freedesktop.DBus \
+    --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner \
+    "$mutter_bus" 2>/dev/null) && [[ $owner == '(true,)' ]]
+}
 
 real_output="${HYPR_REAL_OUTPUT:-DP-1}"
 dummy_output="${HYPR_DUMMY_OUTPUT:-HDMI-A-1}"
@@ -27,9 +52,10 @@ usage() {
   cat <<EOF
 Usage: ${0##*/} start|stop|status
 
-Streaming-driven display switching for Sunshine on Hyprland.
+Streaming-driven display switching for Sunshine on Hyprland and GNOME Wayland.
+Set SUNSHINE_MODE_BACKEND=hypr or gnome to override session detection.
 
-${real_output} is the only desktop output; the ${dummy_output} dummy plug is
+On Hyprland, ${real_output} is the desktop output; the ${dummy_output} dummy plug is
 enabled only while a Sunshine session is active:
 
   start   Enable ${dummy_output} (${dummy_rule#"${dummy_output}",}) and wait
@@ -40,6 +66,10 @@ enabled only while a Sunshine session is active:
   stop    Move any workspaces off ${dummy_output} back to ${real_output},
           then disable ${dummy_output}.
   status  Print 'streaming' if ${dummy_output} is active, 'normal' otherwise.
+
+On GNOME, start wakes the displays, inhibits idle and makes the dummy plug
+(${GNOME_DUMMY_OUTPUT:-HDMI-1}) primary. Stop restores the real output
+(${GNOME_REAL_OUTPUT:-DP-1}) if connected. Status reports whether the dummy is active.
 
 Wired into sunshine.conf as:
   global_prep_cmd do   -> start (before capture begins)
@@ -109,21 +139,225 @@ status() {
   fi
 }
 
+gnome_real="${GNOME_REAL_OUTPUT:-DP-1}"
+gnome_dummy="${GNOME_DUMMY_OUTPUT:-HDMI-1}"
+gnome_default_mode="${GNOME_DUMMY_DEFAULT_MODE:-3840x2160@60.000}"
+inhibit_unit=sunshine-idle-inhibit
+
+find_gdctl() {
+  if [[ -n "${GNOME_GDCTL:-}" ]]; then
+    command -v -- "$GNOME_GDCTL"
+    return
+  fi
+  command -v gdctl && return 0
+
+  local pid mutter candidate
+  while IFS= read -r pid; do
+    while IFS= read -r mutter; do
+      if [[ -x "$mutter/bin/gdctl" ]]; then
+        printf '%s\n' "$mutter/bin/gdctl"
+        return 0
+      fi
+    done < <(grep -oE '/nix/store/[^/ ]+-mutter-[^/ ]+' "/proc/$pid/maps" 2>/dev/null)
+  done < <(pgrep -u "$UID" -x gnome-shell)
+
+  # Nix normalizes store mtimes, so pick the latest installed version by name.
+  for candidate in /nix/store/*-mutter-*/bin/gdctl; do
+    [[ -x "$candidate" ]] || continue
+    mutter="${candidate%/bin/gdctl}"
+    printf '%s\t%s\n' "${mutter##*-mutter-}" "$candidate"
+  done | sort -k1,1V | tail -n 1 | cut -f 2
+}
+
+# gdctl shows current (or preferred) modes on physical monitors, but scale and
+# whether an output is active come from its logical monitor. Strip tree glyphs
+# before comparing connector names so e.g. HDMI-10 never matches HDMI-1.
+gnome_monitor_state() {
+  LC_ALL=C awk -v output="$1" '
+    { sub(/^[^[:alnum:]]+/, "") }
+    /^Logical monitors:$/ { logical = 1; next }
+    !logical && $1 == "Monitor" {
+      target = ($2 == output)
+      if (target) connected = 1
+    }
+    !logical && target && /^[0-9]+x[0-9]+i?@[0-9]+([.][0-9]+)?([+]vrr)?$/ { mode = $0 }
+    logical && /^Logical monitor #/ { scale = "" }
+    logical && $1 == "Scale:" { scale = $2 }
+    logical && $1 == output { active = 1; output_scale = scale }
+    END {
+      printf "%d %d %s %s\n", connected, active, mode ? mode : "-", output_scale ? output_scale : "1"
+    }
+  '
+}
+
+gnome_dummy_mode() {
+  local mode="${GNOME_DUMMY_MODE:-}"
+  if [[ -z "$mode" && -n "${SUNSHINE_CLIENT_WIDTH:-}" &&
+        -n "${SUNSHINE_CLIENT_HEIGHT:-}" && -n "${SUNSHINE_CLIENT_FPS:-}" ]]; then
+    mode=$("$gdctl" show -m | LC_ALL=C awk -v output="$gnome_dummy" \
+      -v size="${SUNSHINE_CLIENT_WIDTH}x${SUNSHINE_CLIENT_HEIGHT}" \
+      -v fps="$SUNSHINE_CLIENT_FPS" '
+        { sub(/^[^[:alnum:]]+/, "") }
+        /^Logical monitors:$/ { logical = 1 }
+        !logical && $1 == "Monitor" { target = ($2 == output) }
+        !logical && target && /^[0-9]+x[0-9]+@[0-9]+([.][0-9]+)?([+]vrr)?$/ {
+          if (fps !~ /^[0-9]+([.][0-9]+)?$/) next
+          split($0, mode, "@")
+          if (mode[1] != size) next
+          delta = mode[2] - fps
+          if (delta < 0) delta = -delta
+          if (delta <= 1.5 && (!best || delta < closest)) {
+            best = $0
+            closest = delta
+          }
+        }
+        END { if (best) print best }
+      ') || mode=
+  fi
+  printf '%s\n' "${mode:-$gnome_default_mode}"
+}
+
+gnome_wake() {
+  gdbus call --session --timeout 3 --dest org.gnome.ScreenSaver \
+    --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.SetActive \
+    false >/dev/null 2>&1 || true
+
+  local power remaining deadline=$((SECONDS + 3))
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    power=$(gdbus call --session --timeout "$remaining" --dest "$mutter_bus" \
+      --object-path "$mutter_path" --method org.freedesktop.DBus.Properties.Get \
+      "$mutter_bus" PowerSaveMode 2>/dev/null) || break
+    [[ $power == '(<0>,)' ]] && break
+    sleep 0.2
+  done
+}
+
+gnome_drm_enabled() {
+  local path found=0
+  for path in "${SUNSHINE_DRM_SYSFS_DIR:-/sys/class/drm}"/card*-HDMI-A-1/enabled; do
+    [[ -e "$path" ]] || continue
+    found=1
+    [[ $(<"$path") == enabled ]] && return 0
+  done
+  ((found == 0))
+}
+
+gnome_wait_for_dummy() {
+  local state active remaining deadline=$((SECONDS + enable_timeout))
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    if state=$(timeout "$remaining" "$gdctl" show | gnome_monitor_state "$gnome_dummy"); then
+      read -r _ active _ <<<"$state"
+      [[ $active == 1 ]] && gnome_drm_enabled && return 0
+    fi
+    sleep 0.2
+  done
+  printf '%s did not become active (Mutter and DRM) within %ss\n' "$gnome_dummy" "$enable_timeout" >&2
+  return 1
+}
+
+gnome_configure() {
+  local action="$1" state connected mode scale
+  local -a layout=()
+  state=$("$gdctl" show | gnome_monitor_state "$gnome_real") || return
+  read -r connected _ mode scale <<<"$state"
+  if ((connected)); then
+    layout+=(-L -M "$gnome_real")
+    # With no parsed mode, gdctl chooses the monitor's preferred mode.
+    [[ $mode == - ]] || layout+=(--mode "$mode")
+    layout+=(--scale "$scale")
+  fi
+
+  if [[ $action == start ]]; then
+    layout+=(-L -M "$gnome_dummy" --mode "$(gnome_dummy_mode)" --scale 1 --primary)
+    if ((connected)); then
+      layout+=(--right-of "$gnome_real")
+    fi
+  elif ((connected)); then
+    layout+=(--primary)
+  else
+    printf '%s is not connected; leaving %s enabled\n' "$gnome_real" "$gnome_dummy" >&2
+    return 0
+  fi
+  "$gdctl" set -l logical "${layout[@]}" >/dev/null
+}
+
+gnome_stop_inhibitor() {
+  systemctl --user stop "$inhibit_unit.service" >/dev/null 2>&1 || true
+}
+
+gnome_start() {
+  local started_inhibitor=0
+  gnome_wake
+  if ! systemctl --user is-active --quiet "$inhibit_unit.service" 2>/dev/null; then
+    if systemd-run --user --unit="$inhibit_unit" --collect gnome-session-inhibit \
+      --inhibit idle --reason "Sunshine streaming" sleep infinity </dev/null >/dev/null 2>&1; then
+      started_inhibitor=1
+    else
+      printf 'Could not start %s.service; GNOME may blank the display while streaming\n' "$inhibit_unit" >&2
+    fi
+  fi
+
+  if gnome_configure start && gnome_wait_for_dummy; then
+    return 0
+  fi
+  # A failed prep command may not get a matching Sunshine undo call.
+  if ((started_inhibitor)); then
+    gnome_stop_inhibitor
+  fi
+  return 1
+}
+
+gnome_mode() {
+  local gdctl state active
+  [[ $1 != stop ]] || gnome_stop_inhibitor
+  if ! gdctl=$(find_gdctl) || [[ -z "$gdctl" ]]; then
+    printf 'GNOME display control requires gdctl (or set GNOME_GDCTL)\n' >&2
+    return 1
+  fi
+  case "$1" in
+    start) gnome_start ;;
+    stop) gnome_configure stop ;;
+    status)
+      state=$("$gdctl" show | gnome_monitor_state "$gnome_dummy")
+      read -r _ active _ <<<"$state"
+      if [[ $active == 1 ]]; then
+        printf 'streaming\n'
+      else
+        printf 'normal\n'
+      fi
+      ;;
+  esac
+}
+
 case "${1:-}" in
-  start)
-    start_streaming
-    ;;
-  stop)
-    stop_streaming
-    ;;
-  status)
-    status
-    ;;
-  -h|--help)
-    usage
-    ;;
-  *)
-    usage >&2
-    exit 2
-    ;;
+  start|stop|status) ;;
+  -h|--help) usage; exit 0 ;;
+  *) usage >&2; exit 2 ;;
 esac
+
+backend="${SUNSHINE_MODE_BACKEND:-}"
+case "$backend" in
+  hypr) find_hypr_session || true ;;
+  gnome) ;;
+  '')
+    if find_hypr_session; then
+      backend=hypr
+    elif gnome_active; then
+      backend=gnome
+    else
+      printf 'No active Hyprland or GNOME session found\n' >&2
+      exit 1
+    fi
+    ;;
+  *) printf 'Invalid SUNSHINE_MODE_BACKEND: %s (expected hypr or gnome)\n' "$backend" >&2; exit 2 ;;
+esac
+
+if [[ $backend == gnome ]]; then
+  gnome_mode "$1"
+else
+  case "$1" in
+    start) start_streaming ;;
+    stop) stop_streaming ;;
+    status) status ;;
+  esac
+fi
