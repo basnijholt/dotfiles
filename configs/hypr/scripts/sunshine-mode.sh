@@ -33,7 +33,8 @@ mutter_path=/org/gnome/Mutter/DisplayConfig
 
 gnome_active() {
   local desktop="${XDG_CURRENT_DESKTOP:-}" owner
-  [[ ":${desktop,,}:" == *:gnome:* ]] && return 0
+  # The startup hook must not assume GNOME is already running from its desktop name.
+  [[ $1 != wake && ":${desktop,,}:" == *:gnome:* ]] && return 0
   owner=$(gdbus call --session --timeout 1 --dest org.freedesktop.DBus \
     --object-path /org/freedesktop/DBus --method org.freedesktop.DBus.NameHasOwner \
     "$mutter_bus" 2>/dev/null) && [[ $owner == '(true,)' ]]
@@ -41,6 +42,8 @@ gnome_active() {
 
 real_output="${HYPR_REAL_OUTPUT:-DP-1}"
 dummy_output="${HYPR_DUMMY_OUTPUT:-HDMI-A-1}"
+drm_connector="${SUNSHINE_DRM_CONNECTOR:-$dummy_output}"
+drm_dir="${SUNSHINE_DRM_SYSFS_DIR:-/sys/class/drm}"
 # "auto" places the dummy plug next to the real output so they never overlap.
 dummy_rule="${HYPR_DUMMY_RULE:-${dummy_output},3840x2160@60,auto,1}"
 enable_timeout="${SUNSHINE_MODE_TIMEOUT:-10}"
@@ -50,7 +53,7 @@ stream_workspace="${SUNSHINE_MODE_WORKSPACE:-10}"
 
 usage() {
   cat <<EOF
-Usage: ${0##*/} start|stop|status
+Usage: ${0##*/} wake|start|stop|status
 
 Streaming-driven display switching for Sunshine on Hyprland and GNOME Wayland.
 Set SUNSHINE_MODE_BACKEND=hypr or gnome to override session detection.
@@ -70,6 +73,8 @@ enabled only while a Sunshine session is active:
 On GNOME, start wakes the displays, inhibits idle and makes the dummy plug
 (${GNOME_DUMMY_OUTPUT:-HDMI-1}) primary. Stop restores the real output
 (${GNOME_REAL_OUTPUT:-DP-1}) if connected. Status reports whether the dummy is active.
+The Sunshine service runs wake before startup to wake GNOME displays without
+unlocking the session. Wake is a no-op without an active GNOME compositor.
 
 Wired into sunshine.conf as:
   global_prep_cmd do   -> start (before capture begins)
@@ -151,6 +156,7 @@ find_gdctl() {
   fi
   command -v gdctl && return 0
 
+  # NixOS wraps gnome-shell, so its process comm need not be "gnome-shell".
   local pid mutter candidate
   while IFS= read -r pid; do
     while IFS= read -r mutter; do
@@ -159,7 +165,7 @@ find_gdctl() {
         return 0
       fi
     done < <(grep -oE '/nix/store/[^/ ]+-mutter-[^/ ]+' "/proc/$pid/maps" 2>/dev/null)
-  done < <(pgrep -u "$UID" -x gnome-shell)
+  done < <(pgrep -u "$UID" -f '/bin/gnome-shell( |$)')
 
   # Nix normalizes store mtimes, so pick the latest installed version by name.
   for candidate in /nix/store/*-mutter-*/bin/gdctl; do
@@ -217,24 +223,10 @@ gnome_dummy_mode() {
   printf '%s\n' "${mode:-$gnome_default_mode}"
 }
 
-gnome_wake() {
-  gdbus call --session --timeout 3 --dest org.gnome.ScreenSaver \
-    --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.SetActive \
-    false >/dev/null 2>&1 || true
-
-  local power remaining deadline=$((SECONDS + 3))
-  while (( (remaining = deadline - SECONDS) > 0 )); do
-    power=$(gdbus call --session --timeout "$remaining" --dest "$mutter_bus" \
-      --object-path "$mutter_path" --method org.freedesktop.DBus.Properties.Get \
-      "$mutter_bus" PowerSaveMode 2>/dev/null) || break
-    [[ $power == '(<0>,)' ]] && break
-    sleep 0.2
-  done
-}
-
-gnome_drm_enabled() {
+# If the kernel exposes enabled state, at least one supplied connector must be on.
+drm_enabled() {
   local path found=0
-  for path in "${SUNSHINE_DRM_SYSFS_DIR:-/sys/class/drm}"/card*-HDMI-A-1/enabled; do
+  for path in "$@"; do
     [[ -e "$path" ]] || continue
     found=1
     [[ $(<"$path") == enabled ]] && return 0
@@ -242,12 +234,50 @@ gnome_drm_enabled() {
   ((found == 0))
 }
 
+gnome_power_save_mode() {
+  local timeout="$1" method="$2"
+  shift 2
+  gdbus call --session --timeout "$timeout" --dest "$mutter_bus" \
+    --object-path "$mutter_path" --method "org.freedesktop.DBus.Properties.$method" \
+    "$mutter_bus" PowerSaveMode "$@"
+}
+
+gnome_wait_for_power() {
+  local power remaining deadline=$((SECONDS + 3))
+  while (( (remaining = deadline - SECONDS) > 0 )); do
+    power=$(gnome_power_save_mode "$remaining" Get 2>/dev/null) || return 1
+    [[ $power == '(<0>,)' ]] && drm_enabled "$@" && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
+gnome_wake() {
+  gnome_power_save_mode 3 Set '<int32 0>' >/dev/null || return
+  if ! gnome_wait_for_power "$drm_dir"/card*-*/enabled; then
+    printf 'GNOME displays did not wake (Mutter and DRM) within 3s\n' >&2
+    return 1
+  fi
+}
+
+# On this auto-login gaming PC, a paired Moonlight client with only an Xbox controller
+# cannot type a password. Clear GNOME's lock shield so KMS can stream Steam Big Picture.
+gnome_unlock_and_wake() {
+  gnome_power_save_mode 3 Set '<int32 0>' >/dev/null 2>&1 || true
+  gdbus call --session --timeout 3 --dest org.gnome.ScreenSaver \
+    --object-path /org/gnome/ScreenSaver --method org.gnome.ScreenSaver.SetActive \
+    false >/dev/null 2>&1 || true
+  gnome_wait_for_power || true
+}
+
 gnome_wait_for_dummy() {
   local state active remaining deadline=$((SECONDS + enable_timeout))
   while (( (remaining = deadline - SECONDS) > 0 )); do
     if state=$(timeout "$remaining" "$gdctl" show | gnome_monitor_state "$gnome_dummy"); then
       read -r _ active _ <<<"$state"
-      [[ $active == 1 ]] && gnome_drm_enabled && return 0
+      if [[ $active == 1 ]] && drm_enabled "$drm_dir"/card*-"$drm_connector"/enabled; then
+        return 0
+      fi
     fi
     sleep 0.2
   done
@@ -287,7 +317,7 @@ gnome_stop_inhibitor() {
 
 gnome_start() {
   local started_inhibitor=0
-  gnome_wake
+  gnome_unlock_and_wake
   if ! systemctl --user is-active --quiet "$inhibit_unit.service" 2>/dev/null; then
     if systemd-run --user --unit="$inhibit_unit" --collect gnome-session-inhibit \
       --inhibit idle --reason "Sunshine streaming" sleep infinity </dev/null >/dev/null 2>&1; then
@@ -297,10 +327,11 @@ gnome_start() {
     fi
   fi
 
-  if gnome_configure start && gnome_wait_for_dummy; then
-    return 0
-  fi
   # A failed prep command may not get a matching Sunshine undo call.
+  if gnome_configure start; then
+    gnome_wait_for_dummy && return 0
+    gnome_configure stop >/dev/null 2>&1 || true
+  fi
   if ((started_inhibitor)); then
     gnome_stop_inhibitor
   fi
@@ -330,7 +361,7 @@ gnome_mode() {
 }
 
 case "${1:-}" in
-  start|stop|status) ;;
+  wake|start|stop|status) ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -342,8 +373,10 @@ case "$backend" in
   '')
     if find_hypr_session; then
       backend=hypr
-    elif gnome_active; then
+    elif gnome_active "$1"; then
       backend=gnome
+    elif [[ $1 == wake ]]; then
+      exit 0
     else
       printf 'No active Hyprland or GNOME session found\n' >&2
       exit 1
@@ -352,12 +385,11 @@ case "$backend" in
   *) printf 'Invalid SUNSHINE_MODE_BACKEND: %s (expected hypr or gnome)\n' "$backend" >&2; exit 2 ;;
 esac
 
-if [[ $backend == gnome ]]; then
-  gnome_mode "$1"
-else
-  case "$1" in
-    start) start_streaming ;;
-    stop) stop_streaming ;;
-    status) status ;;
-  esac
-fi
+case "$backend:$1" in
+  gnome:wake) gnome_wake ;;
+  gnome:*) gnome_mode "$1" ;;
+  hypr:wake) ;;
+  hypr:start) start_streaming ;;
+  hypr:stop) stop_streaming ;;
+  hypr:status) status ;;
+esac

@@ -1,6 +1,4 @@
 # Gaming configuration (Bluetooth, Xbox controllers, Steam)
-{ pkgs, ... }:
-
 {
   # --- Bluetooth ---
   services.blueman.enable = true;
@@ -54,6 +52,7 @@
     openFirewall = true;
   };
 
-  # Expose gnome-session-inhibit to Sunshine and its transient user service.
-  environment.systemPackages = [ pkgs.gnome-session ];
+  # KMS probing needs an awake display, but service startup must not unlock GNOME.
+  systemd.user.services.sunshine.serviceConfig.ExecStartPre =
+    "-/home/basnijholt/.config/hypr/scripts/sunshine-mode.sh wake";
 }

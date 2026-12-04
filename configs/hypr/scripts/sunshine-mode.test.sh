@@ -17,10 +17,10 @@ export TEST_DIR="$test_dir"
 export PATH="$test_dir/bin:$PATH"
 export XDG_RUNTIME_DIR="$test_dir/runtime"
 unset DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE
-unset SUNSHINE_MODE_BACKEND GNOME_GDCTL GNOME_DUMMY_MODE GNOME_DUMMY_DEFAULT_MODE
+unset SUNSHINE_MODE_BACKEND SUNSHINE_DRM_CONNECTOR GNOME_GDCTL GNOME_DUMMY_MODE GNOME_DUMMY_DEFAULT_MODE
 unset GNOME_REAL_OUTPUT GNOME_DUMMY_OUTPUT HYPR_REAL_OUTPUT HYPR_DUMMY_OUTPUT HYPR_DUMMY_RULE SUNSHINE_MODE_WORKSPACE
 export SUNSHINE_DRM_SYSFS_DIR="$test_dir/drm"
-export SUNSHINE_MODE_TIMEOUT=1
+export SUNSHINE_MODE_TIMEOUT=3
 export SUNSHINE_CLIENT_WIDTH=1920 SUNSHINE_CLIENT_HEIGHT=1080 SUNSHINE_CLIENT_FPS=120
 mkdir -p "$test_dir/bin" "$XDG_RUNTIME_DIR" "$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-1"
 log="$test_dir/commands"
@@ -85,12 +85,20 @@ DISPLAY
     ;;
   gdbus:call)
     case " $* " in
-      *' org.freedesktop.DBus.NameHasOwner '*) printf '(true,)\n' ;;
+      *' org.freedesktop.DBus.NameHasOwner '*)
+        if [[ -f $state/no-gnome ]]; then
+          printf '(false,)\n'
+        else
+          printf '(true,)\n'
+        fi
+        ;;
       *' org.gnome.ScreenSaver.SetActive false '*)
         printf 'session %s %s\n' "$XDG_RUNTIME_DIR" "$DBUS_SESSION_BUS_ADDRESS" >>"$state/commands"
+        ;;
+      *' org.freedesktop.DBus.Properties.Set org.gnome.Mutter.DisplayConfig PowerSaveMode <int32 0> '*)
         rm -f "$state/waking"
         ;;
-      *' PowerSaveMode '*)
+      *' org.freedesktop.DBus.Properties.Get org.gnome.Mutter.DisplayConfig PowerSaveMode '*)
         if [[ -f $state/waking ]]; then
           printf '(<0>,)\n'
         else
@@ -141,6 +149,38 @@ check test "$(XDG_CURRENT_DESKTOP=ubuntu:GNOME bash "$script" status)" = normal
 check test "$(HYPRLAND_INSTANCE_SIGNATURE=stale bash "$script" status)" = normal
 check grep -Fq 'org.freedesktop.DBus.NameHasOwner org.gnome.Mutter.DisplayConfig' "$log"
 
+power_set='org.freedesktop.DBus.Properties.Set org.gnome.Mutter.DisplayConfig PowerSaveMode <int32 0>'
+power_get='org.freedesktop.DBus.Properties.Get org.gnome.Mutter.DisplayConfig PowerSaveMode'
+unlock='org.gnome.ScreenSaver.SetActive false'
+restore_dp='gdctl set -l logical -L -M DP-1 --mode 5120x2160@120.000 --scale 1.6666666269302368 --primary'
+stop_inhibitor='systemctl --user stop sunshine-idle-inhibit.service'
+
+# The service hook must wake a real output even when the dummy is disabled,
+# without touching the screen lock, layout, or inhibitor (or needing gdctl).
+: >"$log"
+mkdir "$SUNSHINE_DRM_SYSFS_DIR/card1-DP-1"
+printf 'enabled\n' >"$SUNSHINE_DRM_SYSFS_DIR/card1-DP-1/enabled"
+printf 'disabled\n' >"$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-1/enabled"
+GNOME_GDCTL="$test_dir/missing-gdctl" check bash "$script" wake
+check grep -Fq "$power_set" "$log"
+check test "$(grep -Fc "$power_get" "$log")" = 2
+check test "$(grep -Ec 'org\.gnome\.ScreenSaver|^(gdctl|systemctl|systemd-run) ' "$log")" = 0
+
+# PowerSaveMode can reach zero before any DRM connector is enabled.
+printf 'disabled\n' >"$SUNSHINE_DRM_SYSFS_DIR/card1-DP-1/enabled"
+if bash "$script" wake 2>"$test_dir/warning"; then
+  printf 'wake must wait for an enabled DRM connector when sysfs is available\n' >&2
+  exit 1
+fi
+check grep -Fq 'GNOME displays did not wake' "$test_dir/warning"
+
+# No compositor yet: ignore even a stale GNOME desktop name.
+: >"$log"
+touch "$test_dir/no-gnome"
+XDG_CURRENT_DESKTOP=GNOME check bash "$script" wake
+rm "$test_dir/no-gnome"
+check test "$(grep -Fc "$power_set" "$log")" = 0
+
 : >"$log"
 printf 'enabled\n' >"$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-1/enabled"
 # Exercise the override and session defaults as if launched by a user service.
@@ -150,9 +190,9 @@ XDG_RUNTIME_DIR='' SUNSHINE_MODE_BACKEND=gnome GNOME_GDCTL="$test_dir/bin/gdctl"
     exit 1
   }
 check test ! -s "$test_dir/start-output"
-check grep -Fq 'org.gnome.ScreenSaver.SetActive false' "$log"
+check test "$(sed -n 's/^gdbus .* --method //p' "$log")" = \
+  "$(printf '%s\n' "$power_set" "$unlock" "$power_get" "$power_get")"
 check grep -Fxq "session /run/user/$UID unix:path=/run/user/$UID/bus" "$log"
-check test "$(grep -c 'PowerSaveMode' "$log")" = 2
 check grep -Fxq 'systemd-run --user --unit=sunshine-idle-inhibit --collect gnome-session-inhibit --inhibit idle --reason Sunshine streaming sleep infinity' "$log"
 check grep -Fxq 'gdctl set -l logical -L -M DP-1 --mode 5120x2160@120.000 --scale 1.6666666269302368 -L -M HDMI-1 --mode 1920x1080@119.879 --scale 1 --primary --right-of DP-1' "$log"
 check test "$(bash "$script" status)" = streaming
@@ -160,18 +200,24 @@ check test "$(bash "$script" status)" = streaming
 bash "$script" start
 check test "$(grep -c '^systemd-run ' "$log")" = 1
 bash "$script" stop
-check grep -Fxq 'systemctl --user stop sunshine-idle-inhibit.service' "$log"
-check grep -Fxq 'gdctl set -l logical -L -M DP-1 --mode 5120x2160@120.000 --scale 1.6666666269302368 --primary' "$log"
+check grep -Fxq "$stop_inhibitor" "$log"
+check grep -Fxq "$restore_dp" "$log"
 check test "$(bash "$script" status)" = normal
 
-# Mutter listing the dummy as active is not enough if KMS is still disabled.
-printf 'disabled\n' >"$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-1/enabled"
-if bash "$script" start 2>"$test_dir/warning"; then
-  printf 'start must wait for the DRM connector to become enabled\n' >&2
+# Mutter listing the dummy as active is not enough if its KMS connector is
+# still disabled. Check the override and that timeout undoes both changes.
+: >"$log"
+mkdir "$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-2"
+printf 'disabled\n' >"$SUNSHINE_DRM_SYSFS_DIR/card1-HDMI-A-2/enabled"
+if SUNSHINE_DRM_CONNECTOR=HDMI-A-2 SUNSHINE_MODE_TIMEOUT=1 bash "$script" start 2>"$test_dir/warning"; then
+  printf 'start must wait for the configured DRM connector to become enabled\n' >&2
   exit 1
 fi
 check grep -Fq 'HDMI-1 did not become active' "$test_dir/warning"
+check grep -Fxq "$restore_dp" "$log"
+check grep -Fxq "$stop_inhibitor" "$log"
 check test ! -e "$test_dir/inhibitor"
+check test "$(bash "$script" status)" = normal
 
 # A connected but inactive DP-1 can still be restored, using its preferred mode.
 touch "$test_dir/inactive-dp"
@@ -190,12 +236,14 @@ check grep -Fxq 'gdctl set -l logical -L -M HDMI-1 --mode 1920x1080@60.000 --sca
 : >"$log"
 bash "$script" stop 2>"$test_dir/warning"
 check grep -Fq 'leaving HDMI-1 enabled' "$test_dir/warning"
-check grep -Fxq 'systemctl --user stop sunshine-idle-inhibit.service' "$log"
+check grep -Fxq "$stop_inhibitor" "$log"
 check test "$(grep -c '^gdctl set ' "$log")" = 0
 check test "$(bash "$script" status)" = streaming
 
 # A responsive Hyprland instance takes precedence and keeps workspace handling.
 : >"$log"
+XDG_CURRENT_DESKTOP=GNOME HYPRLAND_INSTANCE_SIGNATURE=active-hypr check bash "$script" wake
+check test "$(grep -c '^gdbus ' "$log")" = 0
 XDG_CURRENT_DESKTOP=GNOME HYPRLAND_INSTANCE_SIGNATURE=active-hypr bash "$script" start
 XDG_CURRENT_DESKTOP=GNOME HYPRLAND_INSTANCE_SIGNATURE=active-hypr bash "$script" stop
 check grep -Fxq 'hyprctl keyword monitor HDMI-A-1,3840x2160@60,auto,1' "$log"
