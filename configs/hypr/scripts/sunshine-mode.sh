@@ -281,8 +281,8 @@ if [[ $backend == gnome && $1 != wake ]]; then
   if [[ $1 == stop ]]; then
     systemctl --user stop "$inhibit_unit.service" >/dev/null 2>&1 || true
   fi
-  gdctl=${GNOME_GDCTL:-gdctl}
-  if ! command -v -- "$gdctl" >/dev/null; then
+  gdctl="${GNOME_GDCTL:-$(command -v gdctl || printf '/run/current-system/sw/bin/gdctl')}"
+  if ! command -v -- "$gdctl" >/dev/null 2>&1; then
     printf 'GNOME display control requires gdctl (or set GNOME_GDCTL)\n' >&2
     exit 1
   fi

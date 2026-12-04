@@ -19,7 +19,12 @@ let
   sunshineCleanup = pkgs.writeShellScript "sunshine-cleanup" ''
     ${systemctl} --user stop sunshine-idle-inhibit.service || true
     stamp="''${XDG_RUNTIME_DIR:-/run/user/$UID}/sunshine-gaming-mode.active"
-    if [[ -f $stamp ]] && ${gamingMode}/bin/gaming-mode off; then
+    # Match the active sudo rules if NixOS switched while Sunshine was running.
+    gaming_mode=/run/current-system/sw/bin/gaming-mode
+    if [[ ! -x $gaming_mode ]]; then
+      gaming_mode=${gamingMode}/bin/gaming-mode
+    fi
+    if [[ -f $stamp ]] && "$gaming_mode" off; then
       ${pkgs.coreutils}/bin/rm -f -- "$stamp"
     fi
   '';
