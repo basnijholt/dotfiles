@@ -3,8 +3,18 @@ set -euo pipefail
 
 config_file="${1:-configs/sunshine/sunshine.conf}"
 
+if ! rg -q '^capture = kms$' "$config_file"; then
+  echo "sunshine.conf must use KMS capture without a ScreenCast prompt" >&2
+  exit 1
+fi
+
 if ! rg -q '^output_name = HDMI-A-1$' "$config_file"; then
   echo "sunshine.conf must pin capture output to HDMI-A-1" >&2
+  exit 1
+fi
+
+if ! rg -q '^gamepad = x360$' "$config_file"; then
+  echo "sunshine.conf must use Xbox 360 emulation to bypass xpadneo" >&2
   exit 1
 fi
 
