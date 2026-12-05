@@ -488,8 +488,8 @@ in
         exit 0
       fi
 
-      # Serialize the two SSD replication jobs with each other and with
-      # Sanoid's pruning, which could otherwise race with Syncoid's holds.
+      # Serialize both SSD replication jobs and Sanoid pruning to protect
+      # each running job's selected snapshots, including its send base.
       exec 9>/run/lock/nas-ssd-replication.lock
       flock 9
 

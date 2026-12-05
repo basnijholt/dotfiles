@@ -161,17 +161,15 @@ in
     };
   };
 
-  # Sanoid failures must alert: syncoid's own sync snapshots keep the
-  # replication watchdog green even when autosnapshots have stopped, so a
-  # silently failing sanoid would otherwise go unnoticed.
+  # Alert on Sanoid failures without waiting for the autosnap freshness check.
   systemd.services.sanoid = {
     unitConfig.OnFailure = [ "nas-health-alert@%n.service" ];
-    # The generated default is only 90 seconds. Pool-wide zfs allow checks and
-    # snapshotting can take several minutes while a large scrub or resilver is
-    # active, which otherwise produces a false failure alert.
     serviceConfig = {
-      TimeoutStartSec = "15m";
       Type = "oneshot";
+      # Snapshotting and pruning can take tens of minutes during scrubs or
+      # resilvers. Keep the oneshot unbounded; if it hangs, the watchdog
+      # alerts when autosnaps go stale.
+      TimeoutStartSec = "infinity";
       # OpenZFS cannot resolve systemd's transient sanoid account for `zfs
       # allow`, so the generated DynamicUser service cannot prune snapshots.
       DynamicUser = lib.mkForce false;
@@ -180,7 +178,7 @@ in
       ExecStartPre = lib.mkForce [ ];
       ExecStopPost = lib.mkForce [ ];
       # Take snapshots without the lock so a long send cannot starve either
-      # pool of autosnaps. Keep pruning serialized with SSD replication.
+      # pool of autosnaps. Lock pruning to protect snapshots needed by sends.
       ExecStart = lib.mkForce [
         "${config.services.sanoid.package}/bin/sanoid --take-snapshots --configdir /etc/sanoid"
         "${pkgs.util-linux}/bin/flock --nonblock --conflict-exit-code 0 /run/lock/nas-ssd-replication.lock ${config.services.sanoid.package}/bin/sanoid --prune-snapshots --configdir /etc/sanoid"
