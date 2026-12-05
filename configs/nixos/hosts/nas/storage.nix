@@ -171,6 +171,7 @@ in
     # active, which otherwise produces a false failure alert.
     serviceConfig = {
       TimeoutStartSec = "15m";
+      Type = "oneshot";
       # OpenZFS cannot resolve systemd's transient sanoid account for `zfs
       # allow`, so the generated DynamicUser service cannot prune snapshots.
       DynamicUser = lib.mkForce false;
@@ -178,9 +179,12 @@ in
       Group = lib.mkForce "root";
       ExecStartPre = lib.mkForce [ ];
       ExecStopPost = lib.mkForce [ ];
-      # Syncoid holds source snapshots while sending; skip this cycle instead
-      # of racing Sanoid pruning against the replication hold.
-      ExecStart = lib.mkForce "${pkgs.util-linux}/bin/flock --nonblock --conflict-exit-code 0 /run/lock/nas-ssd-replication.lock ${config.services.sanoid.package}/bin/sanoid --cron --configdir /etc/sanoid";
+      # Take snapshots without the lock so a long send cannot starve either
+      # pool of autosnaps. Keep pruning serialized with SSD replication.
+      ExecStart = lib.mkForce [
+        "${config.services.sanoid.package}/bin/sanoid --take-snapshots --configdir /etc/sanoid"
+        "${pkgs.util-linux}/bin/flock --nonblock --conflict-exit-code 0 /run/lock/nas-ssd-replication.lock ${config.services.sanoid.package}/bin/sanoid --prune-snapshots --configdir /etc/sanoid"
+      ];
     };
   };
 
