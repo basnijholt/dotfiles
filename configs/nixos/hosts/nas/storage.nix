@@ -163,6 +163,8 @@ in
 
   # Alert on Sanoid failures without waiting for the autosnap freshness check.
   systemd.services.sanoid = {
+    # Let the current run finish; the next 10-minute timer run uses the new unit.
+    restartIfChanged = false;
     unitConfig.OnFailure = [ "nas-health-alert@%n.service" ];
     serviceConfig = {
       Type = "oneshot";
