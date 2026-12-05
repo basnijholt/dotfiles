@@ -80,6 +80,7 @@
       "ollama" # Ollama LLMs
       "opencode" # Open source coding agent CLI
       "openjdk" # Java development kit
+      "openssh" # OpenSSH 10.6+ for ssh-mldsa44-ed25519 keys (Apple's is older)
       "pandoc" # Document converter
       "parallel" # GNU parallel
       "pipx" # Python app installer
