@@ -2,9 +2,10 @@
 { lib, pkgs, ... }:
 
 {
-  # Container boot skips boot.devShmSize. Resize the existing tmpfs before user services.
-  # An absolute 2 GiB leaves 10 GiB of the Incus limit for T3 Code and test workers.
-  # A failed resize is non-fatal; reboot retries on an empty tmpfs.
+  # Do not let activation remount /dev/shm with the default size.
+  boot.specialFileSystems."/dev/shm".enable = false;
+
+  # Mount a fresh tmpfs at boot because the host-owned Incus mount cannot be remounted.
   systemd.services.dev-lxc-shm-limit = rec {
     description = "Cap dev-lxc shared memory at 2 GiB";
     wantedBy = [ "sysinit.target" ];
@@ -12,9 +13,11 @@
     before = wantedBy ++ conflicts;
     conflicts = [ "shutdown.target" ];
     unitConfig.DefaultDependencies = false;
+    # Do not hide live shared memory or stack mounts on a configuration switch.
+    restartIfChanged = false;
     serviceConfig.Type = "oneshot";
     serviceConfig.RemainAfterExit = true;
-    serviceConfig.ExecStart = "-${lib.getExe' pkgs.util-linux "mount"} -t tmpfs -o remount,nosuid,nodev,size=2G tmpfs /dev/shm";
+    serviceConfig.ExecStart = "-${lib.getExe' pkgs.util-linux "mount"} -t tmpfs -o nosuid,nodev,mode=1777,size=2G tmpfs /dev/shm";
   };
 
   systemd.tmpfiles.settings."10-dev-lxc-scratch" = {
