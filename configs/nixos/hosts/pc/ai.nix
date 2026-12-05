@@ -1,12 +1,16 @@
 # AI and machine learning services (Ollama, llama-swap)
-{ pkgs, ... }:
+{ config, pkgs, ... }:
 
 let
   vllmSwap = "/var/lib/vllm-swap/current/bin/vllm-swap";
+  strataSwap = "/var/lib/strata/current/bin/strata-qwen4-server";
   atomicInkling = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Inkling-2-Mini-GGUF/snapshots/309509848b3151419aa26d069eb03db57fd29a00";
 in
 {
-  imports = [ ./vllm-swap.nix ];
+  imports = [
+    ./strata.nix
+    ./vllm-swap.nix
+  ];
 
   # --- Ollama ---
   services.ollama = {
@@ -92,6 +96,21 @@ in
           --presence-penalty 0.0
           --repeat-penalty 1.0
           --jinja
+
+      # Deploy basnijholt/ai-lab strata/ to /var/lib/strata/current, then run
+      # /var/lib/strata/current/bin/strata-prepare-qwen4 once as basnijholt.
+      "qwen4:35b-a3b-strata":
+        name: "Qwen4 35B-A3B · Strata"
+        description: "Packed UD-Q5_K_XL GGUF with Q5_1 engram (SSD mmap), vision, and MTP."
+        cmd: "${strataSwap} --port ''${PORT}"
+        proxy: "http://127.0.0.1:''${PORT}"
+        checkEndpoint: /health
+        capabilities:
+          in: [text, image]
+          out: [text]
+          tools: true
+          context: 262144
+        unloadTimeout: 120
 
       # HyperInkling, a vLLM sm86 port; the recipe lives in the vllm-swap component
       # (stacks: club-3090-vllm/swap). Source: https://github.com/Pento95/HyperInkling
@@ -835,11 +854,13 @@ in
     description = "llama-swap - OpenAI compatible proxy with automatic model swapping";
     after = [ "network.target" ];
     wantedBy = [ "multi-user.target" ];
+    reloadTriggers = [ config.environment.etc."llama-swap/config.yaml".source ];
     serviceConfig = {
       Type = "simple";
       User = "basnijholt";
       Group = "users";
-      ExecStart = "${pkgs.llama-swap}/bin/llama-swap --config /etc/llama-swap/config.yaml --listen 0.0.0.0:9292 --watch-config";
+      ExecStart = "${pkgs.llama-swap}/bin/llama-swap --config /etc/llama-swap/config.yaml --listen 0.0.0.0:9292";
+      ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
       Restart = "always";
       RestartSec = 10;
       # Environment for CUDA support
