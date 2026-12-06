@@ -381,13 +381,32 @@ async def test_new_room_falls_back_and_pins_to_eu(lab, failure):
         assert (await status(client, router))["pinned_room_count"] == 1
 
 
+@pytest.mark.parametrize("expected_status", [502, 504])
+async def test_gateway_errors_have_cors(lab, expected_status):
+    released = asyncio.Event()
+    async with lab.router(upstream_timeout=0.15) as (client, _):
+        if expected_status == 502:
+            lab.eu.jwt_status = None
+        else:
+            lab.eu.jwt_hook = released.wait
+        try:
+            response = await client.post("/get_token", json={}, headers={"Origin": "https://example.org"})
+            assert response.status == expected_status
+            assert response.headers.get("Access-Control-Allow-Origin") == "*"
+            assert response.headers.get("Vary") == "Origin"
+        finally:
+            released.set()
+
+
 async def test_observed_room_does_not_fail_over_on_token_failure(lab):
     lab.us.rooms = [{"name": LIVE_ALIAS, "numParticipants": 3}]
     lab.us.jwt_health_status = 503
     async with lab.router() as (client, router):
         regions = (await (await client.get("/healthz")).json())["regions"]
         assert regions["us"] == {"livekit_ok": True, "jwt_ok": False, "media_ok": True, "ready": False}
-        assert (await join(client, ip=EU_IP)).status == 503
+        response = await join(client, ip=EU_IP)
+        assert response.status == 503
+        assert response.headers.get("Access-Control-Allow-Origin") == "*"
         assert not lab.us.calls and not lab.eu.calls
         assert await (await join(client, "!new:example.org")).text() == "eu"
 
@@ -443,8 +462,10 @@ async def test_invalid_json_and_missing_room_go_default_and_body_is_bounded(lab)
             assert lab.eu.calls[-1][3] == raw
         response = await client.post("/sfu/get", data=b"x" * (sfu.MAX_BODY_BYTES + 1))
         assert response.status == 413
+        assert response.headers.get("Access-Control-Allow-Origin") == "*"
         response = await client.post("/get_token", data=oversized_chunks())
         assert response.status == 413
+        assert response.headers.get("Access-Control-Allow-Origin") == "*"
         assert len(lab.eu.calls) == 5 and not lab.us.calls
         assert (await status(client, router))["pinned_room_count"] == 0
 
@@ -491,7 +512,10 @@ async def test_jwt_outage_falls_back_to_healthy_issuer(lab):
         await router.probe_all()
         response = await client.get("/healthz")
         assert response.status == 503 and (await response.json())["status"] == "unavailable"
-        assert (await join(client, "!neither:example.org")).status == 503
+        assert response.headers.get("Access-Control-Allow-Origin") == "*"
+        response = await join(client, "!neither:example.org")
+        assert response.status == 503
+        assert response.headers.get("Access-Control-Allow-Origin") == "*"
         assert (await client.options("/sfu/get", headers=PREFLIGHT_HEADERS)).status == 204
         assert lab.eu.calls[0][:2] == ("OPTIONS", "/sfu/get")
 

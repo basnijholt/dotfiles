@@ -24,6 +24,7 @@ from yarl import URL
 LOG = logging.getLogger("livekit-sfu-router")
 LIST_ROOMS_PATH = "/twirp/livekit.RoomService/ListRooms"
 MAX_BODY_BYTES = 64 * 1024
+ERROR_CORS_HEADERS = {"Access-Control-Allow-Origin": "*", "Vary": "Origin"}
 REQUEST_HEADERS = ("Content-Type", "Authorization", "Origin", "Accept", "User-Agent")
 PREFLIGHT_HEADERS = ("Access-Control-Request-Method", "Access-Control-Request-Headers")
 HOP_BY_HOP = frozenset({
@@ -113,12 +114,16 @@ class ProbeError(Exception):
 async def read_body(request):
     size = request.content_length or 0
     if size > MAX_BODY_BYTES:
-        raise web.HTTPRequestEntityTooLarge(max_size=MAX_BODY_BYTES, actual_size=size)
+        raise web.HTTPRequestEntityTooLarge(
+            max_size=MAX_BODY_BYTES, actual_size=size, headers=ERROR_CORS_HEADERS,
+        )
     body = bytearray()
     async for chunk in request.content.iter_chunked(MAX_BODY_BYTES):
         body.extend(chunk)
         if len(body) > MAX_BODY_BYTES:
-            raise web.HTTPRequestEntityTooLarge(max_size=MAX_BODY_BYTES, actual_size=len(body))
+            raise web.HTTPRequestEntityTooLarge(
+                max_size=MAX_BODY_BYTES, actual_size=len(body), headers=ERROR_CORS_HEADERS,
+            )
     return bytes(body)
 
 
@@ -363,9 +368,9 @@ class Router:
                 )
                 return web.Response(status=upstream.status, body=await upstream.read(), headers=response_headers)
         except TimeoutError:
-            return web.Response(status=504)
+            return web.Response(status=504, headers=ERROR_CORS_HEADERS)
         except aiohttp.ClientError:
-            return web.Response(status=502)
+            return web.Response(status=502, headers=ERROR_CORS_HEADERS)
 
     async def token(self, request):
         body = await read_body(request)
@@ -378,7 +383,7 @@ class Router:
                     return await self.place_room(alias, request, body)
         # Inventory owns the room even when its issuer cannot mint tokens.
         if not owner.jwt_ok:
-            raise web.HTTPServiceUnavailable()
+            raise web.HTTPServiceUnavailable(headers=ERROR_CORS_HEADERS)
         response = await self.forward(owner, request, body)
         if 500 <= response.status < 600:
             response.set_status(503)
@@ -392,7 +397,7 @@ class Router:
             self.pins.pop(alias, None)
             region = self.select_new_room(request)
             if region is None:
-                raise web.HTTPServiceUnavailable()
+                raise web.HTTPServiceUnavailable(headers=ERROR_CORS_HEADERS)
 
         response = await self.forward(region, request, body)
         if (
@@ -440,7 +445,7 @@ class Router:
         return web.json_response({
             "status": "ok" if ready else "unavailable",
             "regions": {name: r.health() for name, r in self.regions.items()},
-        }, status=200 if ready else 503)
+        }, status=200 if ready else 503, headers=None if ready else ERROR_CORS_HEADERS)
 
 
 def create_app(router):

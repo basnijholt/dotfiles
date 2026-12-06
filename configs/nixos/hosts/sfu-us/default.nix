@@ -89,5 +89,8 @@ in
   programs.mosh.enable = lib.mkForce false;
   services.openssh.openFirewall = lib.mkForce false;
   services.earlyoom.enable = lib.mkForce false;
+
+  # Unprivileged non-nested Incus LXC cannot mount /proc in the Nix sandbox for Comin builds.
+  nix.settings.sandbox = lib.mkForce false;
   nix.settings.substituters = lib.mkForce [ "https://cache.nixos.org/" ];
 }
