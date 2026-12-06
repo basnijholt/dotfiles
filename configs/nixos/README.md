@@ -27,7 +27,7 @@ configs/nixos/
 | `dev-lxc` | Incus LXC | Dev container on the NAS running T3 Code (`t3dev.lab.nijho.lt`) |
 | `mindroom` | Incus LXC | MindRoom lab/runtime container with local Matrix and web services |
 | `docker-lxc` | Incus LXC | Docker-focused container (x86_64) |
-| `nix-cache` | Incus LXC | Nix cache server with Harmonia (for CUDA/large builds) |
+| `nix-cache` | Incus LXC | Nix cache server with ncps (`:8501`) and Harmonia (`:5000`) |
 | `hetzner-matrix` | Cloud VPS | Hetzner ARM Tuwunel Matrix homeserver for MindRoom |
 | `hetzner-bootstrap` | Bootstrap | Minimal first-stage config for Hetzner ARM installs |
 | `hetzner` | Cloud VPS | Minimal Docker Compose host for websites (Hetzner Cloud) |
@@ -68,7 +68,7 @@ nix --extra-experimental-features 'nix-command flakes' run github:nix-community/
 
 # Install
 nixos-install --root /mnt --no-root-passwd \
-  --option substituters "http://nix-cache.local:5000 https://cache.nixos.org https://nix-community.cachix.org https://cache.nixos-cuda.org" \
+  --option substituters "http://192.168.1.145:8501 http://192.168.1.145:5000 https://cache.nixos.org https://nix-community.cachix.org https://cache.nixos-cuda.org" \
   --option trusted-public-keys "build-vm-1:CQeZikX76TXVMm+EXHMIj26lmmLqfSxv8wxOkwqBb3g= cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M=" \
   --flake github:basnijholt/dotfiles/main?dir=configs/nixos#hp
 ```
@@ -91,7 +91,7 @@ After deployment, set your password: `ssh basnijholt@<IP>` then `passwd`.
 
 ## Nix Cache Server Setup (nix-cache)
 
-See [hosts/nix-cache/README.md](./hosts/nix-cache/README.md) for instructions on setting up the cache server container with Harmonia.
+See [hosts/nix-cache/README.md](./hosts/nix-cache/README.md) for instructions on setting up the cache server container with ncps and Harmonia.
 
 ## Paul's Wyse 5070 Gateway (paul-wyse)
 
