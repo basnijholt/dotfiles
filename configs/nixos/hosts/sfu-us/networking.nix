@@ -10,6 +10,8 @@
       "100.100.100.100"
     ];
 
+    # Keep the firewall's input policy independent of Tailscale's accept rules.
+    nftables.enable = true;
     firewall = {
       enable = true;
       allowedTCPPorts = [
@@ -19,8 +21,6 @@
         7881
       ];
       allowedUDPPorts = [ 7882 ];
-      # LiveKit's Twirp RoomService API stays private over Tailscale.
-      interfaces.tailscale0.allowedTCPPorts = [ 7880 ];
       checkReversePath = "loose";
     };
   };

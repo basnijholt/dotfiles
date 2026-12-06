@@ -78,7 +78,8 @@ in
   services.caddy = {
     enable = true;
     virtualHosts."${sfuUsDomain}".extraConfig = ''
-      # RTC signaling is public. Only the Matrix JWT issuer needs Twirp over HTTPS.
+      # RTC signaling is public. Only hetzner-matrix can reach /twirp/* via Caddy's remote_ip matcher.
+      # The firewall limits direct access to LiveKit port 7880 to loopback.
       @rtc path /rtc /rtc/*
       @twirp {
         path /twirp/*
