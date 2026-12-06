@@ -81,13 +81,29 @@ class Config:
 @dataclass
 class RegionState:
     config: Region
-    healthy: bool = False
+    livekit_ok: bool = False
+    jwt_ok: bool = False
+    media_ok: bool = False
     active_rooms: dict[str, int] = field(default_factory=dict)
     participants: int = 0
-    media_tcp_ok: bool | None = None
     consecutive_failures: int = 0
+    media_consecutive_failures: int = 0
     last_probe_ok_ts: float | None = None
     last_error: str | None = None
+
+    @property
+    def can_serve_rooms(self):
+        return self.livekit_ok and self.jwt_ok
+
+    @property
+    def ready(self):
+        return self.can_serve_rooms and self.media_ok
+
+    def health(self):
+        return {
+            "livekit_ok": self.livekit_ok, "jwt_ok": self.jwt_ok,
+            "media_ok": self.media_ok, "ready": self.ready,
+        }
 
 
 class ProbeError(Exception):
@@ -152,7 +168,7 @@ def haversine(lat, lon, region):
 class Router:
     def __init__(self, config):
         self.config = config
-        self.regions = {r.name: RegionState(r) for r in config.regions}
+        self.regions = {r.name: RegionState(r, media_ok=not r.media_tcp_host) for r in config.regions}
         defaults = [r for r in self.regions.values() if r.config.default]
         if len(defaults) != 1 or len(self.regions) != len(config.regions):
             raise ValueError("Regions must have unique names and exactly one default")
@@ -194,52 +210,80 @@ class Router:
                     finally:
                         await status_runner.cleanup()
 
-    async def probe(self, state):
-        region = state.config
-        media_tcp_ok = None
+    async def check_livekit(self, region):
+        token = list_rooms_token(region.key_file)
+        async with self.session.post(
+            region.livekit_http_url.rstrip("/") + LIST_ROOMS_PATH,
+            headers={"Authorization": f"Bearer {token}"}, json={},
+            allow_redirects=False, timeout=aiohttp.ClientTimeout(total=None),
+        ) as response:
+            if response.status != 200:
+                raise ProbeError(f"ListRooms HTTP {response.status}")
+            rooms = (await response.json()).get("rooms", [])
+        if not isinstance(rooms, list):
+            raise ProbeError("Invalid ListRooms response")
+        active = {}
+        for room in rooms:
+            name = room["name"]
+            count = room.get("num_participants", room.get("numParticipants", 0))
+            if not isinstance(name, str) or type(count) is not int or count < 0:
+                raise ProbeError("Invalid ListRooms response")
+            active[name] = count
+        return active
+
+    async def check_jwt(self, region):
+        async with self.session.get(
+            region.jwt_url.rstrip("/") + "/healthz",
+            allow_redirects=False, timeout=aiohttp.ClientTimeout(total=None),
+        ) as response:
+            if not 200 <= response.status < 300:
+                raise ProbeError(f"JWT healthz HTTP {response.status}")
+
+    async def check_media(self, region):
+        if region.media_tcp_host:
+            _, writer = await asyncio.open_connection(region.media_tcp_host, region.media_tcp_port)
+            writer.close()
+            await writer.wait_closed()
+
+    async def run_probe(self, check, region, label):
         try:
             async with asyncio.timeout(self.config.probe_timeout):
-                token = list_rooms_token(region.key_file)
-                async with self.session.post(
-                    region.livekit_http_url.rstrip("/") + LIST_ROOMS_PATH,
-                    headers={"Authorization": f"Bearer {token}"}, json={},
-                    allow_redirects=False, timeout=aiohttp.ClientTimeout(total=None),
-                ) as response:
-                    if response.status != 200:
-                        raise ProbeError(f"ListRooms HTTP {response.status}")
-                    rooms = (await response.json()).get("rooms", [])
-                if not isinstance(rooms, list):
-                    raise ProbeError("Invalid ListRooms response")
-                active = {}
-                for room in rooms:
-                    name = room["name"]
-                    count = room.get("num_participants", room.get("numParticipants", 0))
-                    if not isinstance(name, str) or type(count) is not int or count < 0:
-                        raise ProbeError("Invalid ListRooms response")
-                    active[name] = count
-                if region.media_tcp_host and region.media_tcp_port:
-                    media_tcp_ok = False
-                    _, writer = await asyncio.open_connection(region.media_tcp_host, region.media_tcp_port)
-                    writer.close()
-                    await writer.wait_closed()
-                    media_tcp_ok = True
+                return await check(region), None
+        except ProbeError as exc:
+            return None, str(exc)
         except (
-            aiohttp.ClientError, OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError, ProbeError,
+            aiohttp.ClientError, OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError,
         ) as exc:
             # Do not expose upstream URLs, bodies, room names or connection addresses.
-            error = str(exc) if isinstance(exc, ProbeError) else type(exc).__name__
-            state.last_error = f"Media TCP: {error}" if media_tcp_ok is False else error
+            return None, f"{label}: {type(exc).__name__}"
+
+    async def probe(self, state):
+        region = state.config
+        (active, livekit_error), (_, jwt_error), (_, media_error) = await asyncio.gather(
+            self.run_probe(self.check_livekit, region, "ListRooms"),
+            self.run_probe(self.check_jwt, region, "JWT healthz"),
+            self.run_probe(self.check_media, region, "Media TCP"),
+        )
+        if livekit_error is not None:
             state.consecutive_failures += 1
             if state.consecutive_failures >= self.config.fail_threshold:
-                state.healthy = False
+                state.livekit_ok = False
         else:
             state.active_rooms = active
             state.participants = sum(active.values())
-            state.healthy = True
+            state.livekit_ok = True
             state.consecutive_failures = 0
             state.last_probe_ok_ts = time.time()
-            state.last_error = None
-        state.media_tcp_ok = media_tcp_ok
+
+        state.jwt_ok = jwt_error is None
+        if media_error is not None:
+            state.media_consecutive_failures += 1
+            if state.media_consecutive_failures >= self.config.fail_threshold:
+                state.media_ok = False
+        else:
+            state.media_ok = True
+            state.media_consecutive_failures = 0
+        state.last_error = "; ".join(error for error in (livekit_error, jwt_error, media_error) if error) or None
 
     async def probe_all(self):
         await asyncio.gather(*(self.probe(region) for region in self.regions.values()))
@@ -255,7 +299,7 @@ class Router:
         self.pins = {
             alias: (region, deadline)
             for alias, (region, deadline) in self.pins.items()
-            if deadline > now and region.healthy and self.active_owner(alias) is None
+            if deadline > now and region.can_serve_rooms and self.active_owner(alias) is None
         }
 
     def coordinates(self, request):
@@ -277,18 +321,23 @@ class Router:
 
     def active_owner(self, alias):
         return max(
-            (r for r in self.regions.values() if r.healthy and alias in r.active_rooms),
+            (r for r in self.regions.values() if r.can_serve_rooms and alias in r.active_rooms),
             key=lambda r: (r.active_rooms[alias], r.config.default),
             default=None,
         )
 
     def select_new_room(self, request):
-        healthy = [r for r in self.regions.values() if r.healthy]
-        eligible = [r for r in healthy if r.participants < r.config.max_participants]
+        ready = [r for r in self.regions.values() if r.ready]
+        eligible = [r for r in ready if r.participants < r.config.max_participants]
         if eligible and (coords := self.coordinates(request)) is not None:
             return min(eligible, key=lambda r: (haversine(*coords, r.config), not r.config.default))
-        choices = eligible or healthy
-        return self.default if not choices or self.default in choices else choices[0]
+        choices = eligible or ready
+        return self.default if self.default in choices else next(iter(choices), None)
+
+    def fallback_issuer(self):
+        if self.default.jwt_ok:
+            return self.default
+        return next((r for r in self.regions.values() if r.jwt_ok), self.default)
 
     async def forward(self, region, request, body):
         names = REQUEST_HEADERS + (PREFLIGHT_HEADERS if request.method == "OPTIONS" else ())
@@ -318,47 +367,58 @@ class Router:
         body = await read_body(request)
         alias = room_alias(request.path, body)
         if alias is None:
-            return await self.forward(self.default, request, body)
-
+            return await self.forward(self.fallback_issuer(), request, body)
+        if owner := self.active_owner(alias):
+            return await self.forward(owner, request, body)
         async with self.locks.setdefault(alias, asyncio.Lock()):
-            if owner := self.active_owner(alias):
-                return await self.forward(owner, request, body)
+            if (owner := self.active_owner(alias)) is None:
+                return await self.place_room(alias, request, body)
+        return await self.forward(owner, request, body)
 
-            pin = self.pins.get(alias)
-            if pin and pin[1] > time.monotonic() and pin[0].healthy:
-                region = pin[0]
-            else:
-                self.pins.pop(alias, None)
-                region = self.select_new_room(request)
+    async def place_room(self, alias, request, body):
+        pin = self.pins.get(alias)
+        # A successful placement awaiting inventory is also sticky through media failures.
+        if pin and pin[1] > time.monotonic() and pin[0].can_serve_rooms:
+            region = pin[0]
+        else:
+            self.pins.pop(alias, None)
+            region = self.select_new_room(request)
+            if region is None:
+                raise web.HTTPServiceUnavailable()
 
+        response = await self.forward(region, request, body)
+        if (
+            region is not self.default and self.default.ready
+            and 500 <= response.status < 600 and self.active_owner(alias) is None
+        ):
+            self.pins.pop(alias, None)
+            LOG.warning("JWT upstream %s failed (%d); retrying default", region.config.name, response.status)
+            region = self.default
             response = await self.forward(region, request, body)
-            if region is not self.default and 500 <= response.status < 600 and self.active_owner(alias) is None:
-                self.pins.pop(alias, None)
-                LOG.warning("JWT upstream %s failed (%d); retrying default", region.config.name, response.status)
-                region = self.default
-                response = await self.forward(region, request, body)
-            # Bridge initial creation until ListRooms sees it, without renewing the pin on joins.
-            if 200 <= response.status < 300 and self.active_owner(alias) is None:
-                self.pins.setdefault(alias, (region, time.monotonic() + self.config.room_cache_ttl))
-            return response
+        # Bridge initial creation until ListRooms sees it, without renewing the pin on joins.
+        if 200 <= response.status < 300 and self.active_owner(alias) is None:
+            self.pins.setdefault(alias, (region, time.monotonic() + self.config.room_cache_ttl))
+        return response
 
     async def fallback(self, request):
+        # /delegate_delayed_leave and /sfu_webhook intentionally return 404 for POST (not wired here).
         if request.method != "OPTIONS" or request.path == "/status":
             raise web.HTTPNotFound()
-        return await self.forward(self.default, request, await read_body(request))
+        body = await read_body(request)
+        return await self.forward(self.fallback_issuer(), request, body)
 
     async def status(self, _request):
         self.prune_pins()
         return web.json_response({
             "regions": {
                 name: {
-                    "healthy": r.healthy,
+                    **r.health(),
                     "default": r.config.default,
                     "participants": r.participants,
                     "max_participants": r.config.max_participants,
                     "active_room_count": len(r.active_rooms),
-                    "media_tcp_ok": r.media_tcp_ok,
                     "consecutive_failures": r.consecutive_failures,
+                    "media_consecutive_failures": r.media_consecutive_failures,
                     "last_probe_ok_ts": r.last_probe_ok_ts,
                     "last_error": r.last_error,
                 }
@@ -368,9 +428,11 @@ class Router:
         })
 
     async def healthz(self, _request):
-        if any(region.healthy for region in self.regions.values()):
-            return web.json_response({"status": "ok"})
-        return web.json_response({"status": "unavailable"}, status=503)
+        ready = any(r.ready for r in self.regions.values())
+        return web.json_response({
+            "status": "ok" if ready else "unavailable",
+            "regions": {name: r.health() for name, r in self.regions.items()},
+        }, status=200 if ready else 503)
 
 
 def create_app(router):

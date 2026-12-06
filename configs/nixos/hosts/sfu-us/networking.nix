@@ -2,6 +2,7 @@
 
 {
   networking.hostName = "sfu-us";
+  networking.enableIPv6 = false;
   networking.interfaces.eth0 = {
     useDHCP = lib.mkForce false;
     ipv4.addresses = [
@@ -37,11 +38,11 @@
     content = ''
       chain output {
         type filter hook output priority filter; policy accept;
+        meta nfproto ipv6 counter drop;
         oifname "lo" accept;
+        ip daddr { 224.0.0.0/4, 255.255.255.255 } counter drop;
         ct state established,related accept;
-        meta l4proto ipv6-icmp accept;
-        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } counter drop;
-        ip6 daddr { fc00::/7, fe80::/10 } counter drop;
+        ip daddr { 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter drop;
       }
     '';
   };

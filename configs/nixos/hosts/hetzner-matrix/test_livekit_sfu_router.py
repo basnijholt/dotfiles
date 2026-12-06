@@ -32,6 +32,8 @@ class Peer:
         self.rooms = []
         self.calls = []
         self.jwt_status = 200
+        self.jwt_health_status = 200
+        self.options_status = 204
         self.probe_status = 200
         self.probe_hook = None
         self.jwt_hook = None
@@ -40,8 +42,12 @@ class Peer:
         self.key_file.write_text(f"\n # comment\n  {name}: {self.secret}\nunused: ignored\n")
         app = web.Application()
         app.router.add_post(sfu.LIST_ROOMS_PATH, self.list_rooms)
+        app.router.add_get("/healthz", self.healthz)
         app.router.add_route("*", "/{tail:.*}", self.token)
         self.server = TestServer(app)
+
+    async def healthz(self, _request):
+        return web.Response(status=self.jwt_health_status)
 
     async def list_rooms(self, request):
         assert await request.json() == {}
@@ -60,7 +66,7 @@ class Peer:
         if self.jwt_hook:
             await self.jwt_hook()
         if request.method == "OPTIONS":
-            return web.Response(status=204, headers={
+            return web.Response(status=self.options_status, headers={
                 "Access-Control-Allow-Origin": request.headers["Origin"],
                 "Access-Control-Allow-Methods": request.headers["Access-Control-Request-Method"],
                 "Access-Control-Allow-Headers": request.headers["Access-Control-Request-Headers"],
@@ -208,6 +214,26 @@ async def test_concurrent_cross_endpoint_joins_share_first_placement(lab):
         assert not router.locks
 
 
+async def test_observed_room_joins_overlap_upstream(lab):
+    lab.us.rooms = [{"name": LIVE_ALIAS, "numParticipants": 2}]
+    both_arrived, release = asyncio.Event(), asyncio.Event()
+
+    async def hold_joins():
+        if len(lab.us.calls) == 2:
+            both_arrived.set()
+        await release.wait()
+
+    lab.us.jwt_hook = hold_joins
+    async with lab.router() as (client, _):
+        requests = [asyncio.create_task(join(client, ip=EU_IP, path=path)) for path in ("/sfu/get", "/get_token")]
+        try:
+            await asyncio.wait_for(both_arrived.wait(), 2)
+        finally:
+            release.set()
+            responses = await asyncio.gather(*requests)
+        assert [await response.text() for response in responses] == ["us", "us"]
+
+
 async def test_capacity_limits_new_rooms_but_not_live_or_cached_rooms(lab):
     async with lab.router() as (client, router):
         assert await (await join(client, "!cached:example.org")).text() == "us"
@@ -254,19 +280,43 @@ async def test_media_tcp_gate_and_background_recovery(lab):
         port.bind(("127.0.0.1", 0))  # Reserved, but not listening.
         async with lab.router(media_port=port.getsockname()[1], probe_interval=0.03) as (client, router):
             us = (await status(client, router))["regions"]["us"]
-            assert not us["healthy"] and us["media_tcp_ok"] is False
+            assert us["livekit_ok"] and us["jwt_ok"] and not us["media_ok"] and not us["ready"]
             assert us["last_error"].startswith("Media TCP:")
             assert await (await join(client, "!before:example.org")).text() == "eu"
             server = await asyncio.start_server(media_peer, sock=port)
             async with server, asyncio.timeout(2):
                 await media_closed_by_router.wait()
-                while not (await status(client, router))["regions"]["us"]["healthy"]:
+                while not (await status(client, router))["regions"]["us"]["ready"]:
                     await asyncio.sleep(0.01)
                 us = (await status(client, router))["regions"]["us"]
-                assert us["media_tcp_ok"] is True
-                assert us["consecutive_failures"] == 0
+                assert us["media_ok"] and us["media_consecutive_failures"] == 0
                 assert us["last_error"] is None
                 assert await (await join(client, "!after:example.org")).text() == "us"
+
+
+async def test_active_room_survives_media_tcp_failure(lab):
+    async with await asyncio.start_server(lambda _, writer: writer.close(), "127.0.0.1", 0) as media:
+        async with lab.router(media_port=media.sockets[0].getsockname()[1], probe_interval=60) as (client, router):
+            assert await (await join(client, "!before:example.org")).text() == "us"
+            media.close()
+            await media.wait_closed()
+            await router.probe_all()
+            assert await (await join(client, "!first-miss:example.org")).text() == "us"
+
+            # Discover the room while TCP is down, not from a previous inventory.
+            lab.us.rooms = [{"name": LIVE_ALIAS, "numParticipants": 2}]
+            await router.probe_all()
+            assert await (await join(client, "!new:example.org")).text() == "eu"
+            assert await (await join(client, ip=EU_IP)).text() == "us"
+            assert await (await join(client, "!before:example.org", ip=EU_IP)).text() == "us"
+            us = (await status(client, router))["regions"]["us"]
+            assert us["livekit_ok"] and us["jwt_ok"] and not us["media_ok"] and not us["ready"]
+            assert us["participants"] == 2
+
+            lab.eu.jwt_health_status = 503
+            await router.probe_all()
+            assert (await client.get("/healthz")).status == 503
+            assert await (await join(client)).text() == "us"
 
 
 async def test_initial_probes_run_in_parallel_and_time_out(lab):
@@ -282,8 +332,11 @@ async def test_initial_probes_run_in_parallel_and_time_out(lab):
     async def boot_and_check():
         async with lab.router(probe_timeout=0.3, geoip_db_path="") as (client, router):
             snapshot = (await status(client, router))["regions"]
-            assert not any(r["healthy"] for r in snapshot.values())
-            assert all(r["last_error"] == "TimeoutError" for r in snapshot.values())
+            assert not any(r["livekit_ok"] for r in snapshot.values())
+            assert all(
+                r["jwt_ok"] and r["media_ok"] and r["last_error"] == "ListRooms: TimeoutError"
+                for r in snapshot.values()
+            )
         assert router.session.closed
         with pytest.raises(OSError):
             await asyncio.open_connection("127.0.0.1", router.status_port)
@@ -303,15 +356,15 @@ async def test_probe_failure_threshold_ignores_unhealthy_pins(lab):
     lab.eu.probe_status = 503
     async with lab.router() as (client, router):
         snapshot = (await status(client, router))["regions"]
-        assert not snapshot["eu"]["healthy"] and snapshot["eu"]["consecutive_failures"] == 1
+        assert not snapshot["eu"]["livekit_ok"] and snapshot["eu"]["consecutive_failures"] == 1
         assert await (await join(client)).text() == "us"
         lab.eu.probe_status = 200
         lab.us.probe_status = 503
         await router.probe_all()
-        assert (await status(client, router))["regions"]["us"]["healthy"]
+        assert (await status(client, router))["regions"]["us"]["livekit_ok"]
         await router.probe_all()
         us = (await status(client, router))["regions"]["us"]
-        assert not us["healthy"] and us["consecutive_failures"] == 2
+        assert not us["livekit_ok"] and us["consecutive_failures"] == 2
         assert us["last_error"] == "ListRooms HTTP 503"
         assert await (await join(client)).text() == "eu"
 
@@ -397,9 +450,11 @@ async def test_health_preflight_and_private_status(lab):
     lab.us.rooms = [{"name": LIVE_ALIAS, "numParticipants": 3}]
     async with lab.router() as (client, router):
         response = await client.get("/healthz")
-        assert response.status == 200 and await response.json() == {"status": "ok"}
+        assert response.status == 200 and (await response.json())["status"] == "ok"
         assert (await client.get("/status")).status == 404
         assert (await client.options("/status")).status == 404
+        assert (await client.post("/delegate_delayed_leave")).status == 404
+        assert (await client.post("/sfu_webhook")).status == 404
         response = await client.options("/get_token?pref=1", headers={
             "Origin": "https://example.org", "Access-Control-Request-Method": "POST",
             "Access-Control-Request-Headers": "content-type", "X-Real-Ip": US_IP,
@@ -415,8 +470,9 @@ async def test_health_preflight_and_private_status(lab):
         us = telemetry["regions"]["us"]
         assert isinstance(us.pop("last_probe_ok_ts"), float)
         assert us == {
-            "healthy": True, "default": False, "participants": 3, "max_participants": 30,
-            "active_room_count": 1, "media_tcp_ok": None, "consecutive_failures": 0, "last_error": None,
+            "livekit_ok": True, "jwt_ok": True, "media_ok": True, "ready": True, "default": False,
+            "participants": 3, "max_participants": 30, "active_room_count": 1,
+            "consecutive_failures": 0, "media_consecutive_failures": 0, "last_error": None,
         }
         assert telemetry["regions"]["eu"]["default"] is True
         assert all(value not in json.dumps(telemetry) for value in (LIVE_ROOM, LIVE_ALIAS, US_IP, EU_IP))
@@ -426,8 +482,50 @@ async def test_healthz_requires_at_least_one_healthy_backend(lab):
     lab.eu.probe_status = lab.us.probe_status = 503
     async with lab.router() as (client, router):
         response = await client.get("/healthz")
-        assert response.status == 503 and await response.json() == {"status": "unavailable"}
+        assert response.status == 503 and (await response.json())["status"] == "unavailable"
         lab.us.probe_status = 200
         await router.probe_all()
         response = await client.get("/healthz")
-        assert response.status == 200 and await response.json() == {"status": "ok"}
+        assert response.status == 200 and (await response.json())["status"] == "ok"
+
+
+async def test_jwt_outage_falls_back_to_healthy_issuer(lab):
+    lab.eu.jwt_health_status = 503
+    lab.us.options_status = 200
+    async with lab.router() as (client, router):
+        headers = {
+            "Origin": "https://example.org", "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        }
+        response = await client.options("/sfu/get", headers=headers)
+        assert response.status == 200
+        assert response.headers["Access-Control-Allow-Origin"] == headers["Origin"]
+        assert lab.us.calls[0][:2] == ("OPTIONS", "/sfu/get")
+        assert await (await client.post("/get_token", json={})).text() == "us"
+        assert await (await join(client, ip=EU_IP)).text() == "us"
+        assert not lab.eu.calls
+
+        response = await client.get("/healthz")
+        assert response.status == 200
+        assert await response.json() == {
+            "status": "ok", "regions": {
+                "eu": {"livekit_ok": True, "jwt_ok": False, "media_ok": True, "ready": False},
+                "us": {"livekit_ok": True, "jwt_ok": True, "media_ok": True, "ready": True},
+            },
+        }
+
+        lab.us.jwt_health_status = 503
+        await router.probe_all()
+        response = await client.get("/healthz")
+        assert response.status == 503
+        health = await response.json()
+        assert health["status"] == "unavailable"
+        assert all(r["livekit_ok"] and not r["jwt_ok"] and not r["ready"] for r in health["regions"].values())
+        assert (await join(client, "!neither:example.org")).status == 503
+        assert (await client.options("/sfu/get", headers=headers)).status == 204
+        assert lab.eu.calls[0][:2] == ("OPTIONS", "/sfu/get")
+
+        lab.eu.jwt_health_status = 204
+        await router.probe_all()
+        assert (await client.get("/healthz")).status == 200
+        assert await (await join(client, "!recovered:example.org")).text() == "eu"
