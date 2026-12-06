@@ -488,8 +488,8 @@ in
         exit 0
       fi
 
-      # This job and sanoid create and prune snapshots on the source tree
-      # that the nuc mirror sends from.
+      # Serialize both SSD replication jobs and Sanoid pruning to protect
+      # each running job's selected snapshots, including its send base.
       exec 9>/run/lock/nas-ssd-replication.lock
       flock 9
 
