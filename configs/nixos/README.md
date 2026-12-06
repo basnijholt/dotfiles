@@ -33,6 +33,8 @@ configs/nixos/
 | `hetzner` | Cloud VPS | Minimal Docker Compose host for websites (Hetzner Cloud) |
 | `hetzner-saas` | Cloud VPS | Hetzner x86_64 single-node K3s host for MindRoom SaaS |
 | `hetzner-saas-bootstrap` | Bootstrap | Minimal first-stage config for Hetzner SaaS installs |
+| `sfu-us` | Cloud VPS | Vultr Seattle x86_64 LiveKit SFU for MindRoom |
+| `sfu-us-bootstrap` | Bootstrap | Minimal first-stage config for Vultr `sfu-us` installs |
 | `gce-dev` | Cloud VM | Google Compute Engine x86_64 dev box for coding agents |
 | `paul-wyse` | Physical | Gateway to home services via Tailscale (Dell Wyse 5070) |
 | `paul-wyse-incus` | Incus VM | Paul Wyse config for Incus VM testing |

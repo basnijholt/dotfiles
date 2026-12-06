@@ -8,7 +8,8 @@ let
 in
 {
   system.stateVersion = "25.05";
-  networking.hostName = lib.mkForce "hetzner-bootstrap";
+  # Override the imported Hetzner hostname, but let other bootstrap targets use mkForce.
+  networking.hostName = lib.mkOverride 90 "hetzner-bootstrap";
 
   users.users.basnijholt = {
     isNormalUser = true;

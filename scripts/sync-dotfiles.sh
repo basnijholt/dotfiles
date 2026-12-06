@@ -21,6 +21,7 @@ HOSTS=(
   "hetzner-matrix"
   "hetzner"
   "hetzner-saas"
+  "sfu-us"
 )
 
 # Arrays to track results

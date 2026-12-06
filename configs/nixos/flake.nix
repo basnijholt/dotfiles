@@ -222,12 +222,27 @@
           ./hosts/nix-cache/default.nix
         ];
 
-        # US LiveKit SFU on the NAS
+        # Vultr Seattle VPS (x86_64) - US-West LiveKit SFU for MindRoom
         sfu-us = mkHost [
           ragenix.nixosModules.default
+          disko.nixosModules.disko
+          ./hosts/sfu-us/disko.nix
           ./hosts/sfu-us/default.nix
-          ./optional/lxc-container.nix
+          ./hosts/sfu-us/hardware-configuration.nix
         ];
+
+        # Minimal first-stage config for nixos-anywhere on the Vultr sfu-us VPS.
+        sfu-us-bootstrap = lib.nixosSystem {
+          system = "x86_64-linux";
+          modules = [
+            disko.nixosModules.disko
+            ./hosts/sfu-us/disko.nix
+            ./hosts/sfu-us/networking.nix
+            ./hosts/sfu-us/hardware-configuration.nix
+            ./hosts/hetzner/bootstrap.nix
+            { networking.hostName = lib.mkForce "sfu-us"; }
+          ];
+        };
 
         # Hetzner Cloud VPS (ARM) - Tuwunel Matrix homeserver for MindRoom
         hetzner-matrix = mkHostArm [
@@ -347,6 +362,7 @@
         dev-vm = (import ./hosts/dev-vm/disko.nix) { inherit lib; };
         hetzner = (import ./hosts/hetzner/disko.nix) { inherit lib; };
         hetzner-matrix = (import ./hosts/hetzner-matrix/disko.nix) { inherit lib; };
+        sfu-us = (import ./hosts/sfu-us/disko.nix) { inherit lib; };
         paul-wyse = (import ./hosts/paul-wyse/disko.nix) { inherit lib; };
       };
 
