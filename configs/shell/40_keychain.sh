@@ -35,10 +35,10 @@ if [[ "$use_forwarded_agent" != true ]] && command -v keychain &> /dev/null && [
         # process group until its next foreground job, so ssh-add inside
         # $(...) gets EIO instead of reading the passphrase.
         command true
-        eval $(keychain --eval --quiet --immediate id_ed25519) || true
+        eval $(keychain --eval --quiet --immediate id_ed25519 id_mldsa44_ed25519) || true
     else
         # Non-interactive (like during login) - don't prompt
-        eval $(keychain --eval --quiet --noask id_ed25519)
+        eval $(keychain --eval --quiet --noask id_ed25519 id_mldsa44_ed25519)
     fi
 
     # Clean up the temporary ASKPASS variables; they are only needed when adding keys.
