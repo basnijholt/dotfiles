@@ -1,0 +1,381 @@
+"""Route MatrixRTC token requests to independent regional LiveKit SFUs."""
+
+import asyncio
+import base64
+import hashlib
+import json
+import logging
+import os
+import time
+from contextlib import nullcontext, suppress
+from dataclasses import dataclass, field
+from ipaddress import ip_address
+from math import cos, radians, sin
+from pathlib import Path
+from weakref import WeakValueDictionary
+
+import aiohttp
+import jwt
+import maxminddb
+from aiohttp import web
+from multidict import CIMultiDict
+from yarl import URL
+
+LOG = logging.getLogger("livekit-sfu-router")
+LIST_ROOMS_PATH = "/twirp/livekit.RoomService/ListRooms"
+MAX_BODY_BYTES = 64 * 1024
+REQUEST_HEADERS = ("Content-Type", "Authorization", "Origin", "Accept", "User-Agent")
+PREFLIGHT_HEADERS = ("Access-Control-Request-Method", "Access-Control-Request-Headers")
+HOP_BY_HOP = frozenset({
+    "connection", "content-length", "keep-alive", "proxy-authenticate",
+    "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade",
+})
+
+
+@dataclass(frozen=True)
+class Region:
+    name: str
+    jwt_url: str
+    livekit_http_url: str
+    key_file: str
+    lat: float
+    lon: float
+    max_participants: int
+    default: bool
+    media_tcp_host: str | None = None
+    media_tcp_port: int | None = None
+
+
+@dataclass(frozen=True)
+class Config:
+    regions: tuple[Region, ...]
+    listen_host: str = "127.0.0.1"
+    listen_port: int = 8090
+    status_listen_host: str = "127.0.0.1"
+    status_listen_port: int = 8093
+    geoip_db_path: str = ""
+    probe_interval: float = 5.0
+    probe_timeout: float = 3.0
+    upstream_timeout: float = 10.0
+    room_cache_ttl: float = 30.0
+    fail_threshold: int = 2
+
+    @classmethod
+    def from_environment(cls):
+        get = os.environ.get
+        return cls(
+            regions=tuple(Region(**entry) for entry in json.loads(os.environ["REGIONS_JSON"])),
+            listen_host=get("LISTEN_HOST", "127.0.0.1"),
+            listen_port=int(get("LISTEN_PORT", "8090")),
+            status_listen_host=get("STATUS_LISTEN_HOST", "127.0.0.1"),
+            status_listen_port=int(get("STATUS_LISTEN_PORT", "8093")),
+            geoip_db_path=get("GEOIP_DB_PATH", ""),
+            probe_interval=float(get("PROBE_INTERVAL_SECONDS", "5.0")),
+            probe_timeout=float(get("PROBE_TIMEOUT_SECONDS", "3.0")),
+            upstream_timeout=float(get("UPSTREAM_TIMEOUT_SECONDS", "10.0")),
+            room_cache_ttl=float(get("ROOM_CACHE_TTL_SECONDS", "30.0")),
+            fail_threshold=int(get("FAIL_THRESHOLD", "2")),
+        )
+
+
+@dataclass
+class RegionState:
+    config: Region
+    healthy: bool
+    active_rooms: dict[str, int] = field(default_factory=dict)
+    participants: int = 0
+    media_tcp_ok: bool | None = None
+    consecutive_failures: int = 0
+    last_probe_ok_ts: float | None = None
+    last_error: str | None = None
+
+
+class ProbeError(Exception):
+    pass
+
+
+async def read_body(request):
+    size = request.content_length or 0
+    if size > MAX_BODY_BYTES:
+        raise web.HTTPRequestEntityTooLarge(max_size=MAX_BODY_BYTES, actual_size=size)
+    body = bytearray()
+    async for chunk in request.content.iter_chunked(MAX_BODY_BYTES):
+        body.extend(chunk)
+        if len(body) > MAX_BODY_BYTES:
+            raise web.HTTPRequestEntityTooLarge(max_size=MAX_BODY_BYTES, actual_size=len(body))
+    return bytes(body)
+
+
+def list_rooms_token(key_file):
+    with Path(key_file).open(encoding="utf-8") as keys:
+        for raw in keys:
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            key, _, secret = (part.strip() for part in line.partition(":"))
+            if key and secret:
+                now = int(time.time())
+                return jwt.encode(
+                    {"iss": key, "nbf": now - 5, "exp": now + 30, "video": {"roomList": True}},
+                    secret, algorithm="HS256",
+                )
+            break
+    raise ProbeError("Invalid LiveKit key file")
+
+
+def room_alias(path, raw_body):
+    try:
+        body = json.loads(raw_body)
+        if not isinstance(body, dict):
+            return None
+        room_id = body.get("room_id")
+        if path == "/get_token" or "room_id" not in body:
+            room_id = room_id or body.get("room")
+        slot_id = body.get("slot_id") or "m.call#ROOM"
+        if isinstance(room_id, str) and room_id and isinstance(slot_id, str):
+            digest = hashlib.sha256(f"{room_id}|{slot_id}".encode()).digest()
+            return base64.b64encode(digest).decode("ascii").rstrip("=")
+    except (ValueError, RecursionError):
+        pass
+    return None
+
+
+def haversine(lat, lon, region):
+    # Ranking only: the haversine term is monotonic in great-circle distance.
+    return sin(radians(region.lat - lat) / 2) ** 2 + (
+        cos(radians(lat)) * cos(radians(region.lat)) * sin(radians(region.lon - lon) / 2) ** 2
+    )
+
+
+class Router:
+    def __init__(self, config):
+        self.config = config
+        self.regions = {r.name: RegionState(r, healthy=r.default) for r in config.regions}
+        defaults = [r for r in self.regions.values() if r.config.default]
+        if len(defaults) != 1 or len(self.regions) != len(config.regions):
+            raise ValueError("Regions must have unique names and exactly one default")
+        if not ip_address(config.status_listen_host).is_loopback:
+            raise ValueError("Status server must bind to a loopback address")
+        self.default = defaults[0]
+        self.pins: dict[str, tuple[str, float]] = {}
+        # Waiters hold strong references until they finish; idle locks disappear.
+        self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self.status_port = config.status_listen_port
+
+    async def lifecycle(self, _app):
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=self.config.upstream_timeout),
+            cookie_jar=aiohttp.DummyCookieJar(),
+        ) as self.session:
+            geoip = (
+                maxminddb.open_database(self.config.geoip_db_path)
+                if self.config.geoip_db_path else nullcontext()
+            )
+            with geoip as self.geoip:
+                await self.probe_all()
+                probe_task = asyncio.create_task(self.probe_periodically())
+                status_app = web.Application()
+                status_app.router.add_get("/status", self.status)
+                status_runner = web.AppRunner(status_app, access_log=None)
+                try:
+                    await status_runner.setup()
+                    await web.TCPSite(
+                        status_runner, self.config.status_listen_host, self.config.status_listen_port
+                    ).start()
+                    self.status_port = status_runner.addresses[0][1]
+                    yield
+                finally:
+                    probe_task.cancel()
+                    try:
+                        with suppress(asyncio.CancelledError):
+                            await probe_task
+                    finally:
+                        await status_runner.cleanup()
+
+    async def probe(self, state):
+        region = state.config
+        media_tcp_ok = None
+        try:
+            async with asyncio.timeout(self.config.probe_timeout):
+                token = list_rooms_token(region.key_file)
+                async with self.session.post(
+                    region.livekit_http_url.rstrip("/") + LIST_ROOMS_PATH,
+                    headers={"Authorization": f"Bearer {token}"}, json={},
+                    allow_redirects=False, timeout=aiohttp.ClientTimeout(total=None),
+                ) as response:
+                    if response.status != 200:
+                        raise ProbeError(f"ListRooms HTTP {response.status}")
+                    rooms = (await response.json()).get("rooms", [])
+                if not isinstance(rooms, list):
+                    raise ProbeError("Invalid ListRooms response")
+                active = {}
+                for room in rooms:
+                    name = room["name"]
+                    count = room.get("num_participants", room.get("numParticipants", 0))
+                    if not isinstance(name, str) or type(count) is not int or count < 0:
+                        raise ProbeError("Invalid ListRooms response")
+                    active[name] = count
+                if region.media_tcp_host and region.media_tcp_port:
+                    media_tcp_ok = False
+                    _, writer = await asyncio.open_connection(region.media_tcp_host, region.media_tcp_port)
+                    writer.close()
+                    await writer.wait_closed()
+                    media_tcp_ok = True
+        except (
+            aiohttp.ClientError, OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError, ProbeError,
+        ) as exc:
+            # Do not expose upstream URLs, bodies, room names or connection addresses.
+            error = str(exc) if isinstance(exc, ProbeError) else type(exc).__name__
+            state.last_error = f"Media TCP: {error}" if media_tcp_ok is False else error
+            state.consecutive_failures += 1
+            if state.consecutive_failures >= self.config.fail_threshold:
+                state.healthy = False
+        else:
+            state.active_rooms = active
+            state.participants = sum(active.values())
+            state.healthy = True
+            state.consecutive_failures = 0
+            state.last_probe_ok_ts = time.time()
+            state.last_error = None
+        state.media_tcp_ok = media_tcp_ok
+
+    async def probe_all(self):
+        await asyncio.gather(*(self.probe(region) for region in self.regions.values()))
+        self.prune_pins()
+
+    async def probe_periodically(self):
+        while True:
+            await asyncio.sleep(self.config.probe_interval)
+            await self.probe_all()
+
+    def prune_pins(self):
+        now = time.monotonic()
+        for alias in [alias for alias, (_, deadline) in self.pins.items() if deadline <= now]:
+            del self.pins[alias]
+
+    def coordinates(self, request):
+        if self.geoip is None:
+            return None
+        raw_ip = request.headers.get("X-Real-Ip", request.remote or "").strip()
+        try:
+            address = ip_address(raw_ip)
+            if not address.is_global or address.is_multicast:
+                return None
+            record = self.geoip.get(str(address)) or {}
+        except ValueError:
+            return None
+        location = record.get("location") or {}
+        lat, lon = location.get("latitude"), location.get("longitude")
+        if isinstance(lat, (int, float)) and isinstance(lon, (int, float)):
+            return lat, lon
+        return None
+
+    def select(self, alias, request):
+        healthy = [r for r in self.regions.values() if r.healthy]
+        existing = [r for r in healthy if alias in r.active_rooms]
+        if existing:
+            return max(existing, key=lambda r: (r.active_rooms[alias], r.config.default))
+        if pin := self.pins.get(alias):
+            name, deadline = pin
+            if deadline <= time.monotonic():
+                del self.pins[alias]
+            elif self.regions[name].healthy:
+                return self.regions[name]
+
+        eligible = [r for r in healthy if r.participants < r.config.max_participants]
+        if eligible and (coords := self.coordinates(request)) is not None:
+            return min(eligible, key=lambda r: (haversine(*coords, r.config), not r.config.default))
+        choices = eligible or healthy
+        return self.default if not choices or self.default in choices else choices[0]
+
+    async def forward(self, region, request, body):
+        names = REQUEST_HEADERS + (PREFLIGHT_HEADERS if request.method == "OPTIONS" else ())
+        headers = {name: request.headers[name] for name in names if name in request.headers}
+        url = URL(region.config.jwt_url.rstrip("/") + request.rel_url.raw_path_qs, encoded=True)
+        try:
+            async with self.session.request(
+                request.method, url, data=body or None, headers=headers,
+                allow_redirects=False, auto_decompress=False,
+                skip_auto_headers=("Accept", "Accept-Encoding", "Content-Type", "User-Agent"),
+            ) as upstream:
+                excluded = HOP_BY_HOP | {
+                    field.strip().lower()
+                    for value in upstream.headers.getall("Connection", [])
+                    for field in value.split(",")
+                }
+                response_headers = CIMultiDict(
+                    (name, value) for name, value in upstream.headers.items() if name.lower() not in excluded
+                )
+                return web.Response(status=upstream.status, body=await upstream.read(), headers=response_headers)
+        except TimeoutError:
+            return web.Response(status=504)
+        except aiohttp.ClientError:
+            return web.Response(status=502)
+
+    async def token(self, request):
+        body = await read_body(request)
+        alias = room_alias(request.path, body)
+        if alias is None:
+            return await self.forward(self.default, request, body)
+
+        async with self.locks.setdefault(alias, asyncio.Lock()):
+            region = self.select(alias, request)
+            response = await self.forward(region, request, body)
+            if 500 <= response.status < 600 and region is not self.default:
+                if (pin := self.pins.get(alias)) and pin[0] == region.config.name:
+                    del self.pins[alias]
+                LOG.warning("JWT upstream %s failed (%d); retrying default", region.config.name, response.status)
+                region = self.default
+                response = await self.forward(region, request, body)
+            if 200 <= response.status < 300:
+                self.pins[alias] = (region.config.name, time.monotonic() + self.config.room_cache_ttl)
+            return response
+
+    async def fallback(self, request):
+        if request.method != "OPTIONS" or request.path == "/status":
+            raise web.HTTPNotFound()
+        return await self.forward(self.default, request, await read_body(request))
+
+    async def status(self, _request):
+        self.prune_pins()
+        return web.json_response({
+            "regions": {
+                name: {
+                    "healthy": r.healthy,
+                    "default": r.config.default,
+                    "participants": r.participants,
+                    "max_participants": r.config.max_participants,
+                    "active_room_count": len(r.active_rooms),
+                    "media_tcp_ok": r.media_tcp_ok,
+                    "consecutive_failures": r.consecutive_failures,
+                    "last_probe_ok_ts": r.last_probe_ok_ts,
+                    "last_error": r.last_error,
+                }
+                for name, r in self.regions.items()
+            },
+            "pinned_room_count": len(self.pins),
+        })
+
+
+async def healthz(_request):
+    return web.json_response({"status": "ok"})
+
+
+def create_app(router):
+    app = web.Application()
+    app.cleanup_ctx.append(router.lifecycle)
+    app.router.add_post("/sfu/get", router.token)
+    app.router.add_post("/get_token", router.token)
+    app.router.add_get("/healthz", healthz)
+    app.router.add_route("*", "/{tail:.*}", router.fallback)
+    return app
+
+
+def main():
+    logging.basicConfig(level=logging.INFO)
+    config = Config.from_environment()
+    web.run_app(create_app(Router(config)), host=config.listen_host, port=config.listen_port, access_log=None)
+
+
+if __name__ == "__main__":
+    main()

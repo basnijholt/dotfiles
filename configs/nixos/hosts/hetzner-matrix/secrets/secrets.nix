@@ -1,12 +1,14 @@
 let
   bas = (import ../../../common/ssh-keys.nix).userKeys.bas;
   hetznerMatrixHost = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMDyg4UMEpOKrNPDQV9iXB4Fnu583xb6MJpASHgfzHKM root@hetzner-bootstrap";
+  sfuUsHost = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJuV/vBj3QqB8i9ImXlfJuFoOY5J90MMF3yLszEQ80DZ root@nixos";
   recipients = [ bas hetznerMatrixHost ];
 in
 {
   "registration-token.age".publicKeys = recipients;
   "google-oauth-client-secret.age".publicKeys = recipients;
   "livekit-keys.age".publicKeys = recipients;
+  "livekit-keys-us.age".publicKeys = [ bas hetznerMatrixHost sfuUsHost ];
   "sso-google-secret.age".publicKeys = recipients;
   "sso-github-secret.age".publicKeys = recipients;
   "sso-apple-secret.age".publicKeys = recipients;

@@ -1,0 +1,48 @@
+{ lib, ... }:
+
+{
+  networking.hostName = "sfu-us";
+  networking.interfaces.eth0 = {
+    useDHCP = lib.mkForce false;
+    ipv4.addresses = [
+      {
+        address = "192.168.1.8";
+        prefixLength = 24;
+      }
+    ];
+  };
+  networking.defaultGateway = {
+    address = "192.168.1.1";
+    interface = "eth0";
+  };
+  networking.nameservers = lib.mkForce [
+    "1.1.1.1"
+    "8.8.8.8"
+  ];
+  services.resolved.settings.Resolve.Domains = lib.mkForce [ ];
+
+  networking.nftables.enable = true;
+  networking.firewall = {
+    enable = true;
+    allowedTCPPorts = [ 7881 ];
+    allowedUDPPorts = [ 7882 ];
+    extraInputRules = ''
+      ip saddr 192.168.1.0/24 tcp dport 22 accept
+      ip saddr 192.168.1.6 tcp dport 7880 accept
+    '';
+  };
+  networking.nftables.tables.lan-isolation = {
+    family = "inet";
+    # Permit replies to incoming LAN connections, but not new connections to the LAN.
+    content = ''
+      chain output {
+        type filter hook output priority filter; policy accept;
+        oifname "lo" accept;
+        ct state established,related accept;
+        meta l4proto ipv6-icmp accept;
+        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16 } counter drop;
+        ip6 daddr { fc00::/7, fe80::/10 } counter drop;
+      }
+    '';
+  };
+}

@@ -217,6 +217,13 @@
           ./hosts/nix-cache/default.nix
         ];
 
+        # US LiveKit SFU on the NAS
+        sfu-us = mkHost [
+          ragenix.nixosModules.default
+          ./hosts/sfu-us/default.nix
+          ./optional/lxc-container.nix
+        ];
+
         # Hetzner Cloud VPS (ARM) - Tuwunel Matrix homeserver for MindRoom
         hetzner-matrix = mkHostArm [
           ragenix.nixosModules.default

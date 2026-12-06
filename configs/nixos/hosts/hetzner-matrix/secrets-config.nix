@@ -29,6 +29,10 @@
       file = ./secrets/livekit-keys.age;
       mode = "0400";
     };
+    livekit-keys-us = {
+      file = ./secrets/livekit-keys-us.age;
+      mode = "0400";
+    };
     registration-token-provisioning = {
       file = ./secrets/registration-token.age;
       owner = "mindroom-local-provisioning";

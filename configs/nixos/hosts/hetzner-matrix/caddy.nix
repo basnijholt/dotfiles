@@ -90,7 +90,9 @@ in
 
         # MatrixRTC (Element Call) backend, path-routed to avoid extra DNS records.
         handle_path /livekit/jwt/* {
-          reverse_proxy localhost:${toString rtcJwtPort}
+          reverse_proxy localhost:${toString rtcJwtPort} {
+            header_up X-Real-Ip {remote_host}
+          }
         }
         handle_path /livekit/sfu/* {
           reverse_proxy localhost:7880
