@@ -35,6 +35,10 @@
       url = "github:mindroom-ai/mindroom-sygnal";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    livekit-sfu-router = {
+      url = "github:mindroom-ai/livekit-sfu-router";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # NOTE: Do NOT use inputs.nixpkgs.follows here - nixos-raspberrypi needs
     # its own forked nixpkgs with boot.loader.raspberryPi support
     nixos-raspberrypi.url = "github:nvmd/nixos-raspberrypi/main";
@@ -52,6 +56,7 @@
       zfs-unlock,
       zfs-tenant,
       mindroom-sygnal,
+      livekit-sfu-router,
       nixos-raspberrypi,
       ...
     }:
@@ -217,11 +222,34 @@
           ./hosts/nix-cache/default.nix
         ];
 
+        # Vultr Seattle VPS (x86_64) - US-West LiveKit SFU for MindRoom
+        sfu-us = mkHost [
+          ragenix.nixosModules.default
+          disko.nixosModules.disko
+          ./hosts/sfu-us/disko.nix
+          ./hosts/sfu-us/default.nix
+          ./hosts/sfu-us/hardware-configuration.nix
+        ];
+
+        # Minimal first-stage config for nixos-anywhere on the Vultr sfu-us VPS.
+        sfu-us-bootstrap = lib.nixosSystem {
+          system = "x86_64-linux";
+          modules = [
+            disko.nixosModules.disko
+            ./hosts/sfu-us/disko.nix
+            ./hosts/sfu-us/networking.nix
+            ./hosts/sfu-us/hardware-configuration.nix
+            ./hosts/hetzner/bootstrap.nix
+            { networking.hostName = lib.mkForce "sfu-us"; }
+          ];
+        };
+
         # Hetzner Cloud VPS (ARM) - Tuwunel Matrix homeserver for MindRoom
         hetzner-matrix = mkHostArm [
           ragenix.nixosModules.default
           disko.nixosModules.disko
           mindroom-sygnal.nixosModules.default
+          livekit-sfu-router.nixosModules.default
           ./hosts/hetzner-matrix/disko.nix
           ./hosts/hetzner-matrix/default.nix
           ./hosts/hetzner-matrix/hardware-configuration.nix
@@ -334,6 +362,7 @@
         dev-vm = (import ./hosts/dev-vm/disko.nix) { inherit lib; };
         hetzner = (import ./hosts/hetzner/disko.nix) { inherit lib; };
         hetzner-matrix = (import ./hosts/hetzner-matrix/disko.nix) { inherit lib; };
+        sfu-us = (import ./hosts/sfu-us/disko.nix) { inherit lib; };
         paul-wyse = (import ./hosts/paul-wyse/disko.nix) { inherit lib; };
       };
 

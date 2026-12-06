@@ -7,6 +7,17 @@
     useDHCP = false;
     networkmanager.enable = false;
     nftables.enable = true;
+    # Docker and Incus need IP forwarding, but nas is not a Tailscale subnet router.
+    nftables.tables.tailscale-forward-guard = {
+      family = "inet";
+      content = ''
+        chain forward {
+          type filter hook forward priority filter; policy accept;
+          iifname "br0" oifname "tailscale0" drop
+          iifname "tailscale0" oifname "br0" drop
+        }
+      '';
+    };
 
     nameservers = lib.mkForce [
       "192.168.1.66"

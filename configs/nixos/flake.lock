@@ -186,6 +186,26 @@
         "type": "github"
       }
     },
+    "livekit-sfu-router": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796595934,
+        "narHash": "sha256-gJwQBbV5D2ZKA9by9SnI2y0Iv4dj2+ITqCkaCfTnvcI=",
+        "owner": "mindroom-ai",
+        "repo": "livekit-sfu-router",
+        "rev": "11f7a449f6d7c9d98c42c5abbc5a61e7ce285f42",
+        "type": "github"
+      },
+      "original": {
+        "owner": "mindroom-ai",
+        "repo": "livekit-sfu-router",
+        "type": "github"
+      }
+    },
     "mindroom-sygnal": {
       "inputs": {
         "nixpkgs": [
@@ -332,6 +352,7 @@
         "disko": "disko",
         "home-manager": "home-manager",
         "home-manager-pi": "home-manager-pi",
+        "livekit-sfu-router": "livekit-sfu-router",
         "mindroom-sygnal": "mindroom-sygnal",
         "nixos-raspberrypi": "nixos-raspberrypi",
         "nixpkgs": "nixpkgs_3",

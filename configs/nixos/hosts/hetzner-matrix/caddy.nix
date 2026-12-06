@@ -2,7 +2,17 @@
 
 let
   constants = import ./constants.nix;
-  inherit (constants) siteDomain appDomain chatDomain pushDomain demoDomain demoTuwunelPort chatPublishedPath rtcJwtPort;
+  inherit (constants)
+    siteDomain
+    appDomain
+    chatDomain
+    pushDomain
+    demoDomain
+    demoTuwunelPort
+    chatPublishedPath
+    rtcJwtPort
+    hetznerMatrixIp
+    ;
 
   # Never persist legacy ?access_token= query params into Caddy access logs.
   redactedAccessLogFormat = host: ''
@@ -90,10 +100,28 @@ in
 
         # MatrixRTC (Element Call) backend, path-routed to avoid extra DNS records.
         handle_path /livekit/jwt/* {
-          reverse_proxy localhost:${toString rtcJwtPort}
+          @jwtHealth path /healthz /healthz/*
+          respond @jwtHealth 404
+          reverse_proxy localhost:${toString rtcJwtPort} {
+            header_up X-Real-Ip {remote_host}
+          }
         }
         handle_path /livekit/sfu/* {
-          reverse_proxy localhost:7880
+          @rtc path /rtc /rtc/*
+          # The local JWT issuer uses its public signaling URL for RoomService too.
+          @twirp {
+            path /twirp/*
+            remote_ip 127.0.0.1 ::1 ${hetznerMatrixIp}
+          }
+          handle @rtc {
+            reverse_proxy localhost:7880
+          }
+          handle @twirp {
+            reverse_proxy localhost:7880
+          }
+          handle {
+            respond 404
+          }
         }
 
         handle / {
