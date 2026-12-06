@@ -87,18 +87,20 @@
   # shell workers on container-level kernel OOM.
   systemd.user.settings.Manager.DefaultOOMScoreAdjust = 0;
 
-  # Cap agent shell subprocesses well below the 44G container limit so OOM stays
-  # inside mindroom-shells.slice even with ~15G of non-shell baseline
-  # (mindroom-chat, /dev/shm, Docker); leaves threads 0-3 untouched for
-  # mindroom-chat and pc interactivity while giving shells 20 threads.
+  # Cap agent shell subprocesses at 14 GiB to leave headroom on pc while
+  # strata-qwen4-gguf holds ~25 GiB. This also stays well below the 44G
+  # container limit with ~15G of non-shell baseline (mindroom-chat, /dev/shm,
+  # Docker). Leave threads 0-3 untouched for mindroom-chat and pc interactivity
+  # while giving shells 20 threads.
   # Omit MemoryHigh (cgroup v2 MemoryHigh throttles every process in the shared
   # slice at ~95% memory stall between high and max without triggering OOM,
-  # freezing even tiny shells) and set MemorySwapMax = 0 so a runaway worker
-  # hitting MemoryMax is OOM-killed cleanly instead of thrashing swap.
+  # freezing even tiny shells). With MemorySwapMax = 0, workers that hit
+  # MemoryMax during local test/shell bursts are OOM-killed inside the slice
+  # instead of pushing pc into NVMe swap.
   systemd.user.slices.mindroom-shells = {
     description = "MindRoom agent shell subprocesses";
     sliceConfig = {
-      MemoryMax = "24G";
+      MemoryMax = "14G";
       MemorySwapMax = "0";
       AllowedCPUs = "4-23";
       CPUWeight = 1;

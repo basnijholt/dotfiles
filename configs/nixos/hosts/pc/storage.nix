@@ -29,11 +29,10 @@ in
   services.zfs.autoScrub.enable = true;
   services.zfs.trim.enable = true;
 
-  # Cap the ZFS ARC at 16 GiB. The OpenZFS default on this kernel lets ARC grow
-  # to all 64 GiB of RAM; under many parallel agent builds it held ~16 GiB while
-  # ~36 GiB of application memory was pushed to swap.
+  # Cap the ZFS ARC at 8 GiB to leave more RAM for applications while
+  # strata-qwen4-gguf holds ~25 GiB on this 62 GiB host.
   boot.extraModprobeConfig = ''
-    options zfs zfs_arc_max=17179869184
+    options zfs zfs_arc_max=8589934592
   '';
 
   # --- Snapshots ---
@@ -91,13 +90,12 @@ in
     '';
   };
 
-  # common/services.nix sets freeSwapThreshold = 10, which with 111 GiB of
-  # total swap (15.7 GiB zram + 96 GiB NVMe) waits until >100 GiB of swap is
-  # filled — pc froze at 40+ GiB swap and tripped the AMD hardware watchdog.
-  # 70% free fires once >~33 GiB swap is used (zram full + ~18 GiB NVMe) while
-  # <10% RAM is available.
+  # With 111.7 GiB total swap (15.7 GiB zram + 96 GiB NVMe), the old 70%
+  # free threshold waited until >33.5 GiB was used (~18 GiB on NVMe).
+  # At 86% free, earlyoom fires as zram fills (~15.6 GiB used) if available
+  # RAM is also below 10%, before heavy NVMe swap thrashing.
   services.earlyoom = {
-    freeSwapThreshold = lib.mkForce 70;
+    freeSwapThreshold = lib.mkForce 86;
     extraArgs = [
       "--prefer"
       "^(node|tsc|eslint|vitest|pytest|chromium|chrome|cargo|rustc|cc1plus)$"
