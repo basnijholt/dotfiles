@@ -7,7 +7,6 @@
     nameservers = lib.mkForce [
       "1.1.1.1"
       "8.8.8.8"
-      "100.100.100.100"
     ];
 
     # Keep the firewall's input policy independent of Tailscale's accept rules.

@@ -77,23 +77,36 @@ in
 
   services.caddy = {
     enable = true;
-    virtualHosts."${sfuUsDomain}".extraConfig = ''
-      # RTC signaling is public. Only hetzner-matrix can reach /twirp/* via Caddy's remote_ip matcher.
-      # The firewall limits direct access to LiveKit port 7880 to loopback.
-      @rtc path /rtc /rtc/*
-      @twirp {
-        path /twirp/*
-        remote_ip ${hetznerMatrixIp}
-      }
-      handle @rtc {
-        reverse_proxy 127.0.0.1:7880
-      }
-      handle @twirp {
-        reverse_proxy 127.0.0.1:7880
-      }
-      handle {
-        respond 404
-      }
-    '';
+    virtualHosts."${sfuUsDomain}" = {
+      # LiveKit clients pass participant JWTs in the WebSocket URL.
+      logFormat = ''
+        output file ${config.services.caddy.logDir}/access-${sfuUsDomain}.log
+        format filter {
+          fields {
+            request>uri query {
+              delete access_token
+            }
+          }
+        }
+      '';
+      extraConfig = ''
+        # RTC signaling is public. Only hetzner-matrix can reach /twirp/* via Caddy's remote_ip matcher.
+        # The firewall limits direct access to LiveKit port 7880 to loopback.
+        @rtc path /rtc /rtc/*
+        @twirp {
+          path /twirp/*
+          remote_ip ${hetznerMatrixIp}
+        }
+        handle @rtc {
+          reverse_proxy 127.0.0.1:7880
+        }
+        handle @twirp {
+          reverse_proxy 127.0.0.1:7880
+        }
+        handle {
+          respond 404
+        }
+      '';
+    };
   };
 }

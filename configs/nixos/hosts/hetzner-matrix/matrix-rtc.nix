@@ -108,8 +108,8 @@ in
         name = "us";
         default = false;
         maxParticipants = 30;
-        lat = 47.6740;
-        lon = -122.1215;
+        lat = 47.6062;
+        lon = -122.3321;
         jwtUrl = "http://127.0.0.1:${toString rtcJwtUsPort}";
         # Use the same IP-restricted HTTPS endpoint for RoomService as the US JWT issuer.
         livekitHttpUrl = "https://${sfuUsDomain}";
