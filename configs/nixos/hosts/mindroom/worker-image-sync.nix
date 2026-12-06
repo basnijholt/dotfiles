@@ -68,10 +68,10 @@ let
     if exact_docs; then exit 0; fi
     installed=$image_protocol
     if [[ ! $installed =~ ^[0-9]+$ && -n $image_id ]]; then installed=$(run_protocol "$image_id") || installed=; fi
-    if [[ $installed == "$target_protocol" ]]; then exec systemctl start --no-block ${syncUnit}; fi
-    if timeout 120 systemctl start ${syncUnit}; then exit 0; else rc=$?; fi
-    [[ $rc == 124 ]] || exit "$rc"
-    log 'warning: timed out waiting for compatible workers; sync continues in systemd'
+    if [[ $installed != "$target_protocol" ]]; then
+      log "warning: installed worker protocol (''${installed:-unknown}) differs from target ($target_protocol); syncing in background"
+    fi
+    exec systemctl start --no-block ${syncUnit}
   '');
 
   syncScript = pkgs.writeShellScript "mindroom-worker-image-sync" (common + ''
@@ -199,7 +199,6 @@ in
     after = [ "docker.service" ];
     wants = [ "docker.service" ];
     path = tools;
-    serviceConfig.TimeoutStartSec = "3min";
     serviceConfig.ExecStartPre = [ "-+${hookScript} --systemd" ];
   };
   systemd.services.mindroom-worker-image-sync = {
