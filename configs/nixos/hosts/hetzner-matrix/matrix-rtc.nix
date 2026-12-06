@@ -8,7 +8,6 @@
 {
   config,
   lib,
-  pkgs,
   ...
 }:
 
@@ -23,12 +22,6 @@ let
     rtcRouterStatusPort
     ;
   euJwtUnit = config.systemd.services.lk-jwt-service;
-  routerPython = pkgs.python3.withPackages (ps: [
-    ps.aiohttp
-    ps.maxminddb
-    ps.pyjwt
-  ]);
-  routerCredentials = "/run/credentials/livekit-sfu-router.service";
 in
 {
   services.livekit = {
@@ -87,77 +80,43 @@ in
     };
   };
 
-  systemd.services.livekit-sfu-router = {
-    description = "MatrixRTC regional LiveKit SFU router";
-    restartTriggers = [
-      config.age.secrets.livekit-keys.file
-      config.age.secrets.livekit-keys-us.file
-    ];
-    wantedBy = [ "multi-user.target" ];
-    wants = [ "network-online.target" ];
+  services.livekit-sfu-router = {
+    enable = true;
+    listenPort = rtcJwtPort;
+    statusListenPort = rtcRouterStatusPort;
     after = [
-      "network-online.target"
       "livekit.service"
       "lk-jwt-service.service"
       "lk-jwt-service-us.service"
     ];
-    environment = {
-      LISTEN_HOST = "127.0.0.1";
-      LISTEN_PORT = toString rtcJwtPort;
-      STATUS_LISTEN_HOST = "127.0.0.1";
-      STATUS_LISTEN_PORT = toString rtcRouterStatusPort;
-      GEOIP_DB_PATH = "${pkgs.dbip-city-lite}/share/dbip/dbip-city-lite.mmdb";
-      REGIONS_JSON = builtins.toJSON [
-        {
-          name = "eu";
-          jwt_url = "http://127.0.0.1:${toString rtcJwtEuPort}";
-          livekit_http_url = "http://127.0.0.1:7880";
-          key_file = "${routerCredentials}/livekit-keys-eu";
-          lat = 49.4521;
-          lon = 11.0767;
-          max_participants = 200;
-          default = true;
-          media_tcp_host = null;
-          media_tcp_port = null;
-        }
-        {
-          name = "us";
-          jwt_url = "http://127.0.0.1:${toString rtcJwtUsPort}";
-          livekit_http_url = "https://${sfuUsDomain}";
-          key_file = "${routerCredentials}/livekit-keys-us";
-          lat = 47.6740;
-          lon = -122.1215;
-          max_participants = 30;
-          default = false;
-          media_tcp_host = sfuUsDomain;
-          media_tcp_port = 7881;
-        }
-      ];
-    };
-    serviceConfig = {
-      ExecStart = "${routerPython}/bin/python ${./livekit-sfu-router.py}";
-      LoadCredential = [
-        "livekit-keys-eu:${config.age.secrets.livekit-keys.path}"
-        "livekit-keys-us:${config.age.secrets.livekit-keys-us.path}"
-      ];
-      DynamicUser = true;
-      ProtectSystem = "strict";
-      ProtectHome = true;
-      PrivateTmp = true;
-      PrivateDevices = true;
-      NoNewPrivileges = true;
-      LockPersonality = true;
-      ProtectKernelTunables = true;
-      ProtectKernelModules = true;
-      ProtectControlGroups = true;
-      RestrictAddressFamilies = [
-        "AF_INET"
-        "AF_INET6"
-      ];
-      Restart = "on-failure";
-      RestartSec = 5;
-      UMask = "077";
-    };
+    extraRestartTriggers = [
+      config.age.secrets.livekit-keys.file
+      config.age.secrets.livekit-keys-us.file
+    ];
+    regions = [
+      {
+        name = "eu";
+        default = true;
+        maxParticipants = 200;
+        lat = 49.4521;
+        lon = 11.0767;
+        jwtUrl = "http://127.0.0.1:${toString rtcJwtEuPort}";
+        livekitHttpUrl = "http://127.0.0.1:7880";
+        keyFile = config.age.secrets.livekit-keys.path;
+      }
+      {
+        name = "us";
+        default = false;
+        maxParticipants = 30;
+        lat = 47.6740;
+        lon = -122.1215;
+        jwtUrl = "http://127.0.0.1:${toString rtcJwtUsPort}";
+        livekitHttpUrl = "https://${sfuUsDomain}";
+        keyFile = config.age.secrets.livekit-keys-us.path;
+        mediaTcpHost = sfuUsDomain;
+        mediaTcpPort = 7881;
+      }
+    ];
   };
 
   # WebRTC media goes directly to the SFU, not through Caddy.

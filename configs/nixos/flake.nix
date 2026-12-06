@@ -35,6 +35,10 @@
       url = "github:mindroom-ai/mindroom-sygnal";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    livekit-sfu-router = {
+      url = "github:mindroom-ai/livekit-sfu-router";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # NOTE: Do NOT use inputs.nixpkgs.follows here - nixos-raspberrypi needs
     # its own forked nixpkgs with boot.loader.raspberryPi support
     nixos-raspberrypi.url = "github:nvmd/nixos-raspberrypi/main";
@@ -52,6 +56,7 @@
       zfs-unlock,
       zfs-tenant,
       mindroom-sygnal,
+      livekit-sfu-router,
       nixos-raspberrypi,
       ...
     }:
@@ -229,6 +234,7 @@
           ragenix.nixosModules.default
           disko.nixosModules.disko
           mindroom-sygnal.nixosModules.default
+          livekit-sfu-router.nixosModules.default
           ./hosts/hetzner-matrix/disko.nix
           ./hosts/hetzner-matrix/default.nix
           ./hosts/hetzner-matrix/hardware-configuration.nix
