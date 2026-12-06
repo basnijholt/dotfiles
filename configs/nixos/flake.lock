@@ -193,11 +193,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796590321,
-        "narHash": "sha256-JPEvLpAXQHCHgrgYz0wPNKoDh3ByIfESzCsfxyzhaKA=",
+        "lastModified": 1796595934,
+        "narHash": "sha256-gJwQBbV5D2ZKA9by9SnI2y0Iv4dj2+ITqCkaCfTnvcI=",
         "owner": "mindroom-ai",
         "repo": "livekit-sfu-router",
-        "rev": "b823bd7cc1e34db50a5b63b675bf013ce1def1bc",
+        "rev": "11f7a449f6d7c9d98c42c5abbc5a61e7ce285f42",
         "type": "github"
       },
       "original": {

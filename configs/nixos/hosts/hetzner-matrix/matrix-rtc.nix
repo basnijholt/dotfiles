@@ -111,7 +111,8 @@ in
         lat = 47.6740;
         lon = -122.1215;
         jwtUrl = "http://127.0.0.1:${toString rtcJwtUsPort}";
-        livekitHttpUrl = "https://${sfuUsDomain}";
+        # Use the private Tailscale listener for router RoomService calls.
+        livekitHttpUrl = "http://sfu-us:7880";
         keyFile = config.age.secrets.livekit-keys-us.path;
         mediaTcpHost = sfuUsDomain;
         mediaTcpPort = 7881;

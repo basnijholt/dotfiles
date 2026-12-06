@@ -3,7 +3,7 @@
 
 let
   sshKeys = (import ../../common/ssh-keys.nix).sshKeys;
-  sfuUsDomain = (import ../hetzner-matrix/constants.nix).sfuUsDomain;
+  inherit (import ../hetzner-matrix/constants.nix) sfuUsDomain hetznerMatrixIp;
 in
 {
   imports = [
@@ -78,10 +78,16 @@ in
   services.caddy = {
     enable = true;
     virtualHosts."${sfuUsDomain}".extraConfig = ''
-      # Only expose WebRTC client signaling publicly; LiveKit Twirp RoomService
-      # stays private over Tailscale on port 7880.
+      # RTC signaling is public. Only the Matrix JWT issuer needs Twirp over HTTPS.
       @rtc path /rtc /rtc/*
+      @twirp {
+        path /twirp/*
+        remote_ip ${hetznerMatrixIp}
+      }
       handle @rtc {
+        reverse_proxy 127.0.0.1:7880
+      }
+      handle @twirp {
         reverse_proxy 127.0.0.1:7880
       }
       handle {

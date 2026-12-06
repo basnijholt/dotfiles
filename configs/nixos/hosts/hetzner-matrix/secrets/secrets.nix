@@ -1,7 +1,7 @@
 let
   bas = (import ../../../common/ssh-keys.nix).userKeys.bas;
   hetznerMatrixHost = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMDyg4UMEpOKrNPDQV9iXB4Fnu583xb6MJpASHgfzHKM root@hetzner-bootstrap";
-  sfuUsHost = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJuV/vBj3QqB8i9ImXlfJuFoOY5J90MMF3yLszEQ80DZ root@nixos";
+  sfuUsHost = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGj6uyGW1xmmBBzwEelyNjEuhxzASUI09KjzQKNLBOEp root@sfu-us";
   recipients = [ bas hetznerMatrixHost ];
 in
 {

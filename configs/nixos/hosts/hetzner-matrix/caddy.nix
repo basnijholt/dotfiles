@@ -2,7 +2,17 @@
 
 let
   constants = import ./constants.nix;
-  inherit (constants) siteDomain appDomain chatDomain pushDomain demoDomain demoTuwunelPort chatPublishedPath rtcJwtPort;
+  inherit (constants)
+    siteDomain
+    appDomain
+    chatDomain
+    pushDomain
+    demoDomain
+    demoTuwunelPort
+    chatPublishedPath
+    rtcJwtPort
+    hetznerMatrixIp
+    ;
 
   # Never persist legacy ?access_token= query params into Caddy access logs.
   redactedAccessLogFormat = host: ''
@@ -98,7 +108,15 @@ in
         }
         handle_path /livekit/sfu/* {
           @rtc path /rtc /rtc/*
+          # The local JWT issuer uses its public signaling URL for RoomService too.
+          @twirp {
+            path /twirp/*
+            remote_ip 127.0.0.1 ::1 ${hetznerMatrixIp}
+          }
           handle @rtc {
+            reverse_proxy localhost:7880
+          }
+          handle @twirp {
             reverse_proxy localhost:7880
           }
           handle {

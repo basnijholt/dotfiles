@@ -9,6 +9,7 @@
   demoDomain = "demo.mindroom.chat";
   demoTuwunelPort = 8018;
   sfuUsDomain = "sfu-us.mindroom.chat";
+  hetznerMatrixIp = "46.225.140.219";
   rtcJwtPort = 8090;
   rtcJwtEuPort = 8091;
   rtcJwtUsPort = 8092;
