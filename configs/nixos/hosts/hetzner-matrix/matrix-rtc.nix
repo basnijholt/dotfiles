@@ -47,6 +47,7 @@ in
       room.auto_create = false;
     };
   };
+  systemd.services.livekit.restartTriggers = [ config.age.secrets.livekit-keys.file ];
 
   services.lk-jwt-service = {
     enable = true;
@@ -54,13 +55,19 @@ in
     keyFile = config.age.secrets.livekit-keys.path;
     port = rtcJwtEuPort;
   };
-  systemd.services.lk-jwt-service.environment = {
-    LIVEKIT_JWT_BIND = lib.mkForce "127.0.0.1:${toString rtcJwtEuPort}";
-    # Only users of this homeserver may create LiveKit rooms.
-    LIVEKIT_FULL_ACCESS_HOMESERVERS = siteDomain;
+  systemd.services.lk-jwt-service = {
+    restartTriggers = [ config.age.secrets.livekit-keys.file ];
+    environment = {
+      LIVEKIT_JWT_BIND = lib.mkForce "127.0.0.1:${toString rtcJwtEuPort}";
+      # Only users of this homeserver may create LiveKit rooms.
+      LIVEKIT_FULL_ACCESS_HOMESERVERS = siteDomain;
+    };
   };
 
+  # To rotate the US key, deploy sfu-us with the new encrypted key, then deploy
+  # hetzner-matrix with the same key so the US issuer and router match the SFU.
   systemd.services.lk-jwt-service-us = {
+    restartTriggers = [ config.age.secrets.livekit-keys-us.file ];
     # Reuse the pinned nixpkgs unit's executable and hardening.
     inherit (euJwtUnit)
       description
@@ -82,6 +89,10 @@ in
 
   systemd.services.livekit-sfu-router = {
     description = "MatrixRTC regional LiveKit SFU router";
+    restartTriggers = [
+      config.age.secrets.livekit-keys.file
+      config.age.secrets.livekit-keys-us.file
+    ];
     wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
     after = [

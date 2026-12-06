@@ -81,7 +81,7 @@ class Config:
 @dataclass
 class RegionState:
     config: Region
-    healthy: bool
+    healthy: bool = False
     active_rooms: dict[str, int] = field(default_factory=dict)
     participants: int = 0
     media_tcp_ok: bool | None = None
@@ -128,12 +128,14 @@ def room_alias(path, raw_body):
         body = json.loads(raw_body)
         if not isinstance(body, dict):
             return None
-        room_id = body.get("room_id")
-        if path == "/get_token" or "room_id" not in body:
-            room_id = room_id or body.get("room")
-        slot_id = body.get("slot_id") or "m.call#ROOM"
-        if isinstance(room_id, str) and room_id and isinstance(slot_id, str):
-            digest = hashlib.sha256(f"{room_id}|{slot_id}".encode()).digest()
+        if path == "/sfu/get":
+            room_id, slot_id = body.get("room"), "m.call#ROOM"
+        else:
+            room_id, slot_id = body.get("room_id"), body.get("slot_id")
+        if isinstance(room_id, str) and room_id and isinstance(slot_id, str) and slot_id:
+            # MSC4195 hash derivation, as used by lk-jwt-service v0.9.0.
+            payload = json.dumps([room_id, slot_id], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            digest = hashlib.sha256(payload).digest()
             return base64.b64encode(digest).decode("ascii").rstrip("=")
     except (ValueError, RecursionError):
         pass
@@ -150,14 +152,14 @@ def haversine(lat, lon, region):
 class Router:
     def __init__(self, config):
         self.config = config
-        self.regions = {r.name: RegionState(r, healthy=r.default) for r in config.regions}
+        self.regions = {r.name: RegionState(r) for r in config.regions}
         defaults = [r for r in self.regions.values() if r.config.default]
         if len(defaults) != 1 or len(self.regions) != len(config.regions):
             raise ValueError("Regions must have unique names and exactly one default")
         if not ip_address(config.status_listen_host).is_loopback:
             raise ValueError("Status server must bind to a loopback address")
         self.default = defaults[0]
-        self.pins: dict[str, tuple[str, float]] = {}
+        self.pins: dict[str, tuple[RegionState, float]] = {}
         # Waiters hold strong references until they finish; idle locks disappear.
         self.locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.status_port = config.status_listen_port
@@ -250,8 +252,11 @@ class Router:
 
     def prune_pins(self):
         now = time.monotonic()
-        for alias in [alias for alias, (_, deadline) in self.pins.items() if deadline <= now]:
-            del self.pins[alias]
+        self.pins = {
+            alias: (region, deadline)
+            for alias, (region, deadline) in self.pins.items()
+            if deadline > now and region.healthy and self.active_owner(alias) is None
+        }
 
     def coordinates(self, request):
         if self.geoip is None:
@@ -270,18 +275,15 @@ class Router:
             return lat, lon
         return None
 
-    def select(self, alias, request):
-        healthy = [r for r in self.regions.values() if r.healthy]
-        existing = [r for r in healthy if alias in r.active_rooms]
-        if existing:
-            return max(existing, key=lambda r: (r.active_rooms[alias], r.config.default))
-        if pin := self.pins.get(alias):
-            name, deadline = pin
-            if deadline <= time.monotonic():
-                del self.pins[alias]
-            elif self.regions[name].healthy:
-                return self.regions[name]
+    def active_owner(self, alias):
+        return max(
+            (r for r in self.regions.values() if r.healthy and alias in r.active_rooms),
+            key=lambda r: (r.active_rooms[alias], r.config.default),
+            default=None,
+        )
 
+    def select_new_room(self, request):
+        healthy = [r for r in self.regions.values() if r.healthy]
         eligible = [r for r in healthy if r.participants < r.config.max_participants]
         if eligible and (coords := self.coordinates(request)) is not None:
             return min(eligible, key=lambda r: (haversine(*coords, r.config), not r.config.default))
@@ -319,16 +321,25 @@ class Router:
             return await self.forward(self.default, request, body)
 
         async with self.locks.setdefault(alias, asyncio.Lock()):
-            region = self.select(alias, request)
+            if owner := self.active_owner(alias):
+                return await self.forward(owner, request, body)
+
+            pin = self.pins.get(alias)
+            if pin and pin[1] > time.monotonic() and pin[0].healthy:
+                region = pin[0]
+            else:
+                self.pins.pop(alias, None)
+                region = self.select_new_room(request)
+
             response = await self.forward(region, request, body)
-            if 500 <= response.status < 600 and region is not self.default:
-                if (pin := self.pins.get(alias)) and pin[0] == region.config.name:
-                    del self.pins[alias]
+            if region is not self.default and 500 <= response.status < 600 and self.active_owner(alias) is None:
+                self.pins.pop(alias, None)
                 LOG.warning("JWT upstream %s failed (%d); retrying default", region.config.name, response.status)
                 region = self.default
                 response = await self.forward(region, request, body)
-            if 200 <= response.status < 300:
-                self.pins[alias] = (region.config.name, time.monotonic() + self.config.room_cache_ttl)
+            # Bridge initial creation until ListRooms sees it, without renewing the pin on joins.
+            if 200 <= response.status < 300 and self.active_owner(alias) is None:
+                self.pins.setdefault(alias, (region, time.monotonic() + self.config.room_cache_ttl))
             return response
 
     async def fallback(self, request):
@@ -356,9 +367,10 @@ class Router:
             "pinned_room_count": len(self.pins),
         })
 
-
-async def healthz(_request):
-    return web.json_response({"status": "ok"})
+    async def healthz(self, _request):
+        if any(region.healthy for region in self.regions.values()):
+            return web.json_response({"status": "ok"})
+        return web.json_response({"status": "unavailable"}, status=503)
 
 
 def create_app(router):
@@ -366,7 +378,7 @@ def create_app(router):
     app.cleanup_ctx.append(router.lifecycle)
     app.router.add_post("/sfu/get", router.token)
     app.router.add_post("/get_token", router.token)
-    app.router.add_get("/healthz", healthz)
+    app.router.add_get("/healthz", router.healthz)
     app.router.add_route("*", "/{tail:.*}", router.fallback)
     return app
 

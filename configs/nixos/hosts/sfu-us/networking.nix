@@ -6,7 +6,7 @@
     useDHCP = lib.mkForce false;
     ipv4.addresses = [
       {
-        address = "192.168.1.8";
+        address = "192.168.1.9";
         prefixLength = 24;
       }
     ];

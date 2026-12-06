@@ -23,7 +23,7 @@ pytestmark = pytest.mark.asyncio
 US_IP = "8.8.8.8"
 EU_IP = "1.1.1.1"
 LIVE_ROOM = "!live:example.org"
-LIVE_ALIAS = "kaGZTaRQRZ2l9ngCvFbx6fqcv3gdNQTex201xBlUwr4"
+LIVE_ALIAS = "NPdzG9eeGDe+o9v96CLLh2Uz0cw6+Hlud0qij9HRb2g"
 
 
 class Peer:
@@ -121,8 +121,9 @@ async def lab(tmp_path, monkeypatch):
         yield Lab(*peers)
 
 
-async def join(client, room=LIVE_ROOM, ip=US_IP, *, path="/sfu/get", **fields):
-    return await client.post(path, json={"room": room, **fields}, headers={"X-Real-Ip": ip})
+async def join(client, room=LIVE_ROOM, ip=US_IP, *, path="/sfu/get"):
+    payload = {"room": room} if path == "/sfu/get" else {"room_id": room, "slot_id": "m.call#ROOM"}
+    return await client.post(path, json=payload, headers={"X-Real-Ip": ip})
 
 
 async def status(client, router):
@@ -132,17 +133,16 @@ async def status(client, router):
 
 
 @pytest.mark.parametrize(("path", "payload", "alias"), [
-    ("/sfu/get", {"room": "!雪:example.org"}, "rHeMnXmDpmuCsKtO+Hve+4mP+/toEJ540rbomwdQ4dY"),
-    ("/get_token", {"room_id": "!slot:example.org", "slot_id": "m.call#SECOND"},
-     "aLdYlhShuOP1wfoJWITsVPUj1L7CDVI9zEcgFWFsPig"),
-    ("/get_token", {"room": LIVE_ROOM, "room_id": "", "slot_id": None}, LIVE_ALIAS),
+    ("/sfu/get", {"room": "!雪:example.org", "room_id": "ignored", "slot_id": "ignored"},
+     "FyIaz1+PfVOcFN9I/r7TB2jFa6JS8UyTg/h2VTYC8RA"),
+    # MSC4195 upstream test vector.
+    ("/get_token", {"room_id": "!roomid:example.com", "slot_id": "slot1234"},
+     "O8437W3+jmzMVjoIP3tNwbm+XxHQk2iKpOA7aqw3qSc"),
+    ("/get_token", {"room": LIVE_ROOM, "slot_id": "m.call#ROOM"}, None),
+    ("/get_token", {"room_id": LIVE_ROOM}, None),
 ])
-async def test_go_alias_pins_to_probed_room(lab, path, payload, alias):
-    lab.us.rooms = [{"name": alias, "numParticipants": 1}]
-    async with lab.router() as (client, _):
-        response = await client.post(path, json=payload, headers={"X-Real-Ip": EU_IP})
-        assert response.status == 200
-        assert await response.text() == "us"
+async def test_v090_room_alias(path, payload, alias):
+    assert sfu.room_alias(path, json.dumps(payload).encode()) == alias
 
 
 async def test_geoip_uses_trusted_ip_and_defaults_for_unknown(lab):
@@ -163,16 +163,17 @@ async def test_active_rooms_survive_restart_and_resolve_duplicates(lab):
     async with lab.router() as (client, router):
         assert await (await join(client)).text() == "us"
         assert (await status(client, router))["pinned_room_count"] == 1
-    lab.us.rooms = [{"name": LIVE_ALIAS, "num_participants": 0}, {"name": "other", "numParticipants": 3}]
+    lab.us.rooms = [{"name": LIVE_ALIAS, "num_participants": 1}, {"name": "other", "numParticipants": 3}]
     async with lab.router() as (client, router):
         snapshot = await status(client, router)
         assert snapshot["pinned_room_count"] == 0
         assert snapshot["regions"]["us"]["active_room_count"] == 2
-        assert snapshot["regions"]["us"]["participants"] == 3
-        assert await (await join(client, ip=EU_IP)).text() == "us"
-        lab.eu.rooms = [{"name": LIVE_ALIAS, "numParticipants": 0}]
+        assert snapshot["regions"]["us"]["participants"] == 4
+        assert await (await join(client, ip=EU_IP, path="/get_token")).text() == "us"
+        assert (await status(client, router))["pinned_room_count"] == 0
+        lab.eu.rooms = [{"name": LIVE_ALIAS, "numParticipants": 1}]
         await router.probe_all()
-        assert await (await join(client)).text() == "eu"  # Equal counts: default wins, even with US cached.
+        assert await (await join(client)).text() == "eu"  # Equal counts: default wins.
         lab.us.rooms[0]["num_participants"] = 2
         await router.probe_all()
         assert await (await join(client, ip=EU_IP)).text() == "us"
@@ -196,9 +197,7 @@ async def test_concurrent_cross_endpoint_joins_share_first_placement(lab):
         second = None
         try:
             await asyncio.wait_for(first_arrived.wait(), 2)
-            second = asyncio.create_task(join(
-                client, ip=EU_IP, path="/get_token", room_id=LIVE_ROOM, slot_id="m.call#ROOM",
-            ))
+            second = asyncio.create_task(join(client, ip=EU_IP, path="/get_token"))
             with pytest.raises(TimeoutError):
                 await asyncio.wait_for(second_reached_eu.wait(), 0.1)
         finally:
@@ -224,6 +223,19 @@ async def test_expired_pin_allows_new_placement(lab):
         assert await (await join(client)).text() == "us"
         await asyncio.sleep(0.03)
         assert (await status(client, router))["pinned_room_count"] == 0
+        assert await (await join(client, ip=EU_IP)).text() == "eu"
+
+
+async def test_observation_retires_pin_even_before_participants_join(lab):
+    async with lab.router() as (client, router):
+        assert await (await join(client)).text() == "us"
+        assert (await status(client, router))["pinned_room_count"] == 1
+        lab.us.rooms = [{"name": LIVE_ALIAS, "numParticipants": 0}]
+        await router.probe_all()
+        assert await (await join(client, ip=EU_IP)).text() == "us"
+        assert (await status(client, router))["pinned_room_count"] == 0
+        lab.us.rooms.clear()
+        await router.probe_all()
         assert await (await join(client, ip=EU_IP)).text() == "eu"
 
 
@@ -270,8 +282,7 @@ async def test_initial_probes_run_in_parallel_and_time_out(lab):
     async def boot_and_check():
         async with lab.router(probe_timeout=0.3, geoip_db_path="") as (client, router):
             snapshot = (await status(client, router))["regions"]
-            assert snapshot["eu"]["healthy"]
-            assert not snapshot["us"]["healthy"]
+            assert not any(r["healthy"] for r in snapshot.values())
             assert all(r["last_error"] == "TimeoutError" for r in snapshot.values())
         assert router.session.closed
         with pytest.raises(OSError):
@@ -292,7 +303,7 @@ async def test_probe_failure_threshold_ignores_unhealthy_pins(lab):
     lab.eu.probe_status = 503
     async with lab.router() as (client, router):
         snapshot = (await status(client, router))["regions"]
-        assert snapshot["eu"]["healthy"] and snapshot["eu"]["consecutive_failures"] == 1
+        assert not snapshot["eu"]["healthy"] and snapshot["eu"]["consecutive_failures"] == 1
         assert await (await join(client)).text() == "us"
         lab.eu.probe_status = 200
         lab.us.probe_status = 503
@@ -306,10 +317,9 @@ async def test_probe_failure_threshold_ignores_unhealthy_pins(lab):
 
 
 @pytest.mark.parametrize("failure", [500, None, "timeout"])
-async def test_failover_retries_and_repins_once(lab, failure):
+async def test_new_room_falls_back_and_pins_to_eu(lab, failure):
     released = asyncio.Event()
     async with lab.router(upstream_timeout=0.15) as (client, router):
-        assert await (await join(client)).text() == "us"
         if failure == "timeout":
             lab.us.jwt_hook = released.wait
         else:
@@ -319,9 +329,18 @@ async def test_failover_retries_and_repins_once(lab, failure):
             assert await (await join(client)).text() == "eu"
         finally:
             released.set()
-        assert len(lab.us.calls) == 2
+        assert len(lab.us.calls) == 1
         assert len(lab.eu.calls) == 2
         assert (await status(client, router))["pinned_room_count"] == 1
+
+
+async def test_observed_room_does_not_fail_over_on_token_failure(lab):
+    lab.us.rooms = [{"name": LIVE_ALIAS, "numParticipants": 3}]
+    lab.us.jwt_status = 500
+    async with lab.router() as (client, _):
+        response = await join(client, ip=EU_IP)
+        assert response.status == 500 and await response.text() == "us"
+        assert not lab.eu.calls
 
 
 @pytest.mark.parametrize("upstream_status", [401, 403])
@@ -392,7 +411,7 @@ async def test_health_preflight_and_private_status(lab):
         assert lab.eu.calls[0][:2] == ("OPTIONS", "/get_token?pref=1") and not lab.us.calls
         await join(client)
         telemetry = await status(client, router)
-        assert telemetry["pinned_room_count"] == 1
+        assert telemetry["pinned_room_count"] == 0
         us = telemetry["regions"]["us"]
         assert isinstance(us.pop("last_probe_ok_ts"), float)
         assert us == {
@@ -401,3 +420,14 @@ async def test_health_preflight_and_private_status(lab):
         }
         assert telemetry["regions"]["eu"]["default"] is True
         assert all(value not in json.dumps(telemetry) for value in (LIVE_ROOM, LIVE_ALIAS, US_IP, EU_IP))
+
+
+async def test_healthz_requires_at_least_one_healthy_backend(lab):
+    lab.eu.probe_status = lab.us.probe_status = 503
+    async with lab.router() as (client, router):
+        response = await client.get("/healthz")
+        assert response.status == 503 and await response.json() == {"status": "unavailable"}
+        lab.us.probe_status = 200
+        await router.probe_all()
+        response = await client.get("/healthz")
+        assert response.status == 200 and await response.json() == {"status": "ok"}
