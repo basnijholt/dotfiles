@@ -321,7 +321,7 @@ class Router:
 
     def active_owner(self, alias):
         return max(
-            (r for r in self.regions.values() if r.can_serve_rooms and alias in r.active_rooms),
+            (r for r in self.regions.values() if r.livekit_ok and alias in r.active_rooms),
             key=lambda r: (r.active_rooms[alias], r.config.default),
             default=None,
         )
@@ -368,12 +368,17 @@ class Router:
         alias = room_alias(request.path, body)
         if alias is None:
             return await self.forward(self.fallback_issuer(), request, body)
-        if owner := self.active_owner(alias):
-            return await self.forward(owner, request, body)
-        async with self.locks.setdefault(alias, asyncio.Lock()):
-            if (owner := self.active_owner(alias)) is None:
-                return await self.place_room(alias, request, body)
-        return await self.forward(owner, request, body)
+        if (owner := self.active_owner(alias)) is None:
+            async with self.locks.setdefault(alias, asyncio.Lock()):
+                if (owner := self.active_owner(alias)) is None:
+                    return await self.place_room(alias, request, body)
+        # Inventory owns the room even when its issuer cannot mint tokens.
+        if not owner.jwt_ok:
+            raise web.HTTPServiceUnavailable()
+        response = await self.forward(owner, request, body)
+        if 500 <= response.status < 600:
+            response.set_status(503)
+        return response
 
     async def place_room(self, alias, request, body):
         pin = self.pins.get(alias)

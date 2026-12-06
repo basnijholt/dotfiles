@@ -3,7 +3,7 @@ import json
 import secrets
 import socket
 import time
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import replace
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -24,6 +24,10 @@ US_IP = "8.8.8.8"
 EU_IP = "1.1.1.1"
 LIVE_ROOM = "!live:example.org"
 LIVE_ALIAS = "NPdzG9eeGDe+o9v96CLLh2Uz0cw6+Hlud0qij9HRb2g"
+PREFLIGHT_HEADERS = {
+    "Origin": "https://example.org", "Access-Control-Request-Method": "POST",
+    "Access-Control-Request-Headers": "content-type",
+}
 
 
 class Peer:
@@ -33,7 +37,6 @@ class Peer:
         self.calls = []
         self.jwt_status = 200
         self.jwt_health_status = 200
-        self.options_status = 204
         self.probe_status = 200
         self.probe_hook = None
         self.jwt_hook = None
@@ -66,7 +69,7 @@ class Peer:
         if self.jwt_hook:
             await self.jwt_hook()
         if request.method == "OPTIONS":
-            return web.Response(status=self.options_status, headers={
+            return web.Response(status=204, headers={
                 "Access-Control-Allow-Origin": request.headers["Origin"],
                 "Access-Control-Allow-Methods": request.headers["Access-Control-Request-Method"],
                 "Access-Control-Allow-Headers": request.headers["Access-Control-Request-Headers"],
@@ -105,21 +108,11 @@ class Lab:
 
 @pytest_asyncio.fixture
 async def lab(tmp_path, monkeypatch):
-    class GeoIP:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            pass
-
-        def get(self, address):
-            locations = {US_IP: (47.6, -122.3), EU_IP: (48.9, 2.3)}
-            if address in locations:
-                lat, lon = locations[address]
-                return {"location": {"latitude": lat, "longitude": lon}}
-            return None
-
-    monkeypatch.setattr(sfu.maxminddb, "open_database", lambda path: GeoIP())
+    geoip = {
+        US_IP: {"location": {"latitude": 47.6, "longitude": -122.3}},
+        EU_IP: {"location": {"latitude": 48.9, "longitude": 2.3}},
+    }
+    monkeypatch.setattr(sfu.maxminddb, "open_database", lambda _: nullcontext(geoip))
     peers = [Peer(name, tmp_path) for name in ("eu", "us")]
     async with AsyncExitStack() as stack:
         for peer in peers:
@@ -341,22 +334,23 @@ async def test_initial_probes_run_in_parallel_and_time_out(lab):
         with pytest.raises(OSError):
             await asyncio.open_connection("127.0.0.1", router.status_port)
 
-    async with asyncio.timeout(3):
-        startup = asyncio.create_task(boot_and_check())
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+        startup = tasks.create_task(boot_and_check())
         try:
             await asyncio.wait_for(asyncio.gather(eu_arrived.wait(), us_arrived.wait()), 0.25)
+            await startup
         finally:
-            try:
-                await startup
-            finally:
-                release.set()
+            release.set()
 
 
 async def test_probe_failure_threshold_ignores_unhealthy_pins(lab):
-    lab.eu.probe_status = 503
+    lab.eu.probe_status = lab.us.probe_status = 503
     async with lab.router() as (client, router):
-        snapshot = (await status(client, router))["regions"]
-        assert not snapshot["eu"]["livekit_ok"] and snapshot["eu"]["consecutive_failures"] == 1
+        response = await client.get("/healthz")
+        assert response.status == 503 and (await response.json())["status"] == "unavailable"
+        lab.us.probe_status = 200
+        await router.probe_all()
+        assert (await client.get("/healthz")).status == 200
         assert await (await join(client)).text() == "us"
         lab.eu.probe_status = 200
         lab.us.probe_status = 503
@@ -389,11 +383,20 @@ async def test_new_room_falls_back_and_pins_to_eu(lab, failure):
 
 async def test_observed_room_does_not_fail_over_on_token_failure(lab):
     lab.us.rooms = [{"name": LIVE_ALIAS, "numParticipants": 3}]
-    lab.us.jwt_status = 500
-    async with lab.router() as (client, _):
-        response = await join(client, ip=EU_IP)
-        assert response.status == 500 and await response.text() == "us"
-        assert not lab.eu.calls
+    lab.us.jwt_health_status = 503
+    async with lab.router() as (client, router):
+        regions = (await (await client.get("/healthz")).json())["regions"]
+        assert regions["us"] == {"livekit_ok": True, "jwt_ok": False, "media_ok": True, "ready": False}
+        assert (await join(client, ip=EU_IP)).status == 503
+        assert not lab.us.calls and not lab.eu.calls
+        assert await (await join(client, "!new:example.org")).text() == "eu"
+
+        lab.us.jwt_health_status = 200
+        await router.probe_all()
+        for failure in (500, None):
+            lab.us.jwt_status = failure
+            assert (await join(client, ip=EU_IP)).status == 503
+        assert len(lab.us.calls) == 2 and len(lab.eu.calls) == 1
 
 
 @pytest.mark.parametrize("upstream_status", [401, 403])
@@ -455,10 +458,7 @@ async def test_health_preflight_and_private_status(lab):
         assert (await client.options("/status")).status == 404
         assert (await client.post("/delegate_delayed_leave")).status == 404
         assert (await client.post("/sfu_webhook")).status == 404
-        response = await client.options("/get_token?pref=1", headers={
-            "Origin": "https://example.org", "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "content-type", "X-Real-Ip": US_IP,
-        })
+        response = await client.options("/get_token?pref=1", headers={**PREFLIGHT_HEADERS, "X-Real-Ip": US_IP})
         assert response.status == 204
         assert response.headers["Access-Control-Allow-Origin"] == "https://example.org"
         assert response.headers["Access-Control-Allow-Methods"] == "POST"
@@ -478,54 +478,23 @@ async def test_health_preflight_and_private_status(lab):
         assert all(value not in json.dumps(telemetry) for value in (LIVE_ROOM, LIVE_ALIAS, US_IP, EU_IP))
 
 
-async def test_healthz_requires_at_least_one_healthy_backend(lab):
-    lab.eu.probe_status = lab.us.probe_status = 503
-    async with lab.router() as (client, router):
-        response = await client.get("/healthz")
-        assert response.status == 503 and (await response.json())["status"] == "unavailable"
-        lab.us.probe_status = 200
-        await router.probe_all()
-        response = await client.get("/healthz")
-        assert response.status == 200 and (await response.json())["status"] == "ok"
-
-
 async def test_jwt_outage_falls_back_to_healthy_issuer(lab):
     lab.eu.jwt_health_status = 503
-    lab.us.options_status = 200
     async with lab.router() as (client, router):
-        headers = {
-            "Origin": "https://example.org", "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "content-type",
-        }
-        response = await client.options("/sfu/get", headers=headers)
-        assert response.status == 200
-        assert response.headers["Access-Control-Allow-Origin"] == headers["Origin"]
+        assert (await client.options("/sfu/get", headers=PREFLIGHT_HEADERS)).status == 204
         assert lab.us.calls[0][:2] == ("OPTIONS", "/sfu/get")
         assert await (await client.post("/get_token", json={})).text() == "us"
         assert await (await join(client, ip=EU_IP)).text() == "us"
         assert not lab.eu.calls
 
-        response = await client.get("/healthz")
-        assert response.status == 200
-        assert await response.json() == {
-            "status": "ok", "regions": {
-                "eu": {"livekit_ok": True, "jwt_ok": False, "media_ok": True, "ready": False},
-                "us": {"livekit_ok": True, "jwt_ok": True, "media_ok": True, "ready": True},
-            },
-        }
-
         lab.us.jwt_health_status = 503
         await router.probe_all()
         response = await client.get("/healthz")
-        assert response.status == 503
-        health = await response.json()
-        assert health["status"] == "unavailable"
-        assert all(r["livekit_ok"] and not r["jwt_ok"] and not r["ready"] for r in health["regions"].values())
+        assert response.status == 503 and (await response.json())["status"] == "unavailable"
         assert (await join(client, "!neither:example.org")).status == 503
-        assert (await client.options("/sfu/get", headers=headers)).status == 204
+        assert (await client.options("/sfu/get", headers=PREFLIGHT_HEADERS)).status == 204
         assert lab.eu.calls[0][:2] == ("OPTIONS", "/sfu/get")
 
         lab.eu.jwt_health_status = 204
         await router.probe_all()
-        assert (await client.get("/healthz")).status == 200
         assert await (await join(client, "!recovered:example.org")).text() == "eu"

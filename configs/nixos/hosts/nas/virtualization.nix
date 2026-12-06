@@ -143,7 +143,7 @@ let
           set_config sfu-us limits.memory 2GiB
           set_config sfu-us limits.memory.swap 1GiB
           set_config sfu-us security.privileged false
-          ensure_device sfu-us eth0 nic nictype=bridged parent=br0 host_name=veth-sfu-us
+          ensure_device sfu-us eth0 nic nictype=bridged parent=br0 host_name=veth-sfu-us security.mac_filtering=true
           ensure_device sfu-us root disk path=/ pool=ssd size=20GiB
           ${incus} storage volume set ssd container/sfu-us zfs.use_refquota=true
         else
