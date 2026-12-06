@@ -287,7 +287,8 @@ async def test_media_tcp_gate_and_background_recovery(lab):
                 assert await (await join(client, "!after:example.org")).text() == "us"
 
 
-async def test_active_room_survives_media_tcp_failure(lab):
+@pytest.mark.parametrize(("participants", "expected"), [(0, "eu"), (2, "us")])
+async def test_only_occupied_rooms_stay_on_region_after_media_failure(lab, participants, expected):
     async with await asyncio.start_server(lambda _, writer: writer.close(), "127.0.0.1", 0) as media:
         async with lab.router(media_port=media.sockets[0].getsockname()[1], probe_interval=60) as (client, router):
             assert await (await join(client, "!before:example.org")).text() == "us"
@@ -297,19 +298,18 @@ async def test_active_room_survives_media_tcp_failure(lab):
             assert await (await join(client, "!first-miss:example.org")).text() == "us"
 
             # Discover the room while TCP is down, not from a previous inventory.
-            lab.us.rooms = [{"name": LIVE_ALIAS, "numParticipants": 2}]
+            lab.us.rooms = [{"name": LIVE_ALIAS, "numParticipants": participants}]
             await router.probe_all()
-            assert await (await join(client, "!new:example.org")).text() == "eu"
-            assert await (await join(client, ip=EU_IP)).text() == "us"
-            assert await (await join(client, "!before:example.org", ip=EU_IP)).text() == "us"
+            assert await (await join(client, ip=EU_IP)).text() == expected
+            assert await (await join(client, "!before:example.org")).text() == "eu"
             us = (await status(client, router))["regions"]["us"]
             assert us["livekit_ok"] and us["jwt_ok"] and not us["media_ok"] and not us["ready"]
-            assert us["participants"] == 2
+            assert us["participants"] == participants
 
             lab.eu.jwt_health_status = 503
             await router.probe_all()
             assert (await client.get("/healthz")).status == 503
-            assert await (await join(client)).text() == "us"
+            assert (await join(client)).status == (200 if participants else 503)
 
 
 async def test_initial_probes_run_in_parallel_and_time_out(lab):

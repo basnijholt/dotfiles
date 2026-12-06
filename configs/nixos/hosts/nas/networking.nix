@@ -33,7 +33,7 @@
           ip daddr 192.168.1.6 tcp sport 7880 tcp flags & (syn | ack) != syn accept
           ip daddr 192.168.1.0/24 tcp sport { 22, 7881 } tcp flags & (syn | ack) != syn accept
           ip daddr . udp dport @lan_udp_peers udp sport 7882 accept
-          ip daddr { 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255 } drop
+          ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 255.255.255.255 } drop
         }
 
         chain postrouting {

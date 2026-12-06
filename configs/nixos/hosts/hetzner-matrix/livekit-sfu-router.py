@@ -299,7 +299,7 @@ class Router:
         self.pins = {
             alias: (region, deadline)
             for alias, (region, deadline) in self.pins.items()
-            if deadline > now and region.can_serve_rooms and self.active_owner(alias) is None
+            if deadline > now and region.ready and self.active_owner(alias) is None
         }
 
     def coordinates(self, request):
@@ -320,8 +320,12 @@ class Router:
         return None
 
     def active_owner(self, alias):
+        # A media outage keeps occupied calls sticky, but not empty rooms.
         return max(
-            (r for r in self.regions.values() if r.livekit_ok and alias in r.active_rooms),
+            (
+                r for r in self.regions.values()
+                if r.livekit_ok and alias in r.active_rooms and (r.media_ok or r.active_rooms[alias] > 0)
+            ),
             key=lambda r: (r.active_rooms[alias], r.config.default),
             default=None,
         )
@@ -382,8 +386,7 @@ class Router:
 
     async def place_room(self, alias, request, body):
         pin = self.pins.get(alias)
-        # A successful placement awaiting inventory is also sticky through media failures.
-        if pin and pin[1] > time.monotonic() and pin[0].can_serve_rooms:
+        if pin and pin[1] > time.monotonic() and pin[0].ready:
             region = pin[0]
         else:
             self.pins.pop(alias, None)
@@ -401,7 +404,7 @@ class Router:
             region = self.default
             response = await self.forward(region, request, body)
         # Bridge initial creation until ListRooms sees it, without renewing the pin on joins.
-        if 200 <= response.status < 300 and self.active_owner(alias) is None:
+        if 200 <= response.status < 300 and region.ready and self.active_owner(alias) is None:
             self.pins.setdefault(alias, (region, time.monotonic() + self.config.room_cache_ttl))
         return response
 

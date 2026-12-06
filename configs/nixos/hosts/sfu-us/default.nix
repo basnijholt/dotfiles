@@ -59,6 +59,30 @@ in
     };
   };
 
+  systemd.timers.livekit-wan-ip-watch = {
+    wantedBy = [ "timers.target" ];
+    timerConfig.OnCalendar = "*:0/5";
+  };
+
+  systemd.services.livekit-wan-ip-watch = {
+    description = "Refresh LiveKit's advertised IP after a WAN address change";
+    path = [ pkgs.curl ];
+    serviceConfig.Type = "oneshot";
+    script = ''
+      pattern='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+      for url in https://api.ipify.org https://checkip.amazonaws.com; do
+        ip=$(curl -4fsS --max-time 5 "$url") && [[ $ip =~ $pattern ]] || continue
+        state=/run/livekit-wan-ip
+        previous=$(cat "$state" 2>/dev/null) || previous=
+        [[ $ip != "$previous" ]] || exit 0
+        printf '%s\n' "$ip" > "$state" || exit 1
+        [[ -z $previous ]] || exec ${pkgs.systemd}/bin/systemctl try-restart livekit.service
+        exit 0
+      done
+      echo "No valid WAN IPv4 from either endpoint" >&2
+    '';
+  };
+
   services.tailscale.enable = lib.mkForce false;
   services.syncthing.enable = lib.mkForce false;
   services.fwupd.enable = lib.mkForce false;

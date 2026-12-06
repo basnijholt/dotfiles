@@ -42,7 +42,7 @@
         oifname "lo" accept;
         ip daddr { 224.0.0.0/4, 255.255.255.255 } counter drop;
         ct state established,related accept;
-        ip daddr { 10.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter drop;
+        ip daddr { 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter drop;
       }
     '';
   };
