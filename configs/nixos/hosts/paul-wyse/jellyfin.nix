@@ -73,11 +73,12 @@ in
     after = [ "rclone-media.service" ];
     wants = [ "rclone-media.service" ];
 
-    # Stop retrying persistent startup failures, such as low disk space.
-    unitConfig = {
-      StartLimitIntervalSec = 300;
-      StartLimitBurst = 5;
+    # Back off without locking out Jellyfin after a temporary dip in free space.
+    unitConfig.StartLimitIntervalSec = 0;
+    serviceConfig = {
+      RestartSec = "30s";
+      RestartSteps = 5;
+      RestartMaxDelaySec = "30min";
     };
-    serviceConfig.RestartSec = "30s";
   };
 }
