@@ -74,9 +74,9 @@
               # Undo persistent away-mode settings without zapping BetterDisplay.
               power.sleep.display = 10;
               power.restartAfterFreeze = false;
+              system.activationScripts.power.text = nixpkgs.lib.mkAfter "pmset -a disablesleep 0\n";
               system.defaults.CustomUserPreferences."io.tailscale.ipn.macsys"."AlwaysOn.Enabled" = false;
               homebrew.casks = [ "betterdisplay" ];
-              system.activationScripts.postActivation.text = "pmset -a disablesleep 0\n";
             }
           ];
         };
@@ -87,7 +87,11 @@
           primaryUser = "basnijholt";
           extraModules = m5Common ++ [
             ./always-on.nix
-            { local.tamperLock.enable = true; }
+            {
+              local.tamperLock.enable = true;
+              # Don't leave this portable Mac capped at 80% after returning to laptop mode.
+              local.chargeLimit = nixpkgs.lib.mkForce null;
+            }
           ];
         };
         # M5 Max
