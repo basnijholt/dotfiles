@@ -36,8 +36,8 @@ in
           --config /etc/rclone/rclone.conf \
           --vfs-cache-mode full \
           --vfs-read-ahead 512M \
-          --vfs-cache-max-size 5G \
-          --vfs-cache-min-free-space 2G \
+          --vfs-cache-max-size 2G \
+          --vfs-cache-min-free-space 4G \
           --vfs-cache-max-age 48h \
           --buffer-size 256M \
           --vfs-read-chunk-size 64M \
@@ -72,5 +72,13 @@ in
   systemd.services.jellyfin = {
     after = [ "rclone-media.service" ];
     wants = [ "rclone-media.service" ];
+
+    # Back off without locking out Jellyfin after a temporary dip in free space.
+    unitConfig.StartLimitIntervalSec = 0;
+    serviceConfig = {
+      RestartSec = "30s";
+      RestartSteps = 5;
+      RestartMaxDelaySec = "30min";
+    };
   };
 }
