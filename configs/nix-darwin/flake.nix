@@ -47,6 +47,21 @@
           ]
           ++ extraModules;
         };
+      m5Common = [
+        {
+          networking.hostName = "basnijholt-macbook-pro-m5";
+          networking.computerName = "basnijholt-macbook-pro-m5";
+          services.macos-hotkey-app-switcher.enable = true;
+          local.t3code = {
+            enable = true;
+            host = "100.64.0.39";
+          };
+          local.paseo = {
+            enable = true;
+            host = "100.64.0.39";
+          };
+        }
+      ];
     in
     {
       darwinConfigurations = {
@@ -54,20 +69,25 @@
         "basnijholt-macbook-pro-m5" = mkDarwin {
           privacyApps = true;
           primaryUser = "basnijholt";
-          extraModules = [
+          extraModules = m5Common ++ [
             {
-              networking.hostName = "basnijholt-macbook-pro-m5";
-              networking.computerName = "basnijholt-macbook-pro-m5";
-              services.macos-hotkey-app-switcher.enable = true;
-              local.t3code = {
-                enable = true;
-                host = "100.64.0.39";
-              };
-              local.paseo = {
-                enable = true;
-                host = "100.64.0.39";
-              };
+              # Undo persistent away-mode settings without zapping BetterDisplay.
+              power.sleep.display = 10;
+              power.restartAfterFreeze = false;
+              system.defaults.CustomUserPreferences."io.tailscale.ipn.macsys"."AlwaysOn.Enabled" = false;
+              homebrew.casks = [ "betterdisplay" ];
+              system.activationScripts.postActivation.text = "pmset -a disablesleep 0\n";
             }
+          ];
+        };
+        # Enter: sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless
+        # Return: nixswitch (LocalHostName stays basnijholt-macbook-pro-m5).
+        "basnijholt-macbook-pro-m5-headless" = mkDarwin {
+          privacyApps = true;
+          primaryUser = "basnijholt";
+          extraModules = m5Common ++ [
+            ./always-on.nix
+            { local.tamperLock.enable = true; }
           ];
         };
         # M5 Max
