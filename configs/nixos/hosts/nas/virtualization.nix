@@ -129,8 +129,8 @@ let
           # Docker inside the container, like the mindroom LXC on pc
           set_config dev-lxc security.nesting true
           ensure_device dev-lxc eth0 nic nictype=bridged parent=br0
-          ensure_device dev-lxc root disk path=/ pool=ssd size=200GiB
-          # Snapshots use pool space, not dev-lxc's 200 GiB quota; tank/backups keeps history.
+          ensure_device dev-lxc root disk path=/ pool=ssd size=500GiB
+          # Snapshots use pool space, not dev-lxc's 500 GiB quota; tank/backups keeps history.
           ${incus} storage volume set ssd container/dev-lxc zfs.use_refquota=true
         else
           echo "Skipping dev-lxc: Incus instance not created"
