@@ -60,4 +60,16 @@
     "https://cache.nixos.org/"
     "https://nix-community.cachix.org"
   ];
+
+  # Small disk (28.5 GiB eMMC pool): a month of old generations leaves too
+  # little room for Jellyfin's 2 GiB startup free-space check.
+  nix.gc.options = "--delete-older-than 7d";
+
+  services.journald.settings.Journal.SystemMaxUse = "100M";
+
+  # Avoid writing crash dumps to eMMC, even temporarily for stack traces.
+  systemd.coredump.settings.Coredump = {
+    Storage = "none";
+    ProcessSizeMax = 0;
+  };
 }

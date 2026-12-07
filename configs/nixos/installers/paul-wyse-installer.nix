@@ -121,6 +121,7 @@ let
     # Cleanup
     rm -rf /mnt/tmp/nix-build
     swapoff /dev/zvol/zroot/swap
+    zfs destroy zroot/swap
 
     echo ""
     echo "=== Installation complete! ==="

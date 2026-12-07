@@ -36,8 +36,8 @@ in
           --config /etc/rclone/rclone.conf \
           --vfs-cache-mode full \
           --vfs-read-ahead 512M \
-          --vfs-cache-max-size 5G \
-          --vfs-cache-min-free-space 2G \
+          --vfs-cache-max-size 2G \
+          --vfs-cache-min-free-space 4G \
           --vfs-cache-max-age 48h \
           --buffer-size 256M \
           --vfs-read-chunk-size 64M \
@@ -72,5 +72,12 @@ in
   systemd.services.jellyfin = {
     after = [ "rclone-media.service" ];
     wants = [ "rclone-media.service" ];
+
+    # Stop retrying persistent startup failures, such as low disk space.
+    unitConfig = {
+      StartLimitIntervalSec = 300;
+      StartLimitBurst = 5;
+    };
+    serviceConfig.RestartSec = "30s";
   };
 }
