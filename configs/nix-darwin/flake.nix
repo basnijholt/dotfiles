@@ -8,6 +8,12 @@
     nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
     macos-hotkey-app-switcher.url = "github:basnijholt/macos-hotkey-app-switcher";
     macos-hotkey-app-switcher.inputs.nixpkgs.follows = "nixpkgs";
+    ragenix.url = "github:yaxitech/ragenix";
+    ragenix.inputs.nixpkgs.follows = "nixpkgs";
+    dotfiles-secrets = {
+      url = "git+ssh://git@github.com/basnijholt/dotfiles-secrets";
+      flake = false;
+    };
   };
 
   outputs =
@@ -16,8 +22,17 @@
       nix-darwin,
       nixpkgs,
       macos-hotkey-app-switcher,
+      ragenix,
+      dotfiles-secrets,
     }:
     let
+      # Home secrets (~/.ssh, tokens) from dotfiles-secrets, plus an
+      # authorized_keys generated from the public key list.
+      basSecrets = groups: {
+        local.homeSecrets.groups = groups;
+        users.users.basnijholt.openssh.authorizedKeys.keys =
+          (import ../nixos/common/ssh-keys.nix).sshKeys;
+      };
       mkDarwin =
         {
           privacyApps,
@@ -32,6 +47,8 @@
             ./paseo.nix
             ./worktree-venv-cleanup.nix
             macos-hotkey-app-switcher.darwinModules.default
+            ragenix.darwinModules.default
+            "${dotfiles-secrets}/module.nix"
             ./charge-limit.nix
             ./tamper-lock.nix
             {
@@ -48,6 +65,7 @@
           ++ extraModules;
         };
       m5Common = [
+        (basSecrets [ "ssh" "dev" "terraform" ])
         {
           networking.hostName = "basnijholt-macbook-pro-m5";
           networking.computerName = "basnijholt-macbook-pro-m5";
@@ -100,6 +118,8 @@
           primaryUser = "basnijholt";
           extraModules = [
             ./always-on.nix
+            # TODO: enable once its host key is in dotfiles-secrets/secrets.nix (offline 2026-12-06)
+            # (basSecrets [ "ssh" "dev" ])
             {
               networking.hostName = "basnijholt-macbook-pro-m5-2";
               networking.computerName = "basnijholt-macbook-pro-m5-2";
@@ -122,6 +142,7 @@
           extraModules = [
             ./always-on.nix
             ./imessage.nix
+            (basSecrets [ "ssh" "dev" ])
             {
               # Pinned so a name collision on the LAN can't turn it into "-3",
               # which breaks darwin-rebuild's LocalHostName flake lookup

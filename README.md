@@ -126,7 +126,7 @@ git lfs install
 # 3. SSH through the 1Password agent (install 1Password and enable its SSH agent first)
 export SSH_AUTH_SOCK=~/Library/Group\ Containers/2BUA8C4S2C.com.1password/t/agent.sock
 
-# 4. Clone and install. Approved hosts also clone/update dotfiles-secrets.
+# 4. Clone and install. Secrets arrive with darwin-rebuild/nixos-rebuild (agenix).
 git clone --recurse-submodules -j8 git@github.com:basnijholt/dotfiles.git ~/dotfiles
 cd ~/dotfiles
 ./install
@@ -229,7 +229,6 @@ This will give you an interactive Zsh session within an Ubuntu container, config
 │   ├── test-submodule-urls.sh
 │   ├── test-sync-baspowers.sh
 │   ├── test-sync-local-dotfiles.sh
-│   ├── test-sync-secrets.sh
 │   └── test-sync-uv.sh
 └── uninstall.py                     # Uninstallation script
 ```
@@ -353,7 +352,6 @@ scripts
 ├── sync-dotfiles.sh            # Push updater to hosts and trigger sync/install
 ├── sync-local-dotfiles.sh      # On a host: pull latest and optionally run ./install
 ├── sync-photos-to-nas.sh       # Sync photos to the NAS
-├── sync-secrets.sh
 ├── sync-submodules.sh
 ├── sync-t3.sh                  # Link this host's T3 Code server with the other T3 hosts
 ├── sync-uv.sh                  # Globally install uv tools I frequently use
@@ -515,9 +513,7 @@ The repository includes scripts to easily sync your dotfiles to remote machines:
 
 ## 🔐 Secrets Management
 
-Sensitive information is stored in a separate private repository with additional encryption using GPG and [git-secret](https://github.com/sobolevn/git-secret).
-
-On approved hostnames, `scripts/sync-secrets.sh` clones the private repository into `secrets/` or fast-forwards its existing `main` checkout, then runs `secrets/install`. Other hosts skip it without contacting the private repository or running a retained installer. GitHub SSH authentication and the appropriate GPG key are still required.
+Home-directory secrets (`~/.ssh`, API tokens, tool configs) live in the private `dotfiles-secrets` repository as [age](https://age-encryption.org) files. Both flakes take it as a non-flake input and import its `module.nix` next to [ragenix](https://github.com/yaxitech/ragenix); each host picks groups with `local.homeSecrets.groups = [ "ssh" "dev" ];`. agenix decrypts them with the host's SSH key during `darwin-rebuild`/`nixos-rebuild` (and comin), so no checkout or GPG key is needed on the machine. Fetching the input needs GitHub SSH access to the private repository.
 
 ## 🔍 Customization
 

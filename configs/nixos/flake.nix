@@ -23,6 +23,10 @@
       url = "github:yaxitech/ragenix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    dotfiles-secrets = {
+      url = "git+ssh://git@github.com/basnijholt/dotfiles-secrets";
+      flake = false;
+    };
     zfs-unlock = {
       url = "github:basnijholt/zfs-unlock";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -53,6 +57,7 @@
       disko,
       comin,
       ragenix,
+      dotfiles-secrets,
       zfs-unlock,
       zfs-tenant,
       mindroom-sygnal,
@@ -62,6 +67,12 @@
     }:
     let
       lib = nixpkgs.lib;
+      # Home secrets from the private dotfiles-secrets repo (see its inventory.nix).
+      homeSecrets = groups: [
+        ragenix.nixosModules.default
+        "${dotfiles-secrets}/module.nix"
+        { local.homeSecrets.groups = groups; }
+      ];
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
 
@@ -107,12 +118,12 @@
     in
     {
       nixosConfigurations = {
-        pc = mkHost [
+        pc = mkHost (homeSecrets [ "ssh" "dev" ] ++ [
           disko.nixosModules.disko
           ./hosts/pc/disko.nix
           ./hosts/pc/default.nix
           ./hosts/pc/hardware-configuration.nix
-        ];
+        ]);
 
         # Local-only variant for `nixos-anywhere --vm-test`: the test harness
         # installs GRUB as removable, which asserts canTouchEfiVariables off.
@@ -213,9 +224,9 @@
         ];
 
         # Docker-focused LXC container for Incus
-        docker-lxc = mkHost [
+        docker-lxc = mkHost (homeSecrets [ "rcloneNas" ] ++ [
           ./hosts/docker-lxc/default.nix
-        ];
+        ]);
 
         # Nix cache server LXC for Incus - builds and caches NixOS configurations
         nix-cache = mkHost [
@@ -315,13 +326,13 @@
         ];
 
         # Raspberry Pi 4 - uses nixos-raspberrypi for hardware + ZFS on SSD
-        pi4 = mkPi nixos-raspberrypi.nixosModules.raspberry-pi-4.base [
+        pi4 = mkPi nixos-raspberrypi.nixosModules.raspberry-pi-4.base (homeSecrets [ "zfsUnlock" ] ++ [
           disko.nixosModules.disko
           zfs-unlock.nixosModules.client
           ./hosts/pi4/disko.nix
           ./hosts/pi4/default.nix
           ./hosts/pi4/hardware-configuration.nix
-        ];
+        ]);
 
         # Raspberry Pi 3 - simple SD card setup with WiFi
         pi3 = mkPi nixos-raspberrypi.nixosModules.raspberry-pi-3.base [
