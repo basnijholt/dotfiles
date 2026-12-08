@@ -66,6 +66,8 @@ in
       # Sampling follows Unsloth's thinking-mode recommendation. The chat
       # template defaults to reasoning_effort=high with preserve_thinking enabled.
       # Omit --chat-template-kwargs so callers can pass reasoning_effort=off.
+      # 2026-12-07: Qwen MTP update (e45bb952) + updated Unsloth GGUF raised 3rd-token draft acceptance 0.16 -> ~0.55.
+      # Mean accepted length 2.51 -> 3.07, decode 192 -> 221 tok/s; --spec-draft-n-max 3 is now optimal.
       "qwen4:35b-a3b":
         name: "Qwen4 35B-A3B · llama.cpp"
         description: "UD-Q5_K_XL GGUF with Q5_1 engram (SSD mmap), vision, and MTP."
@@ -88,7 +90,7 @@ in
           --load-mode mmap
           --lazy-mode on
           --spec-type draft-mtp
-          --spec-draft-n-max 2
+          --spec-draft-n-max 3
           --temp 1.0
           --top-p 0.95
           --top-k 20
