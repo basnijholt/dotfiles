@@ -11,12 +11,11 @@
   networking.firewall.interfaces.tailscale0.allowedTCPPorts = [
     8766  # MindRoom frontend/API via Tailscale IP / MagicDNS
   ];
-  # Docker workers call mindroom-chat back via host.docker.internal for
-  # minimal-mode mindroom-agent; the API requires MINDROOM_API_KEY.
-  # 8768 is mindroom-chat's egress broker (Agent Keys), which injects
-  # API keys into worker HTTPS calls; workers authenticate with a token.
-  networking.firewall.interfaces.docker0.allowedTCPPorts = [
-    8766  # mindroom-chat API
+  # Workers on mindroom-worker-net-1e8cf4cc188b use the deterministic
+  # mr-61dd7d5930ee bridge for the capability-only gateway (8767) and egress
+  # broker (8768), not the general API (8766).
+  networking.firewall.interfaces."mr-61dd7d5930ee".allowedTCPPorts = [
+    8767  # mindroom-chat isolated script gateway + Agent CLI
     8768  # mindroom-chat egress broker
   ];
 }

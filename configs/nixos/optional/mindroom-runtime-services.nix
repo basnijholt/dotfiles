@@ -127,6 +127,12 @@ in
           # :8766). Lets publish_report / OAuth / CORS emit absolute public URLs
           # instead of bare relative paths.
           "MINDROOM_PUBLIC_URL=https://mindroom.lab.mindroom.chat"
+          # Workers use the capability-only listener over mr-61dd7d5930ee
+          # instead of hairpinning through MINDROOM_PUBLIC_URL. The primary
+          # must allow host.docker.internal via MINDROOM_SCRIPT_GATEWAY_URL.
+          "MINDROOM_SCRIPT_GATEWAY_PORT=8767"
+          "MINDROOM_SCRIPT_GATEWAY_ISOLATED=true"
+          "MINDROOM_SCRIPT_GATEWAY_URL=http://host.docker.internal:8767/api/script-gateway"
         ];
         ExecStart = "${mindroom-uv "/home/basnijholt/.mindroom-chat" "run --api-port 8766"}";
         Restart = "always";
