@@ -4,9 +4,8 @@
 # Paths are repo-root relative; exact matches only (no globs).
 ###############################################
 
-# Private secrets checkout and its host-gated sync script
+# Old private secrets checkout
 secrets
-scripts/sync-secrets.sh
 
 .cursorignore
 .github

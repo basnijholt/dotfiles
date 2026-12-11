@@ -95,6 +95,22 @@
         "type": "github"
       }
     },
+    "dotfiles-secrets": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797029837,
+        "narHash": "sha256-1saAQIlRT7nQyZPj+OjPZTPMQgZuL9yAwkXzzh1tnFM=",
+        "ref": "refs/heads/main",
+        "rev": "c855ddc329c81b9d4c0b64e95850a850ac4888cd",
+        "revCount": 187,
+        "type": "git",
+        "url": "ssh://git@github.com/basnijholt/dotfiles-secrets"
+      },
+      "original": {
+        "type": "git",
+        "url": "ssh://git@github.com/basnijholt/dotfiles-secrets"
+      }
+    },
     "flake-compat": {
       "flake": false,
       "locked": {
@@ -350,6 +366,7 @@
       "inputs": {
         "comin": "comin",
         "disko": "disko",
+        "dotfiles-secrets": "dotfiles-secrets",
         "home-manager": "home-manager",
         "home-manager-pi": "home-manager-pi",
         "livekit-sfu-router": "livekit-sfu-router",
