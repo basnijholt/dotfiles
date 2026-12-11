@@ -96,3 +96,7 @@ See [hosts/nix-cache/README.md](./hosts/nix-cache/README.md) for instructions on
 ## Paul's Wyse 5070 Gateway (paul-wyse)
 
 See [hosts/paul-wyse/README.md](./hosts/paul-wyse/README.md) for installation and setup instructions.
+
+## Primary NAS (nas)
+
+See [hosts/nas/README.md](./hosts/nas/README.md) for the NAS ZFS/Incus architecture and [hosts/nas/CUTOVER.md](./hosts/nas/CUTOVER.md) for reinstall and recovery notes.

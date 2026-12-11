@@ -16,7 +16,7 @@ This config is deliberately conservative:
 - It enables Docker and Incus, preseeds Incus daemon storage/network/profile state, and provides a post-import helper for known Incus instances.
   Existing container root filesystems were recovered with `incus admin recover` during cutover and would need the same treatment after a future reinstall.
 - Encrypted datasets are not unlocked at boot by this config.
-  Run `zfs-unlock-encrypted-datasets` after boot and provide passphrases interactively, or deploy `zfs-unlock` as the off-box NixOS/OpenZFS successor to the old TrueNAS API unlock flow.
+  They are unlocked remotely after boot via `zfs-unlock` (`zfs-unlock.nix` + `hosts/pi4/zfs-unlock-client.nix`), or interactively with `zfs-unlock-encrypted-datasets`.
 - Sanoid approximates the local snapshot cadence.
   Existing non-Sanoid snapshots are preserved, replication services are declared separately, and old files can be restored directly from `.zfs/snapshot/` when needed.
   Replicated backup targets under `tank/backups` are excluded from NAS-local autosnapshots so snapshot-freshness monitoring reflects replication rather than local Sanoid activity.
