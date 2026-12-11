@@ -65,8 +65,7 @@
           ++ extraModules;
         };
       m5Common = [
-        # Pilot: dev tokens only. Full set: (basSecrets [ "ssh" "dev" "terraform" ])
-        { local.homeSecrets.groups = [ "dev" ]; }
+        (basSecrets [ "ssh" "dev" "terraform" ])
         {
           networking.hostName = "basnijholt-macbook-pro-m5";
           networking.computerName = "basnijholt-macbook-pro-m5";
