@@ -4,7 +4,9 @@
 let
   vllmSwap = "/var/lib/vllm-swap/current/bin/vllm-swap";
   strataSwap = "/var/lib/strata/current/bin/strata-qwen4-server";
+  strataSwapUncensored = "/var/lib/strata/current/bin/strata-qwen4-uncensored-server";
   atomicInkling = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Inkling-2-Mini-GGUF/snapshots/309509848b3151419aa26d069eb03db57fd29a00";
+  atomicQwen4Uncensored = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Qwen4-35B-A3B-Uncensored-GGUF/snapshots/220263cd4e7087d6f95292b1facd6445b2326a07";
 in
 {
   imports = [
@@ -105,6 +107,58 @@ in
         name: "Qwen4 35B-A3B · Strata"
         description: "Packed UD-Q5_K_XL GGUF with Q5_1 engram (SSD mmap), vision, and MTP."
         cmd: "${strataSwap} --port ''${PORT}"
+        proxy: "http://127.0.0.1:''${PORT}"
+        checkEndpoint: /health
+        capabilities:
+          in: [text, image]
+          out: [text]
+          tools: true
+          context: 262144
+        unloadTimeout: 120
+
+      # Source: https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF
+      # AD-Q5_K_M: 28.29 GB GPU weights + 15.36 GB Q5_1 engram split + 0.90 GB BF16 vision projector.
+      #   hf download AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00001-of-00002.gguf \
+      #     Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00002-of-00002.gguf \
+      #     mmproj-Qwen4-35B-A3B-BF16.gguf --revision 220263cd4e7087d6f95292b1facd6445b2326a07
+      # Keep --spec-draft-n-max 2: AtomicChat used the Dec 3 base checkpoint (849378c8), before the Dec 7 MTP update.
+      "qwen4:35b-a3b-uncensored":
+        name: "Qwen4 35B-A3B · llama.cpp · Uncensored"
+        description: "AtomicChat AD-Q5_K_M GGUF with Q5_1 engram (SSD mmap), vision, and MTP."
+        cmd: |
+          ${pkgs.llama-cpp}/bin/llama-server
+          --model ${atomicQwen4Uncensored}/Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00001-of-00002.gguf
+          --mmproj ${atomicQwen4Uncensored}/mmproj-Qwen4-35B-A3B-BF16.gguf
+          --image-min-tokens 1024
+          --port ''${PORT}
+          --ctx-size 262144
+          --fit on
+          --fit-target 1024,1024
+          --parallel 1
+          --batch-size 4096
+          --ubatch-size 512
+          --flash-attn on
+          --cache-type-k q8_0
+          --cache-type-v q8_0
+          --split-mode layer
+          --load-mode mmap
+          --lazy-mode on
+          --spec-type draft-mtp
+          --spec-draft-n-max 2
+          --temp 1.0
+          --top-p 0.95
+          --top-k 20
+          --min-p 0.0
+          --presence-penalty 0.0
+          --repeat-penalty 1.0
+          --jinja
+
+      # Deploy basnijholt/ai-lab strata/ to /var/lib/strata/current, then run
+      # /var/lib/strata/current/bin/strata-prepare-qwen4 --uncensored once as basnijholt.
+      "qwen4:35b-a3b-uncensored-strata":
+        name: "Qwen4 35B-A3B · Strata · Uncensored"
+        description: "Packed AtomicChat AD-Q5_K_M GGUF with Q5_1 engram (SSD mmap), vision, and MTP."
+        cmd: "${strataSwapUncensored} --port ''${PORT}"
         proxy: "http://127.0.0.1:''${PORT}"
         checkEndpoint: /health
         capabilities:
