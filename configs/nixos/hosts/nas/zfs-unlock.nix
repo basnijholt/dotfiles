@@ -9,7 +9,7 @@
       "ssd"
       "tank/frigate"
       "tank/photos"
-      "tank/stash"
+      "tank/raw"
       "tank/photos-export"
       "tank/syncthing"
       "tank/share"
