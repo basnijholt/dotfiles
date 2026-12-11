@@ -16,6 +16,6 @@
   rtcRouterStatusPort = 8093;
   # Releases of the MindRoom Chat static build and the `current` symlink Caddy serves.
   chatPublishedPath = "/var/www/mindroom-chat";
-  tuwunelVersion = "v2.1.0-mindroom.11";
-  tuwunelArchiveHash = "sha256-hZHl/vgyzc5NMp/LZHHOD3y3HjDKZgqzZ/l7qqgyiw4=";
+  tuwunelVersion = "v2.1.0-mindroom.13";
+  tuwunelArchiveHash = "sha256-hLjMedjOt0QYPtVbTvrAc6EmnGwfstyWoYGVG+C/mfo=";
 }
