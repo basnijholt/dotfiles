@@ -25,6 +25,7 @@
     ./keyboard-remap.nix
     ./gaming.nix
     ./debugging.nix
+    ./netconsole.nix
     ./ai.nix
     ./t3-links.nix
     ./nvidia-graphics.nix

@@ -12,6 +12,7 @@
     ./friend-backups.nix
     ./health.nix
     ./identity.nix
+    ./netconsole-receiver.nix
     ./networking.nix
     ./storage.nix
     ./nfs.nix
