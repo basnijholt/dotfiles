@@ -170,6 +170,23 @@
                 "whatsapp"
               ];
             }
+            ({ config, lib, pkgs, ... }: {
+              system.build.swerty = pkgs.runCommand "swerty-layout" { nativeBuildInputs = [ pkgs.unzip ]; } ''
+                mkdir -p "$out"
+                unzip ${pkgs.fetchurl {
+                  url = "https://johanegustafsson.net/projects/swerty/swerty-mac.zip";
+                  hash = "sha256-UQ/TnxWR3saFZRRsffnGN8Uvya1zozal68TbJSsoonY=";
+                }} Swerty.keylayout Swerty.icns -d "$out"
+              '';
+
+              system.activationScripts.postActivation.text = lib.mkAfter ''
+                /usr/bin/sudo -H -u ${lib.escapeShellArg config.system.primaryUser} -- /bin/sh -c '
+                  layouts="$HOME/Library/Keyboard Layouts"
+                  /bin/mkdir -p "$layouts" &&
+                    /usr/bin/install -m 0644 "$1/Swerty.keylayout" "$1/Swerty.icns" "$layouts/"
+                ' sh "${config.system.build.swerty}"
+              '';
+            })
           ];
         };
       };
