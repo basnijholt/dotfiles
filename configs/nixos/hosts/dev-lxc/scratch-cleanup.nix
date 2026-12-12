@@ -21,8 +21,13 @@
   };
 
   systemd.tmpfiles.settings."10-dev-lxc-scratch" = {
+    # /dev/shm is RAM on the NAS host; agent runs leave multi-GB scratch dirs there.
+    "/dev/shm".e.age = "12h";
     "/tmp".e.age = "1d";
     "/home/basnijholt/.local/share/Trash/files".e.age = "1d";
     "/home/basnijholt/.local/share/Trash/info".e.age = "1d";
   };
+
+  # The default daily sweep would let /dev/shm leftovers live up to 36h.
+  systemd.timers.systemd-tmpfiles-clean.timerConfig.OnUnitActiveSec = "1h";
 }
