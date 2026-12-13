@@ -48,6 +48,7 @@
           ++ extraModules;
         };
       m5Common = [
+        ./vllm-metal.nix
         {
           networking.hostName = "basnijholt-macbook-pro-m5";
           networking.computerName = "basnijholt-macbook-pro-m5";
