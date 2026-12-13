@@ -39,11 +39,11 @@
     "dotfiles-secrets": {
       "flake": false,
       "locked": {
-        "lastModified": 1797029837,
-        "narHash": "sha256-1saAQIlRT7nQyZPj+OjPZTPMQgZuL9yAwkXzzh1tnFM=",
+        "lastModified": 1797201839,
+        "narHash": "sha256-idTwFScrEgjtDVeIAYmbEBPyLbCT45YZ8FoA+Os3WhA=",
         "ref": "refs/heads/main",
-        "rev": "c855ddc329c81b9d4c0b64e95850a850ac4888cd",
-        "revCount": 187,
+        "rev": "e90949e935eee6b9cc2780dc544aee608479e926",
+        "revCount": 188,
         "type": "git",
         "url": "ssh://git@github.com/basnijholt/dotfiles-secrets"
       },
