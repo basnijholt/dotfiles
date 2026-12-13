@@ -160,6 +160,8 @@
                 # login agent still opens the existing app.
                 casks = nixpkgs.lib.mkForce [
                   "1password"
+                  "brave-browser"
+                  "google-chrome"
                   "iterm2"
                   "tailscale-app"
                 ];
