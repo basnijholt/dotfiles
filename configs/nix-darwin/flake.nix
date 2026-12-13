@@ -151,8 +151,25 @@
               networking.hostName = "basnijholt-macbook-air-m1";
               networking.computerName = "basnijholt-macbook-air-m1";
               local.tamperLock.enable = true;
-              # Leave the previous user's Homebrew install (including BetterDisplay) untouched.
-              homebrew.enable = nixpkgs.lib.mkForce false;
+              homebrew = {
+                brews = nixpkgs.lib.mkForce [ ];
+                taps = nixpkgs.lib.mkForce [ ];
+                extraConfig = nixpkgs.lib.mkForce "";
+                # Keep the manual ~/Applications/BetterDisplay.app (4.3.7):
+                # the 5.3.3 cask is incompatible with macOS 26.2. The shared
+                # login agent still opens the existing app.
+                casks = nixpkgs.lib.mkForce [
+                  "1password"
+                  "iterm2"
+                  "tailscale-app"
+                ];
+                onActivation = {
+                  autoUpdate = nixpkgs.lib.mkForce false;
+                  cleanup = nixpkgs.lib.mkForce "none";
+                  extraFlags = nixpkgs.lib.mkForce [ ];
+                  upgrade = nixpkgs.lib.mkForce false;
+                };
+              };
             }
           ];
         };
