@@ -5,6 +5,11 @@
 { pkgs, ... }:
 
 {
+  # netconsole only forwards messages that pass the console loglevel. The
+  # default (4) drops warnings, so WARN splats would never reach the nas;
+  # 5 forwards warnings and above.
+  boot.consoleLogLevel = 5;
+
   systemd.services.netconsole = {
     description = "Send kernel messages to the nas (netconsole)";
     wantedBy = [ "multi-user.target" ];
