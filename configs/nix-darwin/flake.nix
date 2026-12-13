@@ -140,6 +140,22 @@
             }
           ];
         };
+        # Headless M1 Air; the shared charge limit skips unsupported macOS versions.
+        "basnijholt-macbook-air-m1" = mkDarwin {
+          privacyApps = false;
+          primaryUser = "basnijholt";
+          extraModules = [
+            ./always-on.nix
+            {
+              # Keep the LocalHostName stable for darwin-rebuild's flake lookup.
+              networking.hostName = "basnijholt-macbook-air-m1";
+              networking.computerName = "basnijholt-macbook-air-m1";
+              local.tamperLock.enable = true;
+              # Leave the previous user's Homebrew install (including BetterDisplay) untouched.
+              homebrew.enable = nixpkgs.lib.mkForce false;
+            }
+          ];
+        };
         # Marcella's M5 MacBook Air
         "marcellas-macbook-air" = mkDarwin {
           privacyApps = true;
