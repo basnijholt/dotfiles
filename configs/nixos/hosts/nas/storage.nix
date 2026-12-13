@@ -61,11 +61,13 @@ in
     memoryPercent = 25;
   };
 
-  # Cap the ZFS ARC at 16 GiB (default is ~50% of RAM, ~31 GiB here). This host
+  # Cap the ZFS ARC at 12 GiB (default is ~50% of RAM, ~31 GiB here). This host
   # has 64 GiB, no ECC, and a history of OOM under heavy container load, so we
-  # trade cache for predictable headroom for the Incus workloads.
+  # trade cache for predictable headroom for the Incus workloads. At 16 GiB the
+  # steady state (docker ~26 GiB + full zram swap + ~13 GiB slab) left ~10 GiB
+  # available, so any dev-lxc job tripped the 12%-available Uptime-Kuma alert.
   boot.extraModprobeConfig = ''
-    options zfs zfs_arc_max=17179869184
+    options zfs zfs_arc_max=12884901888
   '';
 
   services.zfs.autoScrub = {
