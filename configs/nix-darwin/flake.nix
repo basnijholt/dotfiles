@@ -140,6 +140,39 @@
             }
           ];
         };
+        # Headless M1 Air; the shared charge limit skips unsupported macOS versions.
+        "basnijholt-macbook-air-m1" = mkDarwin {
+          privacyApps = false;
+          primaryUser = "basnijholt";
+          extraModules = [
+            ./always-on.nix
+            {
+              # Keep the LocalHostName stable for darwin-rebuild's flake lookup.
+              networking.hostName = "basnijholt-macbook-air-m1";
+              networking.computerName = "basnijholt-macbook-air-m1";
+              local.tamperLock.enable = true;
+              homebrew = {
+                brews = nixpkgs.lib.mkForce [ ];
+                taps = nixpkgs.lib.mkForce [ ];
+                extraConfig = nixpkgs.lib.mkForce "";
+                # Keep the manual ~/Applications/BetterDisplay.app (4.3.7):
+                # the 5.3.3 cask is incompatible with macOS 26.2. The shared
+                # login agent still opens the existing app.
+                casks = nixpkgs.lib.mkForce [
+                  "1password"
+                  "iterm2"
+                  "tailscale-app"
+                ];
+                onActivation = {
+                  autoUpdate = nixpkgs.lib.mkForce false;
+                  cleanup = nixpkgs.lib.mkForce "none";
+                  extraFlags = nixpkgs.lib.mkForce [ ];
+                  upgrade = nixpkgs.lib.mkForce false;
+                };
+              };
+            }
+          ];
+        };
         # Marcella's M5 MacBook Air
         "marcellas-macbook-air" = mkDarwin {
           privacyApps = true;
