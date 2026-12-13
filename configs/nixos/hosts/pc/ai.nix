@@ -115,6 +115,7 @@ in
           tools: true
           context: 262144
         unloadTimeout: 120
+        concurrencyLimit: 100
 
       # Source: https://huggingface.co/AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF
       # AD-Q5_K_M: 28.29 GB GPU weights + 15.36 GB Q5_1 engram split + 0.90 GB BF16 vision projector.
@@ -167,6 +168,7 @@ in
           tools: true
           context: 262144
         unloadTimeout: 120
+        concurrencyLimit: 100
 
       # HyperInkling, a vLLM sm86 port; the recipe lives in the vllm-swap component
       # (stacks: club-3090-vllm/swap). Source: https://github.com/Pento95/HyperInkling
