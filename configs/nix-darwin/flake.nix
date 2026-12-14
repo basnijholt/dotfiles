@@ -172,6 +172,7 @@
                 "adobe-acrobat-reader"
                 "calibre"
                 "chatgpt"
+                "dropbox" # Cloud storage
                 "keyboard-maestro"
                 "microsoft-edge"
                 "notion"

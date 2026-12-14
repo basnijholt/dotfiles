@@ -7,7 +7,6 @@
     code-cursor
     cryptomator
     cudatoolkit
-    dropbox
     filebot
     handbrake
     inkscape
