@@ -9,6 +9,7 @@ let
   cliPowerTools = with pkgs; [
     _1password-cli
     act
+    age
     ragenix
     asciinema
     atuin

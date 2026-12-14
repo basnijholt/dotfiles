@@ -126,7 +126,7 @@ git lfs install
 # 3. SSH through the 1Password agent (install 1Password and enable its SSH agent first)
 export SSH_AUTH_SOCK=~/Library/Group\ Containers/2BUA8C4S2C.com.1password/t/agent.sock
 
-# 4. Clone and install. Approved hosts also clone/update dotfiles-secrets.
+# 4. Clone and install. Personal secrets are opt-in (see Secrets Management).
 git clone --recurse-submodules -j8 git@github.com:basnijholt/dotfiles.git ~/dotfiles
 cd ~/dotfiles
 ./install
@@ -514,16 +514,26 @@ The repository includes scripts to easily sync your dotfiles to remote machines:
 
 ## 🔐 Secrets Management
 
-Sensitive information is stored in a separate private repository with additional encryption using GPG and [git-secret](https://github.com/sobolevn/git-secret).
+`./install` skips personal secrets unless you enrolled a fresh private checkout.
+Public builds, Comin and system rebuilds never fetch this repository.
 
-On approved hostnames, `scripts/sync-secrets.sh` clones the private repository into `secrets/` or fast-forwards its existing `main` checkout, then runs `secrets/install`. Other hosts skip it without contacting the private repository or running a retained installer. GitHub SSH authentication and the appropriate GPG key are still required.
+On a provisioned machine with GitHub access, the host age identity, Python 3 and
+system age 1.3+, run `./scripts/sync-secrets.sh --init` once. This creates
+the sibling `~/dotfiles-secrets` and runs the private installer as your user. It needs sudo for age.
+The hook never touches the legacy `~/dotfiles/secrets` checkout. Upgrade this hook before using `./install` on old machines.
+
+Subsequent `./install` runs (or just `./scripts/sync-secrets.sh`) fast-forward
+that clean `main` checkout and install the host's files. A failed sync is an
+error, not a reason to run an old installer. See the private README for backups,
+regular files on disk and handling writable configs. To disable sync without deleting files,
+run `git -C ~/dotfiles-secrets config --unset dotfiles.syncSecrets`.
 
 ## 🔍 Customization
 
 Pick one path:
 
 - Recommended (most users): start from the sanitized [`public` branch](https://github.com/basnijholt/dotfiles/tree/public) — see “Install the Public Branch” above. It excludes private bits via [`.publicignore`](.publicignore) and the installer is auto-patched accordingly.
-- Advanced (maintainers/power users): start from `main`. Its installer only fetches the private secrets repository on explicitly approved hostnames.
+- Advanced (maintainers/power users): start from `main`. Private home files are an explicit opt-in.
 
 Steps common to both:
 - Update your details in `configs/git/gitconfig-personal` (copy from `gitconfig-personal.example`).

@@ -1,108 +1,86 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-script="$repo_root/scripts/sync-secrets.sh"
-test_root=$(mktemp -d)
-trap 'rm -rf "$test_root"' EXIT
-
-remote="$test_root/secrets-remote.git"
-seed="$test_root/secrets-seed"
-dotfiles_root="$test_root/dotfiles"
-secrets_dir="$test_root/secrets-checkout"
-config_target="$test_root/config/zfs-unlock/config.yaml"
-marker="$test_root/generic-installer-ran"
-output="$test_root/output"
-required_files=(
-  configs/zfs-unlock/config.yaml
-  configs/zfs-unlock/frigate_key
-  configs/zfs-unlock/photos_export_key
-  configs/zfs-unlock/photos_key
-  configs/zfs-unlock/stash_key
-  configs/zfs-unlock/zfs-unlock-receiver
-)
-
-git init --bare --initial-branch=main "$remote" >/dev/null
-git clone "$remote" "$seed" >/dev/null
-(
-  cd "$seed"
-  git config user.email test@example.invalid
-  git config user.name 'sync-secrets test'
-  for required_file in "${required_files[@]}"; do
-    mkdir -p "$(dirname "$required_file")"
-    if [[ "$required_file" == configs/zfs-unlock/config.yaml ]]; then
-      printf '%s\n' 'test-only-unlock-material' >"$required_file"
-    else
-      : >"$required_file"
-    fi
-  done
-  cat >install <<'INSTALL'
-#!/usr/bin/env bash
-set -euo pipefail
-touch "${SYNC_SECRETS_TEST_MARKER:?}"
-INSTALL
-  chmod +x install
-  git add configs/zfs-unlock install
-  git commit -m 'fixture secrets' >/dev/null
-  git push origin main >/dev/null
-)
-git clone "$remote" "$secrets_dir" >/dev/null
-mkdir -p "$dotfiles_root"
-ln -s "$secrets_dir" "$dotfiles_root/secrets"
-
-run_sync() {
-  env \
-    DOTFILES_ROOT="$dotfiles_root" \
-    SECRETS_DIR="$secrets_dir" \
-    SYNC_SECRETS_HOSTNAME=pi4 \
-    SYNC_SECRETS_TEST_MARKER="$marker" \
-    ZFS_UNLOCK_CONFIG_TARGET="$config_target" \
-    bash "$script" >"$output" 2>&1
+script=$(cd "$(dirname "$0")/.." && pwd)/scripts/sync-secrets.sh
+root=$(mktemp -d)
+trap 'rm -rf "$root"' EXIT
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
+export DOTFILES_ROOT="$root/home with spaces" SECRETS_REPO_URL="$root/origin" MARKER="$root/ran"
+unset SECRETS_DIR
+export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=test@example.invalid
+export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
+checkout=$DOTFILES_ROOT-secrets
+mkdir -p "$DOTFILES_ROOT"
+run() { bash "$script" "$@"; }
+refuse() {
+  : > "$MARKER"
+  if run "$@"; then echo 'unexpected sync success' >&2; exit 1; fi
+  [[ ! -s $MARKER ]]
 }
-
-mkdir -p "$(dirname "$config_target")"
-: >"$config_target"
-run_sync
-if [[ -e "$marker" ]]; then
-  printf 'pi4 unexpectedly invoked the generic secrets installer\n' >&2
-  exit 1
-fi
-if [[ -L "$config_target" ]]; then
-  printf 'pi4 replaced an existing ZFS-unlock config target\n' >&2
-  exit 1
-fi
-
-rm "$config_target"
-run_sync
-if [[ -e "$marker" ]]; then
-  printf 'pi4 unexpectedly invoked the generic secrets installer\n' >&2
-  exit 1
-fi
-if [[ ! -L "$config_target" || "$(readlink "$config_target")" != "$secrets_dir/configs/zfs-unlock/config.yaml" ]]; then
-  printf 'pi4 did not link the absent ZFS-unlock config target\n' >&2
-  exit 1
-fi
-
-rm "$config_target"
-ln -s "$test_root/missing-config.yaml" "$config_target"
-run_sync
-if [[ ! -L "$config_target" || "$(readlink "$config_target")" != "$secrets_dir/configs/zfs-unlock/config.yaml" ]]; then
-  printf 'pi4 did not repair a dangling ZFS-unlock config link\n' >&2
-  exit 1
-fi
-
-rm "$secrets_dir/configs/zfs-unlock/photos_key"
-if run_sync; then
-  printf 'pi4 accepted a missing required ZFS-unlock key\n' >&2
-  exit 1
-fi
-if [[ -e "$marker" ]]; then
-  printf 'pi4 invoked the generic secrets installer after validation failed\n' >&2
-  exit 1
-fi
-if grep -Fq 'test-only-unlock-material' "$output"; then
-  printf 'pi4 printed secret material after validation failed\n' >&2
-  exit 1
-fi
-
+# Even on a formerly allowlisted hostname a public install must stay offline.
+export SYNC_SECRETS_HOSTNAME=pc
+run
+[[ ! -e $checkout ]]
+git init -q -b main "$SECRETS_REPO_URL"
+seed() { git -C "$SECRETS_REPO_URL" "$@"; }
+cat > "$SECRETS_REPO_URL/install" <<'INSTALL'
+#!/usr/bin/env bash
+set -eu
+cat version > "$MARKER"
+INSTALL
+chmod +x "$SECRETS_REPO_URL/install"
+echo 1 > "$SECRETS_REPO_URL/version"
+seed add .; seed commit -qm 'legacy executable'
+refuse --init
+refuse --init >"$root/retry" 2>&1
+grep -q "move it aside" "$root/retry"
+mv "$checkout" "$root/legacy"
+echo '{}' > "$SECRETS_REPO_URL/inventory.json"
+seed add .; seed commit -qm 'first installer'
+git clone -q "$SECRETS_REPO_URL" "$root/old"
+ln -s "$root/old" "$checkout"
+run
+refuse --init
+unlink "$checkout"
+mv "$root/old" "$checkout"
+old=$(git -C "$checkout" rev-parse HEAD)
+echo 2 > "$SECRETS_REPO_URL/version"; seed commit -qam 'second installer'
+run
+[[ ! -s $MARKER && $(git -C "$checkout" rev-parse HEAD) = "$old" ]]
+refuse --init
+legacy=$DOTFILES_ROOT/secrets
+mv "$checkout" "$legacy"
+run --init
+[[ $(git -C "$legacy" rev-parse HEAD) = "$old" ]]
+[[ -d $checkout/.git && ! -e $legacy/.git/ORIG_HEAD ]]
+refuse --init
+run
+[[ $(cat "$MARKER") = 2 ]]
+echo 3 > "$SECRETS_REPO_URL/version"; seed commit -qam 'update'
+run
+[[ $(cat "$MARKER") = 3 ]]
+localgit() { git -C "$checkout" "$@"; }
+localgit config status.showUntrackedFiles no
+touch "$checkout/extra"; refuse; unlink "$checkout/extra"
+mkdir -p "$checkout/.git/hooks"
+printf '%s\n' '#!/bin/sh' 'echo dirty >> version' > "$checkout/.git/hooks/post-merge"
+chmod +x "$checkout/.git/hooks/post-merge"
+echo 4 > "$SECRETS_REPO_URL/version"; seed commit -qam 'local edit during update'
+refuse; localgit restore version; unlink "$checkout/.git/hooks/post-merge"
+localgit remote set-url origin "$legacy"; refuse
+localgit remote set-url origin "$SECRETS_REPO_URL"
+localgit switch -qc work; refuse; localgit switch -q main
+echo dirty >> "$checkout/version"; refuse
+localgit commit -qam ahead; refuse
+localgit switch -qc keep; localgit branch -f main origin/main; localgit switch -q main
+seed rm -q install; seed commit -qm 'no installer'; refuse
+seed restore --source=HEAD^ --staged --worktree install; seed commit -qm 'restore installer'
+run
+[[ $(cat "$MARKER") = 4 ]]
+echo local-only >> "$checkout/.git/info/exclude"
+echo mine > "$checkout/local-only"
+echo upstream > "$SECRETS_REPO_URL/local-only"; seed add local-only; seed commit -qm 'track ignored path'
+refuse
+[[ $(cat "$checkout/local-only") = mine ]]
+mv "$checkout" "$root/enrolled"; mkdir "$checkout"
+run
 printf 'sync-secrets tests passed\n'

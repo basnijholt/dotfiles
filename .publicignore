@@ -4,7 +4,7 @@
 # Paths are repo-root relative; exact matches only (no globs).
 ###############################################
 
-# Private secrets checkout and its host-gated sync script
+# Private secrets checkout and its opt-in sync script
 secrets
 scripts/sync-secrets.sh
 
