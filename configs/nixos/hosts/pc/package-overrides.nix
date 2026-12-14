@@ -22,17 +22,17 @@
               llamaCppSrc = pkgs.fetchFromGitHub {
                 owner = "ggml-org";
                 repo = "llama.cpp";
-                tag = "b12973";
-                hash = "sha256-sgTY3x8G5wCiMdUd33k+OYpYAS4Z6Z3jnHBx0GTHZrc=";
+                tag = "b13085";
+                hash = "sha256-g48L4XlzRq3ONWpZj0LrO69j5eWQRiQHFCT2wgD8vTc=";
               };
             in
             rec {
-              version = "0.40.21";
+              version = "0.40.22";
               src = pkgs.fetchFromGitHub {
                 owner = "ollama";
                 repo = "ollama";
                 rev = "v${version}";
-                hash = "sha256-Xz5NVnrMuJIWb5iMhsDB/66d2V4rzuiRJUI7nxVaznk=";
+                hash = "sha256-uk1kQPYOdrcMJlZAIKwBcbn8LALEKEnQIcsMtkBz3As=";
               };
               vendorHash = "sha256-uve9hwFUf+AJC05tu8R5jii6llDGyEe3ZCxnnvede78=";
               doCheck = false;
@@ -75,19 +75,19 @@
             # Tracks master, not releases: release tags lag master by hours
             # and skip build numbers. version is the build number (commit
             # count) of rev; update-overrides.py updates both.
-            version = "12974";
+            version = "13292";
             src = pkgs.fetchFromGitHub {
               owner = "ggml-org";
               repo = "llama.cpp";
-              rev = "72a780e6a6b5e64aee96379f67765760003d7948";
-              hash = "sha256-0Js19cSv/Msuf4s/1wFANv0hq0c+vSG9fLOOBOiQsjg=";
+              rev = "e0c4891475aa1cf0d8e6cf25dab2df468d429bff";
+              hash = "sha256-OGo1o9YuFq6kmMn39x3sMeHje6BWGm9rzgX3RehMJr0=";
               leaveDotGit = true;
               postFetch = ''
                 git -C "$out" rev-parse --short HEAD > $out/COMMIT
                 find "$out" -name .git -print0 | xargs -0 rm -rf
               '';
             };
-            npmDepsHash = "sha256-ogXf1Ay3TnCLbkMcXVHdZhxL3PzJdlMT+RyXpcy/Qrw=";
+            npmDepsHash = "sha256-DTRhawes52okfj8z8F5fhrU7KeAOUoxyAcb1xaaRyiw=";
             # nixpkgs hardcodes the build number and commit of its own
             # release. Report ours in `llama-server --version`, `/props`,
             # and the web UI; flags appended later win in CMake.
@@ -124,14 +124,14 @@
       # llama-swap from GitHub releases
       llama-swap =
         let
-          version = "278";
+          version = "282";
         in
         pkgs.runCommand "llama-swap" { } ''
           mkdir -p $out/bin
           tar -xzf ${
             pkgs.fetchurl {
               url = "https://github.com/mostlygeek/llama-swap/releases/download/v${version}/llama-swap_${version}_linux_amd64.tar.gz";
-              hash = "sha256-wbQl+dOpAmnZ8Vfie/f9KnDxsWV8Ly8SSL3vOTtuGmU=";
+              hash = "sha256-t2n4yPgQkL447nbzfgkA4PgVgDvyDZoGOX/nxbbFmRY=";
             }
           } -C $out/bin
           chmod +x $out/bin/llama-swap
