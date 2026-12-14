@@ -63,17 +63,6 @@ if [[ $- == *i* ]]; then
         alias ss='open -b com.apple.ScreenSaver.Engine'
         alias switch-agent-cli-ip="${HOME}/dotfiles/scripts/switch-agent-cli-ip.py"
         alias tun='autossh -N -M 0 -o "ServerAliveInterval 30" -o "ServerAliveCountMax 3" -L 8888:localhost:9999 cw'
-        # The public branch leaves out nix-darwin, so a checkout of it builds from main on GitHub
-        nixswitch() {
-            local flake="$HOME/dotfiles/configs/nix-darwin"
-            local args=()
-            if [[ ! -d "$flake" ]]; then
-                flake="github:basnijholt/dotfiles?dir=configs/nix-darwin"
-                args=(--refresh)
-            fi
-            sudo darwin-rebuild switch "${args[@]}" --flake "$flake"
-        }
-        alias nixupdate="cd ~/dotfiles/configs/nix-darwin && _nix_flake_update --extra-experimental-features nix-command --extra-experimental-features flakes && nixswitch && cd -"
         nosleep() {
             sudo pmset -a disablesleep 1
         }
@@ -88,32 +77,64 @@ if [[ $- == *i* ]]; then
     if [[ `uname` == 'Linux' ]]; then
         alias pbcopy='wl-copy'  # Just because of muscle memory...
 
-        nixswitch() {
-            if systemctl is-enabled comin.service &>/dev/null; then
-                echo "note: this host is comin-managed; a local switch is superseded by the next GitOps deploy" >&2
-            fi
-            local args=()
-            if [[ -n "$1" && "$1" =~ ^[0-9]+$ ]]; then
-                args=(--option max-jobs "$1" --option cores "$1")
-                shift
-            fi
-            if [[ "$1" == "--no-local" ]]; then
-                args+=(--option substituters "https://cache.nixos.org/ https://nix-community.cachix.org https://cache.nixos-cuda.org https://nixos-raspberrypi.cachix.org")
-                shift
-            fi
-            sudo nixos-rebuild switch --flake ~/dotfiles/configs/nixos#$(hostname) "${args[@]}"
-        }
-
-        function nixupdate() {  # Don't expand the macOS alias on reload.
-            local args=()
-            if [[ -n "$1" ]]; then
-                args=(--option max-jobs "$1" --option cores "$1")
-            fi
-            cd ~/dotfiles/configs/nixos && _nix_flake_update && sudo nixos-rebuild switch --flake .#$(hostname) "${args[@]}" && cd -
-        }
-
         alias nixcacheupdate="~/dotfiles/configs/nixos/scripts/upgrade-from-cache.sh"
     fi
+
+    _nix_rebuild() {
+        local action=$1 configs="$HOME/dotfiles/configs" private="$HOME/dotfiles-secrets"
+        local rebuild dir flake target=""
+        local args=() update_args=()
+        shift
+        case "$(uname)" in
+            Darwin)
+                rebuild=darwin-rebuild
+                dir="$configs/nix-darwin"
+                update_args=(--extra-experimental-features nix-command --extra-experimental-features flakes)
+                ;;
+            Linux)
+                rebuild=nixos-rebuild
+                dir="$configs/nixos"
+                target="#$(hostname)" || return 1
+                if systemctl is-enabled comin.service &>/dev/null; then
+                    echo "note: the next Comin deploy supersedes this local switch" >&2
+                fi
+                if [[ ${1:-} =~ ^[0-9]+$ ]]; then
+                    args=(--option max-jobs "$1" --option cores "$1")
+                    shift
+                fi
+                if [[ ${1:-} == --no-local ]]; then
+                    args+=(--option substituters "https://cache.nixos.org/ https://nix-community.cachix.org https://cache.nixos-cuda.org https://nixos-raspberrypi.cachix.org")
+                fi
+                ;;
+            *) return 1 ;;
+        esac
+
+        flake=$dir
+        # The SSH link also covers machines migrated before the marker existed.
+        if [[ -e /etc/private-nix-deployment || -L /etc/private-nix-deployment ||
+              $(readlink "$HOME/.ssh/id_ed25519" 2>/dev/null) == /run/agenix/ssh-id_ed25519 ]]; then
+            if [[ ! -e "$private/.git" || ! -f "$private/flake.nix" || ! -e "$HOME/dotfiles/.git" ||
+                  ! -f "$configs/nixos/flake.nix" || ! -f "$configs/nix-darwin/flake.nix" ]]; then
+                echo "Private deployment requires both local dotfiles flakes and a separate Git checkout at $private." >&2
+                return 1
+            fi
+            flake=$private
+            args+=(--no-write-lock-file --override-input nixos "$configs/nixos" --override-input darwin "$configs/nix-darwin")
+        elif [[ $rebuild == darwin-rebuild && ! -d $dir ]]; then
+            # The sanitized public branch omits nix-darwin.
+            flake="github:basnijholt/dotfiles?dir=configs/nix-darwin"
+            args=(--refresh)
+        fi
+        if [[ $action == update ]]; then
+            (cd "$dir" && _nix_flake_update "${update_args[@]}") || return 1
+        fi
+        sudo "$rebuild" switch "${args[@]}" --flake "$flake$target"
+    }
+
+    # Drop the old Darwin alias when re-sourcing this file.
+    unalias nixupdate 2>/dev/null || true
+    nixswitch() { _nix_rebuild switch "$@"; }
+    function nixupdate() { _nix_rebuild update "$@"; }
 
     zyolo() {
         export ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic

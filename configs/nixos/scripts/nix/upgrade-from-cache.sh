@@ -5,6 +5,12 @@
 
 set -e
 
+if [[ -e /etc/private-nix-deployment || -L /etc/private-nix-deployment ||
+      $(readlink "$HOME/.ssh/id_ed25519" 2>/dev/null) == /run/agenix/ssh-id_ed25519 ]]; then
+    echo "Use the private deployment flake, not the public cache upgrade." >&2
+    exit 1
+fi
+
 CACHE_HOST="${CACHE_HOST:-basnijholt@nix-cache.local}"
 # Use the short hostname (e.g., 'pc' instead of 'pc.local')
 HOSTNAME="${HOSTNAME:-$(hostname -s)}"

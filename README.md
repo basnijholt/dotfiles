@@ -126,7 +126,7 @@ git lfs install
 # 3. SSH through the 1Password agent (install 1Password and enable its SSH agent first)
 export SSH_AUTH_SOCK=~/Library/Group\ Containers/2BUA8C4S2C.com.1password/t/agent.sock
 
-# 4. Clone and install. Approved hosts also clone/update dotfiles-secrets.
+# 4. Clone and install. This does not deploy home secrets.
 git clone --recurse-submodules -j8 git@github.com:basnijholt/dotfiles.git ~/dotfiles
 cd ~/dotfiles
 ./install
@@ -229,7 +229,6 @@ This will give you an interactive Zsh session within an Ubuntu container, config
 │   ├── test-submodule-urls.sh
 │   ├── test-sync-baspowers.sh
 │   ├── test-sync-local-dotfiles.sh
-│   ├── test-sync-secrets.sh
 │   └── test-sync-uv.sh
 └── uninstall.py                     # Uninstallation script
 ```
@@ -353,7 +352,6 @@ scripts
 ├── sync-dotfiles.sh            # Push updater to hosts and trigger sync/install
 ├── sync-local-dotfiles.sh      # On a host: pull latest and optionally run ./install
 ├── sync-photos-to-nas.sh       # Sync photos to the NAS
-├── sync-secrets.sh
 ├── sync-submodules.sh
 ├── sync-uv.sh                  # Globally install uv tools I frequently use
 └── zellij-rename-tabs.py
@@ -488,7 +486,7 @@ curl -fsSL https://install.determinate.systems/nix | sh -s -- install
 sudo nix run nix-darwin -- switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5
 
 # Later switches (in a new terminal): darwin-rebuild finds the configuration by LocalHostName
-nixswitch  # Alias for sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin
+nixswitch  # Uses the local public configuration unless this is a private deployment
 ```
 
 #### Homebrew packages
@@ -514,9 +512,21 @@ The repository includes scripts to easily sync your dotfiles to remote machines:
 
 ## 🔐 Secrets Management
 
-Sensitive information is stored in a separate private repository with additional encryption using GPG and [git-secret](https://github.com/sobolevn/git-secret).
+The NixOS and nix-darwin flakes on `main` build independently of personal home secrets. For example, no GitHub SSH credentials or private checkout are needed for:
 
-On approved hostnames, `scripts/sync-secrets.sh` clones the private repository into `secrets/` or fast-forwards its existing `main` checkout, then runs `secrets/install`. Other hosts skip it without contacting the private repository or running a retained installer. GitHub SSH authentication and the appropriate GPG key are still required.
+```bash
+git clone https://github.com/basnijholt/dotfiles.git
+cd dotfiles
+nix build --no-link ./configs/nixos#nixosConfigurations.pc.config.system.build.toplevel
+# On Apple silicon:
+nix build --no-link ./configs/nix-darwin#darwinConfigurations.basnijholt-macbook-pro-m5.system
+```
+
+`./install` no longer syncs a private checkout. Machines that deploy encrypted home files use a separate deployment flake that extends these hosts. On those machines:
+
+- Keep the deployment Git checkout at `~/dotfiles-secrets`, **not** inside `~/dotfiles`. Use the complete `main` checkout for `~/dotfiles`.
+- `nixswitch` uses both local public flakes as temporary overrides, including edits to Git-tracked files. `nixupdate` first updates the local platform lock. Neither writes the deployment lock nor publishes changes.
+- The `/etc/private-nix-deployment` marker selects this behavior. Missing checkouts stop the switch. For other variants, such as headless mode, explicitly target the deployment flake. Switching directly to a public host bypasses these safeguards and drops home secret management.
 
 ## 🔍 Customization
 
