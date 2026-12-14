@@ -56,7 +56,8 @@ let
 in
 {
   # Keep the executable path stable for macOS privacy permissions.
-  system.activationScripts.postActivation.text = ''
+  # Keep bridge setup after the shared post-activation steps.
+  system.activationScripts.postActivation.text = lib.mkAfter ''
     /usr/bin/install -d -m 0700 -o ${lib.escapeShellArg config.system.primaryUser} -g staff ${lib.escapeShellArg stateDir}
     for name in libolm.3.dylib mautrix-imessage; do
       if ! /usr/bin/cmp -s "${bridgePackage}/bin/$name" "${stateDir}/$name"; then

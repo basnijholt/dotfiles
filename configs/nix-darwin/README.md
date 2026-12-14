@@ -26,6 +26,16 @@ After that, `darwin-rebuild` finds the configuration by LocalHostName, so in a n
 nixswitch
 ```
 
+## Dedicated headless Macs (M1 and M2)
+
+The M1 and M2 share the lean Homebrew configuration in [`headless-dev.nix`](headless-dev.nix).
+BetterDisplay is managed manually on the M1; the M2 declares BetterDisplay and MindRoom Chat as casks.
+
+Activation installs missing entries without updating Homebrew, upgrading packages, or running cleanup.
+Do not run Homebrew Bundle cleanup manually: other installed tools are intentionally left unmanaged.
+
+## M2 iMessage bridge
+
 The always-on M2 imports imessage.nix to install a pinned official bridge and run it as a user LaunchAgent.
 Its database and config.yaml live in ~/Library/Application Support/mautrix-imessage/, outside the Nix store.
 Activation generates config.yaml from the pinned bridge's example-config.yaml, the settings in imessage.nix, and secrets/imessage-bridge-secrets.yaml.age, then installs it with mode 0600.

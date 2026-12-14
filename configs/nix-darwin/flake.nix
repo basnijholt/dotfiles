@@ -27,7 +27,6 @@
         nix-darwin.lib.darwinSystem {
           modules = [
             ./configuration.nix
-            ./homebrew.nix
             ./worktree-venv-cleanup.nix
             macos-hotkey-app-switcher.darwinModules.default
             ./charge-limit.nix
@@ -46,10 +45,12 @@
           ++ extraModules;
         };
       m5Common = [
+        ./homebrew.nix
         ./ollama.nix
         {
           networking.hostName = "basnijholt-macbook-pro-m5";
           networking.computerName = "basnijholt-macbook-pro-m5";
+          homebrew.casks = [ "betterdisplay" ];
           services.macos-hotkey-app-switcher.enable = true;
         }
       ];
@@ -67,7 +68,6 @@
               power.restartAfterFreeze = false;
               system.activationScripts.power.text = nixpkgs.lib.mkAfter "pmset -a disablesleep 0\n";
               system.defaults.CustomUserPreferences."io.tailscale.ipn.macsys"."AlwaysOn.Enabled" = false;
-              homebrew.casks = [ "betterdisplay" ];
             }
           ];
         };
@@ -90,6 +90,7 @@
           privacyApps = false;
           primaryUser = "basnijholt";
           extraModules = [
+            ./homebrew.nix
             ./always-on.nix
             {
               networking.hostName = "basnijholt-macbook-pro-m5-2";
@@ -98,6 +99,7 @@
               # locks. The Mac itself stays awake and reachable over SSH. Wake the
               # display with `caffeinate -u -t 1` before taking a screenshot over SSH.
               power.sleep.display = nixpkgs.lib.mkForce 10;
+              homebrew.casks = [ "betterdisplay" ];
               services.macos-hotkey-app-switcher.enable = true;
             }
           ];
@@ -107,15 +109,21 @@
           privacyApps = true;
           primaryUser = "basnijholt";
           extraModules = [
-            ./always-on.nix
+            ./headless-dev.nix
             ./imessage.nix
             {
               # Pinned so a name collision on the LAN can't turn it into "-3",
               # which breaks darwin-rebuild's LocalHostName flake lookup
               networking.hostName = "basnijholt-macbook-pro-m2";
               networking.computerName = "basnijholt-macbook-pro-m2";
-              local.tamperLock.enable = true;
               services.macos-hotkey-app-switcher.enable = true;
+              homebrew = {
+                casks = [ "betterdisplay" ];
+                taps = [ "mindroom-ai/tap" ];
+                extraConfig = ''
+                  cask "mindroom-ai/tap/mindroom-chat", trusted: true
+                '';
+              };
             }
           ];
         };
@@ -124,33 +132,13 @@
           privacyApps = false;
           primaryUser = "basnijholt";
           extraModules = [
-            ./always-on.nix
+            # The login agent opens the existing, manually managed
+            # ~/Applications/BetterDisplay.app; do not install the cask.
+            ./headless-dev.nix
             {
               # Keep the LocalHostName stable for darwin-rebuild's flake lookup.
               networking.hostName = "basnijholt-macbook-air-m1";
               networking.computerName = "basnijholt-macbook-air-m1";
-              local.tamperLock.enable = true;
-              homebrew = {
-                brews = nixpkgs.lib.mkForce [ ];
-                taps = nixpkgs.lib.mkForce [ ];
-                extraConfig = nixpkgs.lib.mkForce "";
-                # Keep the manual ~/Applications/BetterDisplay.app (4.3.7):
-                # the 5.3.3 cask is incompatible with macOS 26.2. The shared
-                # login agent still opens the existing app.
-                casks = nixpkgs.lib.mkForce [
-                  "1password"
-                  "brave-browser"
-                  "google-chrome"
-                  "iterm2"
-                  "tailscale-app"
-                ];
-                onActivation = {
-                  autoUpdate = nixpkgs.lib.mkForce false;
-                  cleanup = nixpkgs.lib.mkForce "none";
-                  extraFlags = nixpkgs.lib.mkForce [ ];
-                  upgrade = nixpkgs.lib.mkForce false;
-                };
-              };
             }
           ];
         };
@@ -159,6 +147,7 @@
           privacyApps = true;
           primaryUser = "marcellaholm";
           extraModules = [
+            ./homebrew.nix
             {
               networking.hostName = "marcellas-macbook-air";
               networking.computerName = "Marcella’s MacBook Air";

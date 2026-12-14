@@ -12,7 +12,6 @@
   # BetterDisplay keeps a virtual screen connected, so Screen Sharing still has
   # a display to show when the lid is closed and the internal panel is off.
   # It is a GUI app, so after a reboot it only starts once someone logs in.
-  homebrew.casks = [ "betterdisplay" ];
   launchd.user.agents.betterdisplay = {
     command = "/usr/bin/open -a BetterDisplay";
     serviceConfig.RunAtLoad = true;

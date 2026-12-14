@@ -1,3 +1,4 @@
+# Desktop package list and Homebrew maintenance policy.
 { config, lib, pkgs, ... }:
 
 {
