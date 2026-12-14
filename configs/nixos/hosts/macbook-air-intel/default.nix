@@ -17,6 +17,7 @@
 
   # The default boot stays headless.
   specialisation.cosmic.configuration = import ./cosmic.nix;
+  specialisation.plasma.configuration = import ./plasma.nix;
 
   # This host's first Home Manager activation clones dotfiles over HTTPS.
   systemd.services.home-manager-basnijholt = {

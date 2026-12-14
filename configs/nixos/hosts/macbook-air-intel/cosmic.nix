@@ -1,12 +1,9 @@
-{ lib, pkgs, ... }:
+{ lib, ... }:
 {
   imports = [
-    ../../optional/audio.nix
+    ./desktop.nix
     ./cosmic-keys.nix
   ];
-
-  # Comin switches to the base system, which would end the graphical session.
-  services.comin.enable = lib.mkForce false;
 
   system.nixos.tags = [ "cosmic" ];
   services.desktopManager.cosmic.enable = true;
@@ -15,13 +12,4 @@
     autoLogin.enable = lib.mkForce false;
     defaultSession = "cosmic";
   };
-  environment.systemPackages = with pkgs; [
-    brave
-    firefox-bin
-    ghostty
-    vscode
-    thunderbird-bin
-    brightnessctl
-    wl-clipboard
-  ];
 }

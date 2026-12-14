@@ -30,12 +30,13 @@ on the installed system; the live ISO's network profile is not copied.
 If the first dotfiles checkout failed while offline, reconnect and run
 `sudo systemctl restart home-manager-basnijholt.service`.
 
-## Headless by default, COSMIC on demand
+## Headless by default, COSMIC or KDE Plasma on demand
 
 Leave the boot menu alone for the normal headless system. For a floating
-desktop, hold Space as systemd-boot starts and choose **NixOS (cosmic)**.
-Both entries use the same disk, Wi-Fi profile and SSH keys. Only COSMIC
-starts a graphical greeter and the app-aware xremap service.
+desktop, hold Space as systemd-boot starts and choose **NixOS (cosmic)**
+or **NixOS (plasma)**. Plasma uses SDDM and a Wayland session. All three
+entries share the same disk, Wi-Fi profile and SSH keys. Only the desktops
+start a graphical greeter and the app-aware xremap service.
 Comin applies updates only in headless mode so an update cannot switch a
 running desktop back to headless.
 
@@ -43,14 +44,15 @@ The service watches the installed user's Wayland socket (UID 1000); it does
 not add the account to input groups. To stop it for troubleshooting run
 `sudo systemctl stop air-command.path air-command.service`.
 
-- Command+Space opens the launcher. Command+Tab switches windows, not apps.
+- Command+Space opens the launcher (KRunner on Plasma). Command+Tab switches
+  windows, not apps. Command+Return opens Ghostty.
 - Command+C/V/Z translate to copy, paste and undo in regular apps. Ghostty
   uses Ctrl+Shift+C/V. Physical Control+C remains available for interrupts.
-- Control+Option+arrows snap directionally. U/I/J/K issue two moves for
-  corners from a floating window; Return maximizes. Repeated snaps depend
-  on COSMIC's current window state. No custom thirds or centering.
+- Control+Option+arrows snap directionally. With the same modifiers,
+  U/I/J/K snap to corners and Return maximizes. Plasma uses native KWin
+  actions; COSMIC issues two moves, so results depend on the window state.
 - Control+Option+Shift plus an app key focuses a matching window or launches
-  the app. See `cosmic-keys.nix` for aliases. Missing apps notify instead.
+  the app. See `air-apps.nix` for aliases. Missing apps notify instead.
   Existing per-user COSMIC settings take precedence over the system defaults.
 
 ## Lid close and idle power
@@ -58,7 +60,9 @@ not add the account to input groups. To stop it for troubleshooting run
 On this Air the T2 USB controller failed to resume from deep sleep, taking
 out the internal keyboard and trackpad. Closing the lid now requests a
 screen lock instead of suspend on battery and AC (docked: ignored).
-Logind idle suspend and COSMIC's AC and battery suspend timers are off.
+Logind and COSMIC idle suspend are off. Plasma enforces the same lid and
+idle policy in PowerDevil on AC, battery and low battery. This does not
+change the separate critical-battery action.
 Screen blanking is separate. Manual suspend can still trigger the failure.
 Shut the laptop down before putting it in a bag: the closed lid does not
 put it to sleep. Per-user COSMIC power settings override the defaults.
