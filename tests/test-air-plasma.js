@@ -37,6 +37,19 @@ for (const [key, ids] of Object.entries(apps)) {
 }
 assert.equal(calls.length, 0, 'An existing window should not launch another process');
 
+const tiles = {
+    Left: 'Left', Right: 'Right', Up: 'Top', Down: 'Bottom',
+    U: 'TopLeft', I: 'TopRight', J: 'BottomLeft', K: 'BottomRight',
+};
+for (const direction of Object.values(tiles)) {
+    workspace[`slotWindowQuickTile${direction}`] = () => calls.push(direction);
+}
+workspace.slotWindowMaximize = () => calls.push('maximize');
+for (const [key, expected] of Object.entries({ ...tiles, Return: 'maximize' })) {
+    shortcuts.get(`Ctrl+Alt+${key}`)();
+    assert.equal(calls.pop(), expected);
+}
+
 // StartUnit is a no-op if a previous instance is still running.
 shortcuts.get('Meta+Return')();
 shortcuts.get('Meta+Return')();

@@ -21,7 +21,6 @@ let
       )}
       *) exit 2 ;;
     esac
-    export PATH="/run/current-system/sw/bin:$HOME/.nix-profile/bin:$PATH"
     if command -v "$cmd" >/dev/null; then exec "$cmd"; fi
     exec ${pkgs.libnotify}/bin/notify-send 'App shortcut' "$cmd is not installed on this MacBook."
   '';
@@ -59,6 +58,8 @@ in
   ];
   systemd.user.services."air-app@" = {
     description = "Launch an Air shortcut from KWin";
+    # Inherit the session PATH, including NixOS wrappers and Home Manager tools.
+    enableDefaultPath = false;
     partOf = [ "graphical-session.target" ];
     unitConfig.CollectMode = "inactive-or-failed";
     serviceConfig = {
