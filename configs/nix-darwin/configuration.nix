@@ -82,7 +82,7 @@
         { app = "/System/Applications/Mail.app"; }
         { app = "/Applications/Brave Browser.app"; }
       ]
-      # Chrome is only installed on hosts with privacyApps (see homebrew.nix)
+      # Pin Chrome on hosts with privacyApps.
       ++ lib.optionals config.privacyApps [
         { app = "/Applications/Google Chrome.app"; }
       ]
