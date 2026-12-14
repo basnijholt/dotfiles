@@ -133,7 +133,6 @@
       "grok-build-app" # Grok Build editor (cask renamed from cursor)
       "cyberduck" # FTP client
       "db-browser-for-sqlite" # SQLite browser
-      "dropbox" # Cloud storage
       "eqmac" # Audio equalizer
       "firefox" # Web browser
       "flux-app" # Screen color adjuster
