@@ -522,12 +522,16 @@ local hook before enrolling.
 On a provisioned machine with GitHub access, the host age identity, Python 3 and
 system age 1.3+, run `./scripts/sync-secrets.sh --init` once. This creates
 the sibling `~/dotfiles-secrets` and runs the private installer as your user. It needs sudo for age.
-The hook never touches the legacy `~/dotfiles/secrets` checkout. Upgrade this hook before using `./install` on old machines.
+Neither the hook nor the shell uses the legacy nested checkout. Upgrade this hook before using `./install` on old machines.
+
+Enrollment also lets Bash and Zsh source `~/dotfiles-secrets/configs/shell/main.sh`
+from the standalone `main` checkout with the canonical SSH origin. Startup checks
+the script against the index and `HEAD` locally; it never fetches or installs.
 
 Subsequent `./install` runs (or just `./scripts/sync-secrets.sh`) fast-forward
 that clean `main` checkout and install the host's files. A failed sync is an
 error, not a reason to run an old installer. See the private README for backups,
-regular files on disk and handling writable configs. To disable sync without deleting files,
+regular files on disk and handling writable configs. To disable sync and shell loading without deleting files,
 run `git -C ~/dotfiles-secrets config --unset dotfiles.syncSecrets`.
 
 ## 🔍 Customization
