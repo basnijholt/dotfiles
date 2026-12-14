@@ -11,9 +11,6 @@
     ./networking.nix
   ];
 
-  # The normal boot stays headless. Graphical sessions are opt-in.
-  specialisation.desktop.configuration = import ./desktop.nix;
-
   # Deep sleep breaks the T2 USB controller on resume. Keep manual power
   # actions available, but lock instead of suspending on lid close.
   services.logind.settings.Login = {
@@ -23,6 +20,7 @@
     IdleAction = "ignore";
   };
 
+  # The normal boot stays headless. Only COSMIC has a graphical login.
   # COSMIC has idle timers independent of logind. Preserve display blanking
   # and screen locking; only disable its two automatic suspend timers.
   specialisation.cosmic.configuration = {

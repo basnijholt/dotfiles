@@ -1,7 +1,7 @@
 {
   lib,
   pkgs,
-  stable,
+  ...
 }:
 let
   # The installed Air assigns uid 1000 at activation, not during evaluation.
@@ -16,7 +16,7 @@ let
         buildInputs = [ pkgs.wayland ];
       }
       ''
-        protocols=${stable.cosmic-protocols.src}/unstable
+        protocols=${pkgs.cosmic-protocols.src}/unstable
         wayland-scanner client-header "$protocols/cosmic-toplevel-info-unstable-v1.xml" info.h
         wayland-scanner client-header "$protocols/cosmic-toplevel-management-unstable-v1.xml" manager.h
         for xml in "$protocols"/cosmic-{toplevel-info,toplevel-management,workspace}-unstable-v1.xml \
@@ -162,7 +162,7 @@ in
     defaults
     app
     focus
-    stable.xremap
+    pkgs.xremap
     pkgs.gnome-calendar
   ];
   environment.etc."air-command.yml".source = keys;
@@ -196,7 +196,7 @@ in
       for socket in "$XDG_RUNTIME_DIR"/wayland-[0-9]; do
         test -S "$socket" || continue
         export WAYLAND_DISPLAY="''${socket##*/}"
-        ${stable.xremap}/bin/xremap --desktop cosmic --no-window-logging --allow-launch false --watch=device ${keys} &
+        ${pkgs.xremap}/bin/xremap --desktop cosmic --no-window-logging --allow-launch false --watch=device ${keys} &
         pid=$!
         while test -S "$socket"; do kill -0 "$pid" 2>/dev/null || exit 1; sleep 2; done
         kill "$pid" 2>/dev/null || true

@@ -1,6 +1,11 @@
 # Installer ISO configuration
 # SSH is enabled with key-only auth; root login allowed but NO passwords.
-{ pkgs, nixos-hardware, ... }:
+{
+  lib,
+  pkgs,
+  nixos-hardware,
+  ...
+}:
 
 let
   sshKeys = (import ../common/ssh-keys.nix).sshKeys;
@@ -16,7 +21,7 @@ in
   networking.wireless.enable = lib.mkForce false;
   networking.networkmanager = {
     enable = true;
-    plugins = lib.mkForce []; # Minimal plugins to save space
+    plugins = lib.mkForce [ ]; # Minimal plugins to save space
   };
 
   # Improve WiFi support (Broadcom firmware)
@@ -32,6 +37,8 @@ in
   };
 
   users.users.root = {
+    # Clear the minimal ISO's empty hash so only the console password applies.
+    initialHashedPassword = lib.mkForce null;
     initialPassword = "nixos"; # default console password
     openssh.authorizedKeys.keys = sshKeys;
   };
@@ -49,7 +56,10 @@ in
   systemd.services.make-firmware-writable = {
     description = "Make /lib/firmware writable for WiFi driver extraction";
     wantedBy = [ "multi-user.target" ];
-    path = with pkgs; [ util-linux coreutils ];
+    path = with pkgs; [
+      util-linux
+      coreutils
+    ];
     serviceConfig = {
       Type = "oneshot";
       RemainAfterExit = true;

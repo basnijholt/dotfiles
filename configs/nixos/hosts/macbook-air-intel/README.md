@@ -39,7 +39,7 @@ Insert the USB drive and hold the **Option (Alt)** key while powering on. Select
 3.  Connect using NetworkManager:
     ```bash
     nmcli device wifi list
-    nmcli device wifi connect "YOUR_SSID" password "YOUR_PASSWORD"
+    nmcli --ask device wifi connect "YOUR_SSID"
     ```
     *Note: You might see error messages like `failed to update device address ret -52` in the logs. These can be safely ignored if `nmcli` works.*
 
@@ -57,7 +57,8 @@ git clone https://github.com/basnijholt/dotfiles /tmp/dotfiles
 cd /tmp/dotfiles/configs/nixos
 ```
 
-Run the installation script:
+**Warning:** The installation script erases `/dev/nvme0n1`. Back up your data
+and verify the target disk before running it:
 ```bash
 ./hosts/macbook-air-intel/install.sh
 ```
@@ -79,37 +80,13 @@ On the installed system, use `nmcli device wifi list`, then
 `nmcli --ask device wifi connect "YOUR_SSID"`. Verify `nmcli device status`
 and change the initial user password with `passwd`.
 
-## Headless by default, Hyprland on demand
+## Headless by default, COSMIC on demand
 
-Leave the boot menu alone for the normal headless system. For a graphical
-login, hold Space as systemd-boot starts and choose **NixOS (desktop)**.
-The desktop uses GDM and Hyprland (UWSM) with the internal 2560×1600 display
-at 2× scale. The ordinary entry uses the same disk, Wi-Fi profile and SSH keys.
+Leave the boot menu alone for the normal headless system. For a floating
+desktop, hold Space as systemd-boot starts and choose **NixOS (cosmic)**.
+Both entries use the same disk, Wi-Fi profile and SSH keys. Only COSMIC
+starts a graphical greeter and the app-aware xremap service.
 
-To try the desktop from the headless system without changing the boot default:
-
-```bash
-sudo /nix/var/nix/profiles/system/specialisation/desktop/bin/switch-to-configuration test
-```
-
-Save work and log out of the desktop before returning to headless. From SSH
-or a text console, run:
-
-```bash
-sudo /nix/var/nix/profiles/system/bin/switch-to-configuration test
-```
-
-The Command keys act as Super. Command+Space opens the launcher, Command+Return
-opens Ghostty, Command+B opens Brave, Command+E opens Files, Command+L locks,
-and Command+Shift+M ends the session. The laptop uses `/etc/hypr/air.conf`
-without changing the PC's dotfiles. Reverting system generations does not
-undo changes to files in your home directory.
-
-## COSMIC trial
-
-Choose **NixOS (cosmic)** for a floating desktop with COSMIC Greeter. The
-normal boot remains headless; **NixOS (desktop)** still starts Hyprland.
-Only COSMIC uses the newer desktop packages and the app-aware xremap service.
 The service watches the installed user's Wayland socket (UID 1000); it does
 not add the account to input groups. To stop it for troubleshooting run
 `sudo systemctl stop air-command.path air-command.service`.

@@ -22,10 +22,10 @@ let
   hyprlandEssentials = with pkgs; [
     polkit_gnome
     waybar
-    hyprpanel
+    wayle
     wofi
     mako
-    swww
+    awww
     wl-clipboard
     wl-clip-persist
     cliphist

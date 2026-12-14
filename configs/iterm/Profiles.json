@@ -6,6 +6,7 @@
       "Alternate Scrolling": true,
       "Option Key Sends": 2,
       "Right Option Key Sends": 2,
+      "Treat Option as Alt": true,
       "Custom Command": "Yes",
       "Use Separate Colors for Light and Dark Mode": true,
       "Rewritable": false,
@@ -44,7 +45,6 @@
         },
         "0xf70f-0x20000": { "Action": 10, "Text": "[24;2~" },
         "0xf703-0x240000": { "Action": 10, "Text": "[1;5C" },
-        "0x7f-0x80000": { "Action": 11, "Text": "0x17" },
         "0xf701-0x260000": { "Action": 10, "Text": "[1;6B" },
         "0xf72b-0x20000": { "Action": 10, "Text": "[1;2F" },
         "0x36-0x40000": { "Action": 11, "Text": "0x1e" },
@@ -52,6 +52,9 @@
         "0xf701-0x220000": { "Action": 10, "Text": "[1;2B" },
         "0xf70b-0x20000": { "Action": 10, "Text": "[19;2~" },
         "0xf702-0x240000": { "Action": 10, "Text": "[1;5D" },
+        "0xf702-0x280000": { "Action": 10, "Text": "b" },
+        "0xf703-0x280000": { "Action": 10, "Text": "f" },
+        "0x7f-0x280000": { "Action": 11, "Text": "0x17" },
         "0xf704-0x20000": { "Action": 10, "Text": "[1;2P" }
       },
       "Name": "MyTerminal",
@@ -61,9 +64,9 @@
         "text": "/opt/homebrew/bin/code -r -g \\5/\\1:\\2",
         "action": "editor"
       },
-      "Normal Font": "FiraMonoNFM-Regular 16",
+      "Normal Font": "FiraMonoNFM-Regular 12",
       "Command": "/opt/homebrew/bin/zsh --login",
-      "Non Ascii Font": "FiraMonoNFM-Regular 16"
+      "Non Ascii Font": "FiraMonoNFM-Regular 12"
     }
   ]
 }

@@ -1,33 +1,49 @@
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 {
-  homebrew = {
+  # Casks a host leaves out of the shared list below
+  options.local.skipCasks = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+  };
+
+  config.homebrew = {
     enable = true;
     onActivation = {
       autoUpdate = true;
-      cleanup = "zap";
+      # Homebrew 6 deprecated `brew bundle --cleanup`; --force-cleanup is the
+      # supported install-time equivalent. Keep --zap for cask cleanup.
+      cleanup = "none";
+      extraFlags = [ "--force-cleanup" "--zap" ];
       upgrade = true;
     };
 
+    # Homebrew 6 requires explicit trust for third-party formulae and casks. nix-darwin
+    # does not expose Homebrew Bundle's `trusted` option yet.
+    extraConfig = ''
+      brew "hashicorp/tap/terraform", trusted: true
+      cask "basnijholt/tap/agent-cli", trusted: true # AI agent CLI
+      cask "mindroom-ai/tap/mindroom-chat", trusted: true # MindRoom chat
+    '';
+
     # CLI Tools (Part 1)
     brews = [
+      "age" # File encryption
       "asciinema" # Terminal recorder
       "atuin" # Shell history sync tool
       "autossh" # Automatically restart SSH sessions
-      "azure-cli" # Microsoft Azure CLI
       "bandwhich" # Per-process network monitor
       "bat" # Better cat with syntax highlighting
       "blueutil" # Bluetooth utility
-      "brew-cask-completion" # Completion for brew cask
       "btop" # System monitor
       "cloudflared" # Cloudflare tunnel
       "cmake" # Build system
       "cmatrix" # Matrix-style screen animation
-      "cointop" # Cryptocurrency tracker
       "coreutils" # GNU core utilities
       "create-dmg" # DMG creator
       "d2" # Diagram scripting language
       "eza" # ls alternative
+      "fastlane" # Mobile app deployment automation
       "ffmpeg" # Multimedia framework
       "findutils" # GNU find utilities
       "fzf" # Fuzzy finder
@@ -64,6 +80,7 @@
       "ollama" # Ollama LLMs
       "opencode" # Open source coding agent CLI
       "openjdk" # Java development kit
+      "openssh" # OpenSSH 10.6+ for ssh-mldsa44-ed25519 keys (Apple's is older)
       "pandoc" # Document converter
       "parallel" # GNU parallel
       "pipx" # Python app installer
@@ -76,14 +93,12 @@
       "rsync" # File sync tool
       "ruby" # Ruby programming language
       "rustup" # Rust toolchain installer
-      "skhd-zig" # Hotkey daemon
       "ssh-copy-id" # SSH public key installer
       "starship" # Shell prompt
       "superfile" # Modern terminal file manager
       "swiftformat" # Swift code formatter
       "tealdeer" # Fast alternative to tldr
       "terminal-notifier" # macOS notification tool
-      "terraform" # Infrastructure as code
       "tokei" # Code statistics
       "tmux" # Terminal multiplexer
       "tre-command" # Tree command, improved
@@ -92,10 +107,11 @@
       "vsftpd" # FTP server
       "wget" # File downloader
       "yq" # YAML processor
+      "zellij" # Terminal workspace
       "zsh" # Shell
     ] ++ (
-      if config.isPersonal then
-        []
+      if config.privacyApps then
+        [ ]
       else
         [
           "llvm@17" # LLVM toolchain
@@ -105,26 +121,20 @@
     );
 
     # GUI Applications (Casks)
-    casks = [
+    casks = lib.subtractLists config.local.skipCasks ([
       "1password-cli" # 1Password CLI
       "adobe-creative-cloud" # Adobe suite
-      "adobe-digital-editions" # E-book reader
       "airflow" # Video transcoder
-      "avast-security" # Antivirus
+      "azure-cli" # Microsoft Azure CLI
       "balenaetcher" # USB image writer
       "block-goose" # open source AI agent
       "brave-browser" # Web browser
-      "calibre" # E-book manager
-      "chromedriver" # Chrome automation
       "cryptomator" # File encryption
-      "cursor" # Cursor editor
+      "grok-build-app" # Grok Build editor (cask renamed from cursor)
       "cyberduck" # FTP client
       "db-browser-for-sqlite" # SQLite browser
-      "disk-inventory-x" # Disk space visualizer
-      "docker-desktop" # Container platform
       "dropbox" # Cloud storage
       "eqmac" # Audio equalizer
-      "filebot" # File renamer
       "firefox" # Web browser
       "flux-app" # Screen color adjuster
       "font-fira-code" # Programming font
@@ -134,21 +144,18 @@
       "git-credential-manager" # Git credential helper
       "github" # GitHub desktop
       "google-earth-pro" # 3D earth viewer
+      "granola" # AI meeting notes
       "handbrake-app" # Video transcoder
       "inkscape" # Vector graphics editor
       "istat-menus" # System monitor
       "iterm2" # Terminal emulator
-      "jabref" # Reference manager
-      "jordanbaird-ice" # Window manager
+      "thaw" # Menu bar manager
       "karabiner-elements" # Keyboard customizer
       "keepingyouawake" # Prevent sleep
-      "keyboard-maestro" # Automation tool
       "licecap" # Screen recorder
       "lulu" # Firewall
-      "lyx" # Document processor
       "macfuse" # Filesystem in userspace
       "mactracker" # Apple product database
-      "mendeley" # Reference manager
       "microsoft-auto-update" # Microsoft updater
       "microsoft-azure-storage-explorer" # Azure storage tool
       "microsoft-office" # Office suite
@@ -160,26 +167,24 @@
       "obsidian" # Note taking app
       "onyx" # System maintenance
       "proton-mail-bridge" # ProtonMail bridge
-      "qbittorrent" # Torrent client
-      "qlvideo" # Video QuickLook
+      "quicklook-video" # Video QuickLook
       "raycast" # Productivity tool
       "rectangle" # Window manager
       "rotki" # Portfolio tracker
       "sabnzbd" # Usenet client
       "scroll-reverser" # Scroll direction control
       "selfcontrol" # Website blocker
-      "signal" # Secure messenger
       "slack" # Slack chat
       "sloth" # Process monitor
       "spotify" # Music streaming
       "steam" # Game platform
-      "stolendata-mpv" # Media player
+      # "stolendata-mpv" # Media player
       "submariner" # Subsonic music client
       "switchresx" # Display manager
       "syncthing-app" # File synchronization
+      "tailscale-app" # VPN service
       "teamviewer" # Remote control
       "telegram" # Messenger
-      "tor-browser" # Private browser
       "tunnelblick" # OpenVPN client
       "unclack" # Mute keyboard sounds
       "universal-media-server" # Media server
@@ -188,28 +193,28 @@
       "wezterm" # Terminal emulator
     ]
     ++ (
-      if config.isPersonal then
+      if config.privacyApps then
         [
           "1password" # Password manager
           "google-chrome" # Web browser
           "mullvad-vpn" # VPN client
-          "nordvpn" # VPN client
-          "tailscale" # VPN service
+          "signal" # Secure messenger
+          "tor-browser" # Private browser
           "zoom" # Video conferencing
         ]
       else
         [
           "gcloud-cli" # Google Cloud CLI
           "google-drive" # Cloud storage
-          "klayout" # GDS Layout viewer
           "xquartz" # X11 server
         ]
-    );
+    ));
 
     # Additional repositories
     taps = [
-      "gromgit/fuse" # For SSHFS
-      "jackielii/tap" # for skhd-zig
+      "hashicorp/tap" # For Terraform
+      "basnijholt/tap" # For agent-cli
+      "mindroom-ai/tap" # For MindRoom chat
     ];
   };
 }

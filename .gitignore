@@ -40,10 +40,15 @@ Thumbs.db
 .stignore
 
 # Other
-.github/scripts/__pycache__/
+__pycache__/
 
 scripts/rclone-log.txt
 rclone-log.txt
 
 # WiFi configuration
 configs/nixos/hosts/pi4/wifi.nix
+
+# Environment files with secrets
+.env
+.warden/
+secrets/

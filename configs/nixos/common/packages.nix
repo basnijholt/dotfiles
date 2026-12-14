@@ -1,4 +1,7 @@
 # System packages shared by all hosts
+#
+# Large packages are in optional/large-packages.nix
+# See scripts/nix/package-marginal-cost.py for analysis of "marginal cost"
 { pkgs, ... }:
 
 let
@@ -6,24 +9,25 @@ let
   cliPowerTools = with pkgs; [
     _1password-cli
     act
+    age
+    ragenix
     asciinema
     atuin
-    azure-cli
     bandwhich
     bat
     btop
-    claude-code
-    codex
+    bubblewrap # bwrap for opt-in MindRoom local OS shell sandboxing
     coreutils
+    cups # lp command for network printing
     docker
     devbox
+    devenv
+    delta
     dnsutils # Provides dig, nslookup, host
     duf
     eza
-    fastfetch
+    fd
     fzf
-    gemini-cli
-    google-cloud-sdk
     gh
     git
     git-filter-repo
@@ -38,17 +42,17 @@ let
     iperf3
     jq
     just
-    k9s
     keyd
     lazydocker
     lazygit
     lm_sensors
     lsof
-    mosh
     micro
+    mosh
     neovim
-    nixfmt-rfc-style
+    nixfmt
     nmap
+    ookla-speedtest
     packer
     parallel
     postgresql
@@ -57,47 +61,42 @@ let
     pwgen
     rclone
     ripgrep
+    rsync
+    sops # Secrets editor
+    sqlite
     starship
     tealdeer
     terraform
-    tokei
     tmux
+    tokei
     tre-command
     tree
     typst
     unzip
     usbutils
+    wakeonlan
     wget
-    yazi
+    yazi-unwrapped
     yq-go
     zellij
+    zoxide
   ];
 
   # --- Yazi preview dependencies ---
   yaziPreviewDeps = with pkgs; [
-    chafa              # Image preview in terminal
-    ffmpegthumbnailer  # Video thumbnails
-    file               # MIME type detection
-    glow               # Markdown preview
-    poppler-utils      # PDF preview (pdftoppm)
+    file # MIME type detection
   ];
 
   # --- Development Toolchains ---
   developmentToolchains = with pkgs; [
     bun
-    cargo
-    cmake
     gcc
-    go
     gnumake
     meson
-    nodejs_20
-    openjdk
+    nodejs_22
     pkg-config
-    pnpm
     portaudio
-    (python3.withPackages (ps: [ ps.pipx ]))
-    yarn
+    python3
   ];
 in
 {

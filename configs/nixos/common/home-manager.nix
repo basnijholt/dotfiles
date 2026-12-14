@@ -25,7 +25,7 @@
             -c url."https://github.com/".insteadOf="git@github.com:" \
             submodule update --init --recursive --depth 1 --jobs=8 -- ':!secrets'
         fi
-        run ${config.home.homeDirectory}/dotfiles/install || true
+        run ${pkgs.coreutils}/bin/env DOTFILES_SKIP_SECRETS=1 ${config.home.homeDirectory}/dotfiles/install || true
       '';
     };
 }

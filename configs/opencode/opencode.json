@@ -1,21 +1,187 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "disabled_providers": ["google-vertex-ai", "google-vertex-anthropic"],
+  "permission": "allow",
   "provider": {
+    "litellm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "LiteLLM",
+      "options": {
+        "baseURL": "http://litellm.local:4000/v1",
+        "apiKey": "sk-dummy"
+      },
+      "models": {
+        "claude-opus-5-5": {
+          "name": "Claude Opus 5.5 (LiteLLM)",
+          "limit": { "context": 200000, "output": 32000 }
+        },
+        "claude-opus-4-8": {
+          "name": "Claude Opus 4.8 (LiteLLM)",
+          "limit": { "context": 200000, "output": 32000 }
+        },
+        "claude-sonnet-4-6": {
+          "name": "Claude Sonnet 4.6 (LiteLLM)",
+          "limit": { "context": 200000, "output": 16000 }
+        },
+        "claude-haiku-4-5": {
+          "name": "Claude Haiku 4.5 (LiteLLM)",
+          "limit": { "context": 200000, "output": 8000 }
+        }
+      }
+    },
+    "llama-swap": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "llama-swap (vLLM)",
+      "options": {
+        "baseURL": "http://llama.local/v1",
+        "apiKey": "none"
+      },
+      "models": {
+        "qwen38-vllm:27b": {
+          "name": "Qwen3.8 27B · vLLM",
+          "reasoning": true,
+          "attachment": true,
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 131072, "output": 16384 }
+        },
+        "qwen38-vllm:27b-uncensored": {
+          "name": "Qwen3.8 Uncensored 27B · vLLM",
+          "reasoning": true,
+          "attachment": true,
+          "modalities": { "input": ["text", "image"], "output": ["text"] },
+          "limit": { "context": 131072, "output": 16384 }
+        }
+      }
+    },
+    "llama-cpp": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "llama-swap (local)",
+      "options": {
+        "baseURL": "http://llama.local/v1"
+      },
+      "models": {
+        "gemma-4:31b-q4": {
+          "name": "Gemma 4 31B Q4 (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "gemma-4:31b-q4-nothink": {
+          "name": "Gemma 4 31B Q4 No Think (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "gemma-4:31b-q4-uncensored": {
+          "name": "Gemma 4 31B Q4 Uncensored (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "gemma-4:12b-q4": {
+          "name": "Gemma 4 12B Q4 (local)",
+          "limit": { "context": 65536, "output": 32768 }
+        },
+        "gemma-4:12b-q4-uncensored": {
+          "name": "Gemma 4 12B Q4 Uncensored (local)",
+          "limit": { "context": 65536, "output": 32768 }
+        },
+        "qwen3.6:27b-q4": {
+          "name": "Qwen3.6 27B Q4 (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "qwen3.6:27b-q5": {
+          "name": "Qwen3.6 27B Q5 (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "qwen3.6:27b-q4-mtp": {
+          "name": "Qwen3.6 27B Q4 MTP (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "qwen3.6:27b-q5-mtp": {
+          "name": "Qwen3.6 27B Q5 MTP (local)",
+          "limit": { "context": 200000, "output": 32768 }
+        },
+        "qwen3.6:27b-q5-uncensored": {
+          "name": "Qwen3.6 27B Q5 Uncensored (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "qwen3.6:35b-a3b-q4": {
+          "name": "Qwen3.6 35B A3B Q4 (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "qwen3.6:35b-a3b-q5": {
+          "name": "Qwen3.6 35B A3B Q5 (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "qwen3.6:35b-a3b-q4-mtp": {
+          "name": "Qwen3.6 35B A3B Q4 MTP (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "qwen3.6:35b-a3b-q5-mtp": {
+          "name": "Qwen3.6 35B A3B Q5 MTP (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "qwen3.6:35b-a3b-q4-uncensored": {
+          "name": "Qwen3.6 35B A3B Q4 Uncensored (local)",
+          "limit": { "context": 262144, "output": 32768 }
+        },
+        "glm-4.5-air:ud-q4_k_xl": {
+          "name": "GLM-4.5 Air UD-Q4_K_XL (local)",
+          "limit": { "context": 131072, "output": 32768 }
+        },
+        "glm-4.7-flash:q4": {
+          "name": "GLM-4.7 Flash Q4 (local)",
+          "limit": { "context": 200000, "output": 32768 }
+        },
+        "devstral-2:24b-q4": {
+          "name": "Devstral-2 24B Q4 (local)",
+          "limit": { "context": 65536, "output": 32768 }
+        },
+        "devstral-2:123b": {
+          "name": "Devstral-2 123B Q3 (local)",
+          "limit": { "context": 65536, "output": 32768 }
+        },
+        "devstral:24b": {
+          "name": "Devstral Small 24B Q4 (local)",
+          "limit": { "context": 65536, "output": 32768 }
+        },
+        "dolphin-mistral:24b": {
+          "name": "Dolphin Mistral 24B Q4 (local)",
+          "limit": { "context": 65536, "output": 32768 }
+        },
+        "nemotron-3-nano:30b-q4": {
+          "name": "Nemotron 3 Nano 30B Q4 (local)",
+          "limit": { "context": 65536, "output": 32768 }
+        },
+        "smollm2:135m": {
+          "name": "SmolLM2 135M Q8 (local)",
+          "limit": { "context": 8192, "output": 8192 }
+        },
+        "gpt-oss-low:20b": {
+          "name": "GPT-OSS 20B Low (local)",
+          "limit": { "context": 131072, "output": 32768 }
+        },
+        "gpt-oss-medium:20b": {
+          "name": "GPT-OSS 20B Medium (local)",
+          "limit": { "context": 131072, "output": 32768 }
+        },
+        "gpt-oss-high:20b": {
+          "name": "GPT-OSS 20B High (local)",
+          "limit": { "context": 131072, "output": 32768 }
+        },
+        "gpt-oss:120b": {
+          "name": "GPT-OSS 120B (local)",
+          "limit": { "context": 65536, "output": 32768 }
+        }
+      }
+    },
     "ollama": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "Ollama (local)",
       "options": {
         "baseURL": "http://localhost:11434/v1",
-        "apiKey": "ollama" // anything non-empty is fine
+        "apiKey": "ollama"
       },
       "models": {
         "gpt-oss-20b-high-32k": {
-          // This is the *actual* Ollama tag you created above
           "id": "gpt-oss-20b-32k",
           "options": {
-            // Extra OpenAI-compatible body keys
             "extraBody": {
-              // Tell Ollama/gpt-oss to use high reasoning
               "think": "high"
             }
           }
@@ -23,7 +189,5 @@
       }
     }
   },
-
-  // Make this the default model in OpenCode:
-  "model": "ollama/gpt-oss-20b-high-32k"
+  "model": "litellm/claude-opus-5-5"
 }

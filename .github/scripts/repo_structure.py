@@ -24,10 +24,8 @@ descriptions = {
     "gemini": "Gemini settings",
     "git": "Git configuration",
     "hypr": "Hyprland window manager config",
-    "hyprpanel": "Hyprpanel configuration",
     "iterm": "iTerm2 profiles",
     "karabiner": "Keyboard customization for macOS",
-    "keyboard-maestro": "Keyboard Maestro macros and configurations",
     "lazygit": "lazygit configuration",
     "mako": "Wayland notifications (mako)",
     "mamba": "Mamba package manager settings",
@@ -42,10 +40,8 @@ descriptions = {
 
     # submodules/*
     "submodules": "Git submodules for external tools",
-    "autoenv": "Directory-based environments",
     "dotbot": "Dotfiles installation",
     "dotbins": "Binaries manager in dotfiles",
-    "mechabar": "Waybar + Rofi theme (Hyprland)",
     "mydotbins": "CLI tool binaries managed by dotbins",
     "oh-my-zsh": "Zsh framework",
     "rsync-time-backup": "Time-Machine style backup with rsync",
@@ -53,9 +49,7 @@ descriptions = {
     "tmux": "oh-my-tmux configuration",
     "truenas-zfs-unlock": "Unlock ZFS pools on TrueNAS",
     "zsh-autosuggestions": "Zsh autosuggestions plugin",
-    "zsh-fzf-history-search": "Fuzzy history search",
     "zsh-syntax-highlighting": "Zsh syntax highlighting",
-    "zsh-z": "Frecent directory jumper",
 }
 
 

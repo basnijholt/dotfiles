@@ -1,4 +1,4 @@
-{ device, espLabel ? "ESP", ... }:
+{ device, espLabel ? "ESP", swapSize ? null, ... }:
 {
   disko.devices = {
     disk = {
@@ -26,7 +26,20 @@
                 pool = "zroot";
               };
             };
-          };
+          }
+          # Hosts that need swap get a real partition: swapfiles are not
+          # supported on ZFS and swap-on-zvol is deadlock-prone.
+          // (
+            if swapSize != null then
+              {
+                swap = {
+                  size = swapSize;
+                  content.type = "swap";
+                };
+              }
+            else
+              { }
+          );
         };
       };
     };
@@ -40,7 +53,7 @@
         };
         rootFsOptions = {
           compression = "zstd";
-          "com.sun:auto-snapshot" = "false";
+          "com.sun:auto-snapshot" = "true";
           acltype = "posixacl";
           xattr = "sa";
           atime = "off";
@@ -56,6 +69,7 @@
             type = "zfs_fs";
             mountpoint = "/nix";
             options.mountpoint = "legacy";
+            options."com.sun:auto-snapshot" = "false";
           };
           var = {
             type = "zfs_fs";

@@ -3,6 +3,12 @@
 # This script extracts WiFi/Bluetooth firmware from the macOS partition.
 { pkgs, ... }:
 {
+  # Trust the T2 binary cache only on the Air and its installer.
+  nix.settings = {
+    substituters = [ "https://t2linux.cachix.org" ];
+    trusted-public-keys = [ "t2linux.cachix.org-1:P733c5Gt1qTcxsm+Bae0renWnT8OLs0u9+yfaK2Bejw=" ];
+  };
+
   environment.systemPackages = [
     (pkgs.stdenvNoCC.mkDerivation {
       pname = "get-apple-firmware";

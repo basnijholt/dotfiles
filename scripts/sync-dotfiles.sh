@@ -6,18 +6,22 @@ echo "🛠️ Running in ${INSTALL_MODE} mode"
 
 # List of hosts to connect to
 HOSTS=(
-  "ubuntu-incus"
-  "ubuntu-hetzner"
-  "debian-truenas"
-  "debian-incus"
-  "docker-truenas"
-  "docker-incus"
-  "nuc"
+  # Physical hosts
   "pc"
-  "hp"
   "nuc"
+  "hp"
+  "nas"
   "pi3"
   "pi4"
+  # VM/LXC hosts
+  "nix-cache"
+  "docker-lxc"
+  "mindroom"
+  # Cloud hosts
+  "hetzner-matrix"
+  "hetzner"
+  "hetzner-saas"
+  "sfu-us"
 )
 
 # Arrays to track results

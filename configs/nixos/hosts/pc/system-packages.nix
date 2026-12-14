@@ -14,7 +14,7 @@
     llama-cpp
     moonlight-qt
     mullvad-vpn
-    nvtopPackages.full
+    nvtop
     obs-studio
     obsidian
     ollama

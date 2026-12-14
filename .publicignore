@@ -4,24 +4,33 @@
 # Paths are repo-root relative; exact matches only (no globs).
 ###############################################
 
-# Private submodule with secrets
+# Private secrets checkout and its opt-in sync script
 secrets
+scripts/sync-secrets.sh
 
-# -----------------------------
-# Irrelevant configs/scripts
-# -----------------------------
-configs/nixos
-configs/agent-cli/config.toml
-scripts/rclone.sh
-scripts/sync-photos-to-truenas.sh
-scripts/signature.html
-submodules/rsync-time-backup
-scripts/rpi
 .cursorignore
-
-# -----------------------------
-# Mac-only or very personal
-# -----------------------------
+.github
+.gitignore
+configs/agent-cli/config.toml
+configs/atuin/zfs
+configs/git/gitconfig-personal
+configs/hypr
 configs/karabiner
-scripts/eqMac.sh
-scripts/eqMac.py
+configs/macos-hotkey-app-switcher/hotkeys.conf
+configs/mako
+configs/nix-darwin
+configs/nixos
+configs/syncthing
+scripts/git-credential-gitea.sh
+scripts/git-credential-portable.sh
+scripts/rclone.sh
+scripts/rpi
+scripts/rsync-time-machine.sh
+scripts/signature.html
+scripts/sync-dotfiles.sh
+scripts/sync-photos-to-nas.sh
+scripts/zfs-encrypt-migrate.py
+submodules/dotbins
+submodules/rsync-time-backup
+submodules/syncthing-resolve-conflicts
+submodules/truenas-zfs-unlock

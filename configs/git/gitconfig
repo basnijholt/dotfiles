@@ -26,6 +26,7 @@
 	autoStash = true
 [init]
 	defaultBranch = main
+	templateDir = ~/.config/git/template
 [alias]
 	permission-reset = !git diff -p -R --no-ext-diff --no-color | grep -E \"^(diff|(old|new) mode)\" --color=never | git apply
 [filter "lfs"]
@@ -35,8 +36,6 @@
 	required = true
 [http]
 	version = HTTP/1.1
-[credential "https://dev.azure.com"]
-	useHttpPath = true
 [rerere]
 	enabled = true
 	autoUpdate = true
@@ -48,3 +47,7 @@
 [delta]
 	navigate = true  # use n and N to move between diff sections
 	dark = true  # or light = true, or omit for auto-detection
+	line-numbers = true
+	side-by-side = false
+[credential "https://dev.azure.com"]
+	useHttpPath = true

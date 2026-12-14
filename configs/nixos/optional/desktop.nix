@@ -1,5 +1,10 @@
 # Desktop environment (GNOME + Hyprland)
-{ config, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 {
   # --- Mechabar Dependencies (Home Manager) ---
@@ -21,6 +26,13 @@
 
   programs.dconf.enable = true;
   services.displayManager.gdm.enable = true;
+  # Sunshine runs as a user graphical-session service, so auto-login creates
+  # the GNOME session needed for headless Moonlight access after boot.
+  services.displayManager.autoLogin = {
+    enable = true;
+    user = "basnijholt";
+  };
+  services.displayManager.defaultSession = lib.mkDefault "gnome";
   services.desktopManager.gnome.enable = true;
 
   # --- Hyprland ---
@@ -38,7 +50,10 @@
     ];
     config = {
       common.default = "gtk";
-      hyprland.default = [ "hyprland" "gtk" ];
+      hyprland.default = [
+        "hyprland"
+        "gtk"
+      ];
     };
   };
 
