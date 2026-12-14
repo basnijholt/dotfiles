@@ -27,6 +27,8 @@ cd /tmp/dotfiles/configs/nixos
 
 After reboot, change the initial password with `passwd`. Connect to Wi-Fi again
 on the installed system; the live ISO's network profile is not copied.
+If the first dotfiles checkout failed while offline, reconnect and run
+`sudo systemctl restart home-manager-basnijholt.service`.
 
 ## Headless by default, COSMIC on demand
 
@@ -34,6 +36,8 @@ Leave the boot menu alone for the normal headless system. For a floating
 desktop, hold Space as systemd-boot starts and choose **NixOS (cosmic)**.
 Both entries use the same disk, Wi-Fi profile and SSH keys. Only COSMIC
 starts a graphical greeter and the app-aware xremap service.
+Comin applies updates only in headless mode so an update cannot switch a
+running desktop back to headless.
 
 The service watches the installed user's Wayland socket (UID 1000); it does
 not add the account to input groups. To stop it for troubleshooting run

@@ -5,6 +5,9 @@
     ./cosmic-keys.nix
   ];
 
+  # Comin switches to the base system, which would end the graphical session.
+  services.comin.enable = lib.mkForce false;
+
   system.nixos.tags = [ "cosmic" ];
   services.desktopManager.cosmic.enable = true;
   services.displayManager = {
