@@ -1,84 +1,32 @@
-# Intel MacBook Air Setup
+# Intel MacBook Air (A1932, T2)
 
-Configuration for MacBook Air (Retina, 13-inch, 2018/2019) - Model `MacBookAir8,1` (T2 Chip).
+The installed system and the installer use `nixos-hardware` to extract Broadcom
+Wi-Fi and Bluetooth firmware from an Apple recovery image at build time.
+Neither requires an existing macOS partition. Keep the ISO private: it contains
+Apple firmware. Do not commit firmware or Wi-Fi credentials.
 
-## Prerequisites
+## Fresh installation
 
-1.  **Custom NixOS Installer**: You **should** build a custom ISO that includes T2 drivers and firmware tools.
-    1.  Build the ISO:
-        ```bash
-        nix build .#nixosConfigurations.installer-mac.config.system.build.isoImage
-        ```
-    2.  Flash the resulting ISO from `result/iso/` to a USB drive (e.g., `/dev/sda`):
-        ```bash
-        sudo dd if=result/iso/nixos-*.iso of=/dev/sdX bs=4M status=progress conv=fsync
-        ```
-        *⚠️ Replace `/dev/sdX` with your actual USB device identifier (check `lsblk`).*
-2.  **T2 Security**: You **must** disable Secure Boot and allow booting from external media.
-    -   Boot into Internet Recovery Mode (**Option + Command + R**).
-    -   Utilities -> Startup Security Utility.
-    -   "No Security" and "Allow booting from external media".
+1. In macOS Recovery (Option+Command+R), open Startup Security Utility, select
+   **No Security**, and allow booting from external media.
+2. From `configs/nixos` on a Linux builder, run
+   `nix build .#nixosConfigurations.installer-mac.config.system.build.isoImage`.
+   Write the image in `result/iso/` to a USB drive. Hold Option at power-on
+   and choose **EFI Boot**.
+3. Connect Ethernet or use `nmcli --ask device wifi connect "YOUR_SSID"`.
+   Check connectivity with `nmcli device status`.
+4. **The install script erases `/dev/nvme0n1` and reboots automatically.**
+   Back up your data and verify the target with `lsblk` before proceeding.
 
-## Installation Steps
-
-### 1. Boot the Installer
-Insert the USB drive and hold the **Option (Alt)** key while powering on. Select "EFI Boot".
-
-### 2. Connect to Internet
-**WiFi (Requires Firmware Extraction)**
-1.  Run the firmware extraction tool:
-    ```bash
-    sudo get-apple-firmware
-    ```
-    (Choose **Option 2** to copy from the internal macOS partition).
-2.  Reload the WiFi driver:
-    ```bash
-    sudo modprobe -r brcmfmac_wcc brcmfmac
-    sudo modprobe brcmfmac
-    ```
-3.  Connect using NetworkManager:
-    ```bash
-    nmcli device wifi list
-    nmcli --ask device wifi connect "YOUR_SSID"
-    ```
-    *Note: You might see error messages like `failed to update device address ret -52` in the logs. These can be safely ignored if `nmcli` works.*
-
-Verify connection:
-```bash
-ping google.com
-```
-
-### 3. Install
-Switch to root and clone the repo:
 ```bash
 sudo -i
-nix-shell -p git
 git clone https://github.com/basnijholt/dotfiles /tmp/dotfiles
 cd /tmp/dotfiles/configs/nixos
-```
-
-**Warning:** The installation script erases `/dev/nvme0n1`. Back up your data
-and verify the target disk before running it:
-```bash
 ./hosts/macbook-air-intel/install.sh
 ```
 
-### 4. Finish
-```bash
-reboot
-```
-
-## Post-Installation
-
-The installed system uses `hardware.apple-t2.firmware.enable`. The pinned
-NixOS hardware module extracts the firmware from Apple’s Sonoma recovery
-image at build time. Keep Ethernet connected for the first build. Do not
-commit firmware or Wi-Fi credentials. The manual extraction instructions
-above concern the installer, not the installed system.
-
-On the installed system, use `nmcli device wifi list`, then
-`nmcli --ask device wifi connect "YOUR_SSID"`. Verify `nmcli device status`
-and change the initial user password with `passwd`.
+After reboot, change the initial password with `passwd`. Connect to Wi-Fi again
+on the installed system; the live ISO's network profile is not copied.
 
 ## Headless by default, COSMIC on demand
 

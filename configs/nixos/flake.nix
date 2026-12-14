@@ -361,9 +361,9 @@
 
         installer-mac = lib.nixosSystem {
           inherit system;
-          specialArgs = { inherit nixos-hardware; };
           modules = [
             (import (nixpkgs + "/nixos/modules/installer/cd-dvd/installation-cd-minimal.nix"))
+            nixos-hardware.nixosModules.apple-t2
             ./installers/iso-mac.nix
           ];
         };

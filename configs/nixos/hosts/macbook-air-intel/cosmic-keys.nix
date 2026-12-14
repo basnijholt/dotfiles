@@ -108,6 +108,11 @@ let
     root=$out/share/cosmic
     mkdir -p "$root/com.system76.CosmicComp/v1" "$root/com.system76.CosmicSettings.Shortcuts/v1"
     echo false > "$root/com.system76.CosmicComp/v1/autotile"
+    # COSMIC has its own suspend timers, independent of logind.
+    idle=$root/com.system76.CosmicIdle/v1
+    mkdir -p "$idle"
+    echo None > "$idle/suspend_on_battery_time"
+    echo None > "$idle/suspend_on_ac_time"
     cat > "$root/com.system76.CosmicSettings.Shortcuts/v1/custom" <<'RON'
     {
       (modifiers: [Super], key: "space"): System(Launcher),
