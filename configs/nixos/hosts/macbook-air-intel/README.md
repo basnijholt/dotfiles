@@ -69,8 +69,38 @@ reboot
 
 ## Post-Installation
 
-1.  **WiFi Fix:** After rebooting into the new system, **WiFi will be broken again**. You must run `sudo get-apple-firmware` one more time to install the drivers persistently.
-2.  Login and change password:
-    ```bash
-    passwd basnijholt
-    ```
+The installed system uses `hardware.apple-t2.firmware.enable`. The pinned
+NixOS hardware module extracts the firmware from Apple’s Sonoma recovery
+image at build time. Keep Ethernet connected for the first build. Do not
+commit firmware or Wi-Fi credentials. The manual extraction instructions
+above concern the installer, not the installed system.
+
+On the installed system, use `nmcli device wifi list`, then
+`nmcli --ask device wifi connect "YOUR_SSID"`. Verify `nmcli device status`
+and change the initial user password with `passwd`.
+
+## Headless by default, Hyprland on demand
+
+Leave the boot menu alone for the normal headless system. For a graphical
+login, hold Space as systemd-boot starts and choose **NixOS (desktop)**.
+The desktop uses GDM and Hyprland (UWSM) with the internal 2560×1600 display
+at 2× scale. The ordinary entry uses the same disk, Wi-Fi profile and SSH keys.
+
+To try the desktop from the headless system without changing the boot default:
+
+```bash
+sudo /nix/var/nix/profiles/system/specialisation/desktop/bin/switch-to-configuration test
+```
+
+Save work and log out of the desktop before returning to headless. From SSH
+or a text console, run:
+
+```bash
+sudo /nix/var/nix/profiles/system/bin/switch-to-configuration test
+```
+
+The Command keys act as Super. Command+Space opens the launcher, Command+Return
+opens Ghostty, Command+B opens Brave, Command+E opens Files, Command+L locks,
+and Command+Shift+M ends the session. The laptop uses `/etc/hypr/air.conf`
+without changing the PC's dotfiles. Reverting system generations does not
+undo changes to files in your home directory.

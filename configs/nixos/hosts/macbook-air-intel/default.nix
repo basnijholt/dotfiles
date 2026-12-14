@@ -6,11 +6,13 @@
     # Note: Intel MacBook Air
     ../../optional/virtualization.nix
     ./apple-t2.nix
-    ./firmware.nix
 
     # Host-specific modules (Tier 3)
     ./networking.nix
   ];
+
+  # The normal boot stays headless. Only the desktop entry starts a greeter.
+  specialisation.desktop.configuration = import ./desktop.nix;
 
   services.logind = {
     lidSwitch = "suspend";
@@ -35,27 +37,13 @@
     SUBSYSTEM=="power_supply", ATTR{online}=="0", RUN+="${pkgs.systemd}/bin/systemctl stop ac-idle-block.service"
   '';
 
-  # Temporary fix: Make /lib/firmware writable to allow manual extraction on each boot
-  # TODO: Replace with permanent hardware.firmware inclusion once files are extracted to repo.
-  systemd.services.make-firmware-writable = {
-    description = "Make /lib/firmware writable for WiFi driver extraction";
-    wantedBy = [ "multi-user.target" ];
-    path = with pkgs; [ util-linux coreutils ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-    };
-    script = ''
-      mkdir -p /tmp/fw-upper /tmp/fw-work
-      mount -t overlay overlay -o lowerdir=/lib/firmware,upperdir=/tmp/fw-upper,workdir=/tmp/fw-work /lib/firmware
-      mkdir -p /lib/firmware/brcm
-    '';
-  };
+  # The T2 module extracts Broadcom firmware from a pinned Apple recovery image.
+  # No macOS partition or writable firmware overlay is required at boot.
+  hardware.apple-t2.firmware.enable = true;
 
-  # --- T2 Hardware Support ---
-  # The 'nixos-hardware.nixosModules.apple-t2' module (imported in flake.nix)
-  # handles kernel patches for the T2 chip (SSD, Keyboard, etc.).
-  #
-  # This utility script extracts the REQUIRED proprietary firmware (WiFi/BT)
-  # from the internal macOS partition, as we cannot legally redistribute it.
+  # This host's first Home Manager activation clones dotfiles over HTTPS.
+  systemd.services.home-manager-basnijholt = {
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+  };
 }
