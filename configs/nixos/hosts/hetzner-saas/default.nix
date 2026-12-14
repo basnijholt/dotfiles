@@ -76,6 +76,7 @@ in
       "--write-kubeconfig-mode=0640"
       "--write-kubeconfig-group=k3s-admin"
       "--node-ip=10.10.0.2"
+      "--advertise-address=10.10.0.2"
       "--node-external-ip=46.62.174.103"
       "--flannel-iface=eth1"
       "--tls-san=10.10.0.2"
