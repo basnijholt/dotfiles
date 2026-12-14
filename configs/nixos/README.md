@@ -24,7 +24,7 @@ configs/nixos/
 | `pc-incus` | Incus VM | PC config for Incus VM testing (GPU services build but won't run) |
 | `pc-vmtest` | VM test | PC config for local `nixos-anywhere --vm-test` runs |
 | `dev-vm` | Incus VM | Lightweight dev environment (x86_64) |
-| `dev-lxc` | Incus LXC | Dev container on the NAS running T3 Code (`t3dev.lab.nijho.lt`) |
+| `dev-lxc` | Incus LXC | Dev container on the NAS for coding agents and test runs |
 | `mindroom` | Incus LXC | MindRoom lab/runtime container with local Matrix and web services |
 | `docker-lxc` | Incus LXC | Docker-focused container (x86_64) |
 | `nix-cache` | Incus LXC | Nix cache server with ncps (`:8501`) and Harmonia (`:5000`) |

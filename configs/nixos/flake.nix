@@ -197,10 +197,10 @@
           ./hosts/gce-dev/hardware-configuration.nix
         ];
 
-        # Development LXC container for Incus (on the NAS), running T3 Code
+        # Development LXC container for Incus (on the NAS)
         dev-lxc = mkHost [
           ./hosts/dev-lxc/default.nix
-          ./hosts/dev-lxc/t3code.nix
+          ./hosts/dev-lxc/pytest-workers.nix
           ./hosts/dev-lxc/scratch-cleanup.nix
           ./optional/lxc-container.nix
         ];

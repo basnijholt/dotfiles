@@ -28,8 +28,6 @@
           modules = [
             ./configuration.nix
             ./homebrew.nix
-            ./t3code.nix
-            ./paseo.nix
             ./worktree-venv-cleanup.nix
             macos-hotkey-app-switcher.darwinModules.default
             ./charge-limit.nix
@@ -52,14 +50,6 @@
           networking.hostName = "basnijholt-macbook-pro-m5";
           networking.computerName = "basnijholt-macbook-pro-m5";
           services.macos-hotkey-app-switcher.enable = true;
-          local.t3code = {
-            enable = true;
-            host = "100.64.0.39";
-          };
-          local.paseo = {
-            enable = true;
-            host = "100.64.0.39";
-          };
         }
       ];
     in
@@ -108,10 +98,6 @@
               # display with `caffeinate -u -t 1` before taking a screenshot over SSH.
               power.sleep.display = nixpkgs.lib.mkForce 10;
               services.macos-hotkey-app-switcher.enable = true;
-              local.t3code = {
-                enable = true;
-                host = "100.64.0.17";
-              };
             }
           ];
         };
@@ -129,14 +115,6 @@
               networking.computerName = "basnijholt-macbook-pro-m2";
               local.tamperLock.enable = true;
               services.macos-hotkey-app-switcher.enable = true;
-              local.t3code = {
-                enable = true;
-                host = "100.64.0.27";
-              };
-              local.paseo = {
-                enable = true;
-                host = "100.64.0.27";
-              };
             }
           ];
         };

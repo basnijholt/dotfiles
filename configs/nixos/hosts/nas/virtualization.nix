@@ -115,7 +115,7 @@ let
         if instance_exists dev-lxc; then
           set_config dev-lxc boot.autostart true
           set_config dev-lxc user.autostart true
-          # Coding agents (T3 Code) on spare cores: at most 16 of the 20
+          # Coding agents on spare cores: at most 16 of the 20
           # threads. A 20% allowance sets cpu.weight to 20 against the
           # default 100, so dev-lxc yields to docker and nix-cache under
           # contention but may still use all 16 threads when they idle.
