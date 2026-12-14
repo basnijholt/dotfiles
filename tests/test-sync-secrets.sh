@@ -56,6 +56,11 @@ refuse --init
 run
 [[ $(cat "$MARKER") = 2 ]]
 echo 3 > "$SECRETS_REPO_URL/version"; seed commit -qam 'update'
+# Even an enrolled checkout must not fetch or install during system activation.
+: > "$MARKER"
+DOTFILES_SKIP_SECRETS=1 run
+[[ ! -s $MARKER && $(cat "$checkout/version") = 2 ]]
+[[ $(git -C "$checkout" rev-parse origin/main) = "$(git -C "$checkout" rev-parse HEAD)" ]]
 run
 [[ $(cat "$MARKER") = 3 ]]
 localgit() { git -C "$checkout" "$@"; }

@@ -515,7 +515,9 @@ The repository includes scripts to easily sync your dotfiles to remote machines:
 ## 🔐 Secrets Management
 
 `./install` skips personal secrets unless you enrolled a fresh private checkout.
-Public builds, Comin and system rebuilds never fetch this repository.
+Public builds do not fetch the private repository. Home Manager skips secret sync
+during system activation, even after enrollment. Update both the system and the
+local hook before enrolling.
 
 On a provisioned machine with GitHub access, the host age identity, Python 3 and
 system age 1.3+, run `./scripts/sync-secrets.sh --init` once. This creates

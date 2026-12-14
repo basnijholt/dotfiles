@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Optional user files, independent of system rebuilds. Never adopt an old checkout.
 set -euo pipefail
+[[ ${DOTFILES_SKIP_SECRETS:-} != 1 ]] || exit 0
 umask 077
 root=${DOTFILES_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}
 # Never operate on the legacy git-secret checkout inside dotfiles.
