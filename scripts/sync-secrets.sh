@@ -13,8 +13,6 @@ if [[ ${1:-} == --init ]]; then
   [[ ! -e $dir && ! -L $dir ]] || die "refusing to replace $dir; if enrolled, run without --init; otherwise move it aside and retry --init"
   git clone --branch main --single-branch -- "$url" "$dir"
 fi
-# The private installer also checks this flag: old versions of the public hook
-# pull and run any installer they find, including in pre-age checkouts.
 if [[ ! -d $dir/.git || -L $dir || -L $dir/.git ]]; then
   [[ ${1:-} != --init ]] || die "not a standalone checkout: $dir"
   exit 0
@@ -33,21 +31,24 @@ check_checkout() {
   status=$(git status --porcelain --untracked-files=normal)
   [[ -z $status ]] || die 'commit or stash local changes first'
 }
-check_installer() {
-  [[ -f inventory.json && ! -L inventory.json && -f install && -x install && ! -L install ]] || die 'not a current age installer'
-  git ls-files --error-unmatch -- inventory.json install >/dev/null
-}
+
+[[ $EUID != 0 ]] || die 'run as your normal user, not root'
 check_checkout
-if [[ ${1:-} == --init ]]; then
-  check_installer
-  git config --local dotfiles.syncSecrets true
-else
+if [[ ${1:-} != --init ]]; then
   git fetch --no-tags origin refs/heads/main
   tip=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
   git merge-base --is-ancestor HEAD "$tip" || die 'not a fast-forward; push or reconcile local changes first'
   git merge --ff-only --no-overwrite-ignore --no-stat "$tip"
   check_checkout
-  check_installer
   [[ $(git rev-parse HEAD) == "$tip" ]] || die 'checkout changed during update'
 fi
-exec ./install
+
+[[ -f secrets.toml && ! -L secrets.toml ]] || die 'expected a regular secrets.toml'
+git ls-files --error-unmatch -- secrets.toml >/dev/null
+if [[ ${1:-} == --init ]]; then
+  git config --local dotfiles.syncSecrets true
+fi
+# After the update, require exactly one opt-in, not just the last value.
+git config --local --null --get-all dotfiles.syncSecrets | cmp -s - <(printf 'true\0') ||
+  die 'expected a single local dotfiles.syncSecrets=true'
+exec "$HOME/.local/bin/agesecrets" install --repo "$PWD" --rules secrets.toml --sudo

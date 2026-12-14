@@ -519,10 +519,11 @@ Public builds do not fetch the private repository. Home Manager skips secret syn
 during system activation, even after enrollment. Update both the system and the
 local hook before enrolling.
 
-On a provisioned machine with GitHub access, the host age identity, Python 3 and
-system age 1.3+, run `./scripts/sync-secrets.sh --init` once. This creates
-the sibling `~/dotfiles-secrets` and runs the private installer as your user. It needs sudo for age.
-Neither the hook nor the shell uses the legacy nested checkout. Upgrade this hook before using `./install` on old machines.
+On a machine with GitHub access, a host age identity and system age 1.3+,
+install `agesecrets` 0.4.0 or newer with `uv tool install agesecrets`. Run
+`./scripts/sync-secrets.sh --init` once to clone `~/dotfiles-secrets` and enroll.
+The hook runs `~/.local/bin/agesecrets install` as your user with the checkout's
+`secrets.toml`. Only `age` needs sudo to use the host key.
 
 Subsequent `./install` runs (or just `./scripts/sync-secrets.sh`) fast-forward
 that clean `main` checkout and install the host's files. A failed sync is an
