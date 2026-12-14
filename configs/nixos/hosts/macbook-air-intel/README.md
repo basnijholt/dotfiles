@@ -38,7 +38,8 @@ or **NixOS (plasma)**. Plasma uses SDDM and a Wayland session. All three
 entries share the same disk, Wi-Fi profile and SSH keys. Only the desktops
 start a graphical greeter and the app-aware xremap service.
 Comin applies updates only in headless mode so an update cannot switch a
-running desktop back to headless.
+running desktop back to headless. All three modes use zram for swap, with a
+logical capacity of 50% of RAM.
 
 The service watches the installed user's Wayland socket (UID 1000); it does
 not add the account to input groups. To stop it for troubleshooting run
@@ -52,7 +53,9 @@ not add the account to input groups. To stop it for troubleshooting run
   U/I/J/K snap to corners and Return maximizes. Plasma uses native KWin
   actions; COSMIC issues two moves, so results depend on the window state.
 - Control+Option+Shift plus an app key focuses a matching window or launches
-  the app. See `air-apps.nix` for aliases. Missing apps notify instead.
+  the app. For example, **Control+Option+Shift+M** opens the MindRoom Chat
+  Electron app, installed on both desktops. See `air-apps.nix` for aliases.
+  Missing apps notify instead.
   Existing per-user COSMIC settings take precedence over the system defaults.
 
 ## Lid close and idle power

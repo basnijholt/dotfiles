@@ -100,6 +100,7 @@ in
     thunderbird-bin
     brightnessctl
     gnome-calendar
+    (callPackage ./mindroom-chat.nix { })
     xremap
     wl-clipboard
   ];
