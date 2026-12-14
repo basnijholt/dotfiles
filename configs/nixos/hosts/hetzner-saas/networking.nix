@@ -1,4 +1,4 @@
-# Hetzner Cloud networking configuration for the MindRoom SaaS K3s host.
+# Hetzner Cloud networking configuration for the MindRoom SaaS K3s control plane.
 { lib, ... }:
 
 {
@@ -28,6 +28,19 @@
     ];
   };
 
+  systemd.network.networks."40-private" = {
+    matchConfig.Name = "eth1";
+    address = [ "10.10.0.2/32" ];
+    linkConfig.MTUBytes = "1450";
+    routes = [
+      {
+        Destination = "10.10.0.0/16";
+        Gateway = "10.10.0.1";
+        GatewayOnLink = true;
+      }
+    ];
+  };
+
   networking.nameservers = lib.mkForce [
     "1.1.1.1"
     "8.8.8.8"
@@ -46,6 +59,13 @@
       443
     ];
     interfaces.tailscale0.allowedTCPPorts = [ 6443 ];
+    interfaces.eth1 = {
+      allowedTCPPorts = [
+        6443
+        10250
+      ];
+      allowedUDPPorts = [ 8472 ];
+    };
     checkReversePath = "loose";
   };
 }
