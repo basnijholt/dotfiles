@@ -77,6 +77,7 @@
       "neovim" # Text editor
       "nmap" # Network scanner
       "node" # JavaScript runtime
+      "ollama" # Ollama LLMs
       "opencode" # Open source coding agent CLI
       "openjdk" # Java development kit
       "openssh" # OpenSSH 10.6+ for ssh-mldsa44-ed25519 keys (Apple's is older)
@@ -117,7 +118,7 @@
           "protobuf" # Protocol Buffers
           "slackdump" # Slack archiver
         ]
-    ) ++ lib.optional (config.networking.hostName != "basnijholt-macbook-pro-m5") "ollama";
+    );
 
     # GUI Applications (Casks)
     casks = lib.subtractLists config.local.skipCasks ([

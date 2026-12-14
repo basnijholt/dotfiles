@@ -26,18 +26,6 @@ After that, `darwin-rebuild` finds the configuration by LocalHostName, so in a n
 nixswitch
 ```
 
-## M5 local inference
-
-The personal M5 (normal and headless) runs `org.nixos.vllm-metal` as a system LaunchDaemon under the primary user. It binds only to loopback at port 8000. The Tailscale app owns its persistent Serve settings; on initial setup, or if those settings are reset, run on the M5:
-
-```bash
-/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg --tcp 8000 tcp://127.0.0.1:8000
-```
-
-If migrating from the trial LaunchAgent, boot it out and move `~/Library/LaunchAgents/org.nixos.vllm-metal.plist` to Trash before switching generations, or both jobs will try to bind port 8000. The system job is `system/org.nixos.vllm-metal`. Verify `/health` and `/v1/models` over the tailnet after the switch. Move Ollama `/api/*` consumers to the OpenAI-compatible `/v1` API before switching: Homebrew cleanup will remove Ollama on this host.
-
-## M2 iMessage bridge
-
 The always-on M2 imports imessage.nix to install a pinned official bridge and run it as a user LaunchAgent.
 Its database and config.yaml live in ~/Library/Application Support/mautrix-imessage/, outside the Nix store.
 Activation generates config.yaml from the pinned bridge's example-config.yaml, the settings in imessage.nix, and secrets/imessage-bridge-secrets.yaml.age, then installs it with mode 0600.
