@@ -6,8 +6,8 @@ let
 
   # Strata holds ~30–36 GiB of host RAM and llama-swap reloads it on demand.
   # User units at adj 200 otherwise outrank even a 30 GiB Strata process at adj 0.
-  # Make Strata the first earlyoom/kernel OOM victim, not the proxy or small
-  # always-on models.
+  # Prefer Strata for host-wide OOM kills (earlyoom or kernel), not the proxy
+  # or small always-on models.
   strataOomFirst = "${pkgs.util-linux.bin}/bin/choom -n 1000 --";
   strataSwap = "${strataOomFirst} /var/lib/strata/current/bin/strata-qwen4-server";
   strataSwapUncensored = "${strataOomFirst} /var/lib/strata/current/bin/strata-qwen4-uncensored-server";

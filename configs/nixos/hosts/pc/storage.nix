@@ -97,7 +97,7 @@ in
   services.earlyoom = {
     freeSwapThreshold = lib.mkForce 86;
     extraArgs = [
-      # Matching node killed tiny t3/paseo launchers first; oom_score already ranks large Node workers.
+      # Matching node killed tiny t3/paseo launchers first; use the normal oom_score for Node workers.
       "--prefer"
       "^(tsc|eslint|vitest|pytest|chromium|chrome|cargo|rustc|cc1plus)$"
       "--avoid"
