@@ -109,17 +109,21 @@
           privacyApps = true;
           primaryUser = "basnijholt";
           extraModules = [
-            ./homebrew.nix
-            ./always-on.nix
+            ./headless-dev.nix
             ./imessage.nix
             {
               # Pinned so a name collision on the LAN can't turn it into "-3",
               # which breaks darwin-rebuild's LocalHostName flake lookup
               networking.hostName = "basnijholt-macbook-pro-m2";
               networking.computerName = "basnijholt-macbook-pro-m2";
-              homebrew.casks = [ "betterdisplay" ];
-              local.tamperLock.enable = true;
               services.macos-hotkey-app-switcher.enable = true;
+              homebrew = {
+                casks = [ "betterdisplay" ];
+                taps = [ "mindroom-ai/tap" ];
+                extraConfig = ''
+                  cask "mindroom-ai/tap/mindroom-chat", trusted: true
+                '';
+              };
             }
           ];
         };
