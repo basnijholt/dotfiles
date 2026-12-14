@@ -514,25 +514,12 @@ The repository includes scripts to easily sync your dotfiles to remote machines:
 
 ## 🔐 Secrets Management
 
-`./install` skips personal secrets unless you enrolled a fresh private checkout.
-Public builds do not fetch the private repository. Home Manager skips secret sync
-during system activation, even after enrollment. Update both the system and the
-local hook before enrolling.
+Personal secrets are managed separately in a private repository using
+[agesecrets](https://github.com/basnijholt/agesecrets).
 
-On a machine with GitHub access, a host age identity and system age 1.3+,
-install `agesecrets` 0.4.0 or newer with `uv tool install agesecrets`. Run
-`./scripts/sync-secrets.sh --init` once to clone `~/dotfiles-secrets` and enroll.
-The hook runs `~/.local/bin/agesecrets install` as your user with the checkout's
-`secrets.toml`. Only `age` needs sudo to use the host key.
-
-Subsequent `./install` runs (or just `./scripts/sync-secrets.sh`) fast-forward
-that clean `main` checkout and install the host's files. A failed sync is an
-error, not a reason to run an old installer. See the private README for backups,
-regular files on disk and handling writable configs. To disable sync, run
-`git -C ~/dotfiles-secrets config --unset dotfiles.syncSecrets`.
-
-Bash and Zsh source `~/dotfiles-secrets/configs/shell/main.sh` if it exists,
-even when sync is disabled.
+The public dotfiles work without any private repository or credentials.
+Secret synchronization is opt-in and independent of NixOS and nix-darwin
+rebuilds. Setup and usage instructions live in the private repository.
 
 ## 🔍 Customization
 
