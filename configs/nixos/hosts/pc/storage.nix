@@ -97,8 +97,9 @@ in
   services.earlyoom = {
     freeSwapThreshold = lib.mkForce 86;
     extraArgs = [
+      # Matching node killed tiny t3/paseo launchers first; oom_score already ranks large Node workers.
       "--prefer"
-      "^(node|tsc|eslint|vitest|pytest|chromium|chrome|cargo|rustc|cc1plus)$"
+      "^(tsc|eslint|vitest|pytest|chromium|chrome|cargo|rustc|cc1plus)$"
       "--avoid"
       "^(systemd|sshd|mindroom|\\.?Hyprland(-wrapp)?|sway|tuwunel)$"
     ];
