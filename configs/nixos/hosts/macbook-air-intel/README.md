@@ -104,3 +104,32 @@ opens Ghostty, Command+B opens Brave, Command+E opens Files, Command+L locks,
 and Command+Shift+M ends the session. The laptop uses `/etc/hypr/air.conf`
 without changing the PC's dotfiles. Reverting system generations does not
 undo changes to files in your home directory.
+
+## COSMIC trial
+
+Choose **NixOS (cosmic)** for a floating desktop with COSMIC Greeter. The
+normal boot remains headless; **NixOS (desktop)** still starts Hyprland.
+Only COSMIC uses the newer desktop packages and the app-aware xremap service.
+The service watches the installed user's Wayland socket (UID 1000); it does
+not add the account to input groups. To stop it for troubleshooting run
+`sudo systemctl stop air-command.path air-command.service`.
+
+- Command+Space opens the launcher. Command+Tab switches windows, not apps.
+- Command+C/V/Z translate to copy, paste and undo in regular apps. Ghostty
+  uses Ctrl+Shift+C/V. Physical Control+C remains available for interrupts.
+- Control+Option+arrows snap directionally. U/I/J/K issue two moves for
+  corners from a floating window; Return maximizes. Repeated snaps depend
+  on COSMIC's current window state. No custom thirds or centering.
+- Control+Option+Shift plus an app key focuses a matching window or launches
+  the app. See `cosmic-keys.nix` for aliases. Missing apps notify instead.
+  Existing per-user COSMIC settings take precedence over the system defaults.
+
+## Lid close and idle power
+
+On this Air the T2 USB controller failed to resume from deep sleep, taking
+out the internal keyboard and trackpad. Closing the lid now requests a
+screen lock instead of suspend on battery and AC (docked: ignored).
+Logind idle suspend and COSMIC's AC and battery suspend timers are off.
+Screen blanking is separate. Manual suspend can still trigger the failure.
+Shut the laptop down before putting it in a bag: the closed lid does not
+put it to sleep. Per-user COSMIC power settings override the defaults.

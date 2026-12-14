@@ -11,31 +11,31 @@
     ./networking.nix
   ];
 
-  # The normal boot stays headless. Only the desktop entry starts a greeter.
+  # The normal boot stays headless. Graphical sessions are opt-in.
   specialisation.desktop.configuration = import ./desktop.nix;
 
-  services.logind = {
-    lidSwitch = "suspend";
-    lidSwitchExternalPower = "ignore";
-    settings.Login = {
-      IdleAction = "suspend";
-      IdleActionSec = "30m";
-    };
+  # Deep sleep breaks the T2 USB controller on resume. Keep manual power
+  # actions available, but lock instead of suspending on lid close.
+  services.logind.settings.Login = {
+    HandleLidSwitch = "lock";
+    HandleLidSwitchExternalPower = "lock";
+    HandleLidSwitchDocked = "ignore";
+    IdleAction = "ignore";
   };
 
-  # --- Power Management for Headless Server ---
-  # Goal: Sleep aggressively on battery, NEVER sleep on AC.
-  # 1. logind (above) handles battery behavior (suspend on lid/idle).
-  # 2. This udev rule + service inhibits sleep whenever AC is connected.
-  systemd.services.ac-idle-block = {
-    description = "Inhibit idle suspend when on AC";
-    serviceConfig.ExecStart = "${pkgs.systemd}/bin/systemd-inhibit --what=idle --who=ac-udev --mode=block sleep infinity";
+  # COSMIC has idle timers independent of logind. Preserve display blanking
+  # and screen locking; only disable its two automatic suspend timers.
+  specialisation.cosmic.configuration = {
+    imports = [ ./cosmic.nix ];
+    environment.systemPackages = [
+      (pkgs.runCommand "air-cosmic-idle-defaults" { } ''
+        dir=$out/share/cosmic/com.system76.CosmicIdle/v1
+        mkdir -p "$dir"
+        echo None > "$dir/suspend_on_battery_time"
+        echo None > "$dir/suspend_on_ac_time"
+      '')
+    ];
   };
-
-  services.udev.extraRules = ''
-    SUBSYSTEM=="power_supply", ATTR{online}=="1", RUN+="${pkgs.systemd}/bin/systemctl start ac-idle-block.service"
-    SUBSYSTEM=="power_supply", ATTR{online}=="0", RUN+="${pkgs.systemd}/bin/systemctl stop ac-idle-block.service"
-  '';
 
   # The T2 module extracts Broadcom firmware from a pinned Apple recovery image.
   # No macOS partition or writable firmware overlay is required at boot.
