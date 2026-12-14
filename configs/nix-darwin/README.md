@@ -28,14 +28,11 @@ nixswitch
 
 ## Dedicated headless Macs (M1 and M2)
 
-The M1 and M2 use [`headless-dev.nix`](headless-dev.nix) instead of the desktop Homebrew list.
-BetterDisplay stays manually managed on the M1; the M2 still declares the BetterDisplay and MindRoom Chat casks.
+The M1 and M2 share the lean Homebrew configuration in [`headless-dev.nix`](headless-dev.nix).
+BetterDisplay is managed manually on the M1; the M2 declares BetterDisplay and MindRoom Chat as casks.
 
-Before switching an existing M2, review the smaller Brewfile and identify any tools you still depend on that nix-darwin will no longer manage.
-Activation installs missing entries without automatic Homebrew updates, upgrades, or cleanup.
-Existing installs, including OneDrive, and any stale Office receipt are left in place.
-Manually installed ChatGPT, Xcode, and simulators are neither adopted nor removed.
-Do not run Homebrew Bundle cleanup against the smaller Brewfile.
+Activation installs missing entries without updating Homebrew, upgrading packages, or running cleanup.
+Do not run Homebrew Bundle cleanup manually: other installed tools are intentionally left unmanaged.
 
 ## M2 iMessage bridge
 
