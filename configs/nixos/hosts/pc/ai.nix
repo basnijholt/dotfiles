@@ -3,8 +3,15 @@
 
 let
   vllmSwap = "/var/lib/vllm-swap/current/bin/vllm-swap";
-  strataSwap = "/var/lib/strata/current/bin/strata-qwen4-server";
-  strataSwapUncensored = "/var/lib/strata/current/bin/strata-qwen4-uncensored-server";
+
+  # Strata holds ~30–36 GiB of host RAM and llama-swap reloads it on demand.
+  # User units at adj 200 otherwise outrank even a 30 GiB Strata process at adj 0.
+  # Prefer Strata for host-wide OOM kills (earlyoom or kernel), not the proxy
+  # or small always-on models.
+  strataOomFirst = "${pkgs.util-linux.bin}/bin/choom -n 1000 --";
+  strataSwap = "${strataOomFirst} /var/lib/strata/current/bin/strata-qwen4-server";
+  strataSwapUncensored = "${strataOomFirst} /var/lib/strata/current/bin/strata-qwen4-uncensored-server";
+
   atomicInkling = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Inkling-2-Mini-GGUF/snapshots/309509848b3151419aa26d069eb03db57fd29a00";
   atomicQwen4Uncensored = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Qwen4-35B-A3B-Uncensored-GGUF/snapshots/220263cd4e7087d6f95292b1facd6445b2326a07";
 in

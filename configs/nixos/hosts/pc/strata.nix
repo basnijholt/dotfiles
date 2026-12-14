@@ -6,6 +6,11 @@
     "d /var/lib/strata/models/qwen4-35b-a3b-uncensored 0750 basnijholt users - -"
   ];
 
-  # Let llama-swap stop its model processes before systemd reaps leftovers.
-  systemd.services.llama-swap.serviceConfig.KillMode = "mixed";
+  systemd.services.llama-swap.serviceConfig = {
+    # Let llama-swap stop its model processes before systemd reaps leftovers.
+    KillMode = "mixed";
+
+    # If kernel OOM kills a model, keep the proxy and embedding model up; llama-swap reloads on demand.
+    OOMPolicy = "continue";
+  };
 }
