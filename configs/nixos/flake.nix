@@ -39,6 +39,10 @@
       url = "github:mindroom-ai/livekit-sfu-router";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    nixos-hardware = {
+      url = "github:NixOS/nixos-hardware/master";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # NOTE: Do NOT use inputs.nixpkgs.follows here - nixos-raspberrypi needs
     # its own forked nixpkgs with boot.loader.raspberryPi support
     nixos-raspberrypi.url = "github:nvmd/nixos-raspberrypi/main";
@@ -57,6 +61,7 @@
       zfs-tenant,
       mindroom-sygnal,
       livekit-sfu-router,
+      nixos-hardware,
       nixos-raspberrypi,
       ...
     }:
@@ -143,6 +148,14 @@
           ./hosts/hp/disko.nix
           ./hosts/hp/default.nix
           ./hosts/hp/hardware-configuration.nix
+        ];
+
+        macbook-air-intel = mkHost [
+          nixos-hardware.nixosModules.apple-t2
+          disko.nixosModules.disko
+          ./hosts/macbook-air-intel/disko.nix
+          ./hosts/macbook-air-intel/default.nix
+          ./hosts/macbook-air-intel/hardware-configuration.nix
         ];
 
         # Disko manages only the NAS boot disk. Existing data pools are imported
@@ -346,6 +359,15 @@
           ];
         };
 
+        installer-mac = lib.nixosSystem {
+          inherit system;
+          modules = [
+            (import (nixpkgs + "/nixos/modules/installer/cd-dvd/installation-cd-minimal.nix"))
+            nixos-hardware.nixosModules.apple-t2
+            ./installers/iso-mac.nix
+          ];
+        };
+
         # Paul's Wyse 5070 installer ISO - boots with install script
         paul-wyse-installer = lib.nixosSystem {
           inherit system;
@@ -358,6 +380,7 @@
       diskoConfigurations = {
         nuc = (import ./hosts/nuc/disko.nix) { inherit lib; };
         hp = (import ./hosts/hp/disko.nix) { inherit lib; };
+        macbook-air-intel = (import ./hosts/macbook-air-intel/disko.nix) { inherit lib; };
         nas = (import ./hosts/nas/disko.nix) { inherit lib; };
         dev-vm = (import ./hosts/dev-vm/disko.nix) { inherit lib; };
         hetzner = (import ./hosts/hetzner/disko.nix) { inherit lib; };
