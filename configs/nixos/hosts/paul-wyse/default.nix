@@ -40,6 +40,15 @@
   # --- Tailscale for secure tunnel to home network ---
   services.tailscale.enable = lib.mkForce true;
 
+  # Diagnostics only. Root manages /home/sjef and the source-restricted SSH key
+  # there separately, so this account cannot authorize additional logins.
+  users.users.sjef = {
+    isNormalUser = true;
+    description = "Sjef diagnostics";
+    createHome = false;
+    extraGroups = [ "systemd-journal" ];
+  };
+
   # --- Override DNS settings (not on home network) ---
   # Use local CoreDNS, fallback to public DNS
   networking.nameservers = lib.mkForce [ "127.0.0.1" "1.1.1.1" "8.8.8.8" ];
