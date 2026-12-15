@@ -1,4 +1,4 @@
-# Hetzner Cloud VPS (x86_64) - single-node K3s host for MindRoom SaaS.
+# Hetzner Cloud VPS (x86_64) - K3s control-plane host for MindRoom SaaS.
 #
 # The common stack (user, packages, tailscale, comin GitOps, disk-cleanup)
 # comes from common/ via mkHost; this file only keeps cloud overrides and
@@ -75,6 +75,12 @@ in
       "--tls-san=100.64.0.2"
       "--write-kubeconfig-mode=0640"
       "--write-kubeconfig-group=k3s-admin"
+      "--node-ip=10.10.0.2"
+      "--advertise-address=10.10.0.2"
+      "--node-external-ip=46.62.174.103"
+      "--flannel-iface=eth1"
+      "--tls-san=10.10.0.2"
+      "--node-label=svccontroller.k3s.cattle.io/enablelb=true"
     ];
     autoDeployCharts = {
       ingress-nginx = {
@@ -85,6 +91,7 @@ in
         targetNamespace = "ingress-nginx";
         createNamespace = true;
         values = {
+          controller.nodeSelector."node-role.kubernetes.io/control-plane" = "true";
           controller.service = {
             type = "LoadBalancer";
             externalTrafficPolicy = "Local";

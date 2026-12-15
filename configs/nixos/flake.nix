@@ -289,7 +289,7 @@
           ./hosts/hetzner/hardware-configuration.nix
         ];
 
-        # Hetzner Cloud VPS (x86_64) - single-node K3s host for MindRoom SaaS.
+        # Hetzner Cloud VPS (x86_64) - K3s control plane for MindRoom SaaS.
         # mkHost so it gets the common stack (tailscale, comin, user,
         # packages) like every other host.
         hetzner-saas = mkHost [
@@ -308,6 +308,26 @@
             ./hosts/hetzner-saas/networking.nix
             ./hosts/hetzner-saas/hardware-configuration.nix
             ./hosts/hetzner/bootstrap.nix
+          ];
+        };
+
+        hetzner-saas-worker-1 = mkHost [
+          disko.nixosModules.disko
+          ./hosts/hetzner-saas-worker-1/disko.nix
+          ./hosts/hetzner-saas-worker-1/default.nix
+          ./hosts/hetzner-saas-worker-1/hardware-configuration.nix
+        ];
+
+        # Minimal first-stage config for nixos-anywhere in rescue mode.
+        hetzner-saas-worker-1-bootstrap = lib.nixosSystem {
+          system = "x86_64-linux";
+          modules = [
+            disko.nixosModules.disko
+            ./hosts/hetzner-saas-worker-1/disko.nix
+            ./hosts/hetzner-saas-worker-1/networking.nix
+            ./hosts/hetzner-saas-worker-1/hardware-configuration.nix
+            ./hosts/hetzner/bootstrap.nix
+            { networking.hostName = lib.mkForce "hetzner-saas-worker-1"; }
           ];
         };
 

@@ -31,8 +31,10 @@ configs/nixos/
 | `hetzner-matrix` | Cloud VPS | Hetzner ARM Tuwunel Matrix homeserver for MindRoom |
 | `hetzner-bootstrap` | Bootstrap | Minimal first-stage config for Hetzner ARM installs |
 | `hetzner` | Cloud VPS | Minimal Docker Compose host for websites (Hetzner Cloud) |
-| `hetzner-saas` | Cloud VPS | Hetzner x86_64 single-node K3s host for MindRoom SaaS |
+| `hetzner-saas` | Cloud VPS | Hetzner x86_64 K3s control plane for MindRoom SaaS |
 | `hetzner-saas-bootstrap` | Bootstrap | Minimal first-stage config for Hetzner SaaS installs |
+| `hetzner-saas-worker-1` | Cloud VPS | Hetzner x86_64 K3s worker for MindRoom SaaS |
+| `hetzner-saas-worker-1-bootstrap` | Bootstrap | Minimal first-stage config for the Hetzner SaaS worker |
 | `sfu-us` | Cloud VPS | Vultr Seattle x86_64 LiveKit SFU for MindRoom |
 | `sfu-us-bootstrap` | Bootstrap | Minimal first-stage config for Vultr `sfu-us` installs |
 | `gce-dev` | Cloud VM | Google Compute Engine x86_64 dev box for coding agents |
