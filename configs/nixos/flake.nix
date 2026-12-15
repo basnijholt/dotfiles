@@ -213,7 +213,7 @@
         # Development LXC container for Incus (on the NAS)
         dev-lxc = mkHost [
           ./hosts/dev-lxc/default.nix
-          ./hosts/dev-lxc/pytest-workers.nix
+          ./hosts/dev-lxc/python.nix
           ./hosts/dev-lxc/scratch-cleanup.nix
           ./optional/lxc-container.nix
         ];
