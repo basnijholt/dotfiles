@@ -133,6 +133,11 @@ in
         recursive = true;
         monthly = 24;
       };
+      "tank/timemachine" = {
+        useTemplate = [ "nas-default" ];
+        recursive = true;
+        daily = 7;
+      };
       "tank/backups" = {
         useTemplate = [ "nas-backup-prune" ];
         recursive = true;
