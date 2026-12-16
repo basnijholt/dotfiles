@@ -46,6 +46,17 @@ in
     options = nfsOptions;
   };
 
+  fileSystems."/mnt/tank/raw" = lib.mkIf (config.networking.hostName == "pc") {
+    device = "nas.local:/mnt/tank/raw";
+    fsType = "nfs";
+    options = nfsOptions ++ [
+      "ro"
+      "nosuid"
+      "nodev"
+      "noexec"
+    ];
+  };
+
   fileSystems."/mnt/tank/youtube" = {
     device = "nas.local:/mnt/tank/youtube";
     fsType = "nfs";
