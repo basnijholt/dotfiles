@@ -10,6 +10,6 @@ in
   publicChatDomain = "chat.lab.mindroom.chat";
   # Releases of the MindRoom Chat static build and the `current` symlink Caddy serves.
   chatPublishedPath = "/var/www/mindroom-chat";
-  tuwunelVersion = "v2.1.0-mindroom.15";
-  tuwunelArchiveHash = "sha256-3SIrTRwmJrxNJ/R94TVWEqK7JjMTsxSBDwOLn8KSkNg=";
+  tuwunelVersion = "v2.1.0-mindroom.16";
+  tuwunelArchiveHash = "sha256-MhQz26kcew0Qb0odlUJ3GmsvBNVp7gXU+6btFy5/F+w=";
 }
