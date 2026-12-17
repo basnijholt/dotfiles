@@ -26,6 +26,7 @@ let
     gib=$((1024 * 1024 * 1024))
     now="$(${pkgs.coreutils}/bin/date +%s)"
     pools="$(${zfs}/bin/zpool list -Hp -o name,size,free)"
+    test_status=0
 
     while read -r pool total avail; do
       [ -n "$pool" ] || continue
@@ -84,8 +85,10 @@ let
         [ "''${1:-}" = "--test" ] || echo "$level $now" > "$state"
       else
         echo "$pool: failed to send ntfy alert" >&2
+        [ "''${1:-}" != "--test" ] || test_status=1
       fi
     done <<< "$pools"
+    exit "$test_status"
   '';
 in
 {
