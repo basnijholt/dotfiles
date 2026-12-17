@@ -46,10 +46,11 @@ original generation for rescue.
    `zroot/scratch/pc-tmp` and `zroot/scratch/mindroom-runtime` as needed
    (`zfs create -o mountpoint=legacy …`). Leave `zroot/tmp` alone. Mount at empty
    staging paths first. Set the **mounted** `pc-tmp` root to `0:0` mode `1777`.
-   For mindroom, create `tmp` (`0:0`, `1777` as seen by the guest) inside the
-   mounted runtime dataset. Copy and verify the old log leaf as `llm_requests`
-   there, preserving file metadata. After the copy, set the leaf itself to the
-   guest service user/group and `0700`; keep staging and parked logs private.
+   Set the **mounted** `mindroom-runtime` root to `0:0` mode `0700` before
+   populating it. Inside it, create `tmp` (`0:0`, `1777` as seen by the guest).
+   Copy and verify the old log leaf as `llm_requests`, preserving file metadata.
+   After the copy, set the leaf itself to the guest service user/group and
+   `0700`; keep staging and parked logs private.
 2. In the bare `pc` config only, enable `local.pcScratch.tmp` and/or
    `local.pcScratch.mindroom` once the corresponding dataset is ready. Unmount
    the staging mounts; install the cutover entry with comin still disabled
@@ -87,7 +88,8 @@ original generation for rescue.
    gate finish and Incus come up; leave dev-lxc stopped while removing the
    scratch disk and restoring the parked paths as below. Never create a
    substitute source directory or bypass the unlock gate.
-2. Inside the mounted dataset, create `worktrees` owned by the dev user and
+2. Set the **mounted** `ssd/scratch/dev-lxc` root to `0:0` mode `0700` before
+   populating it. Inside it, create `worktrees` owned by the dev user and
    stage the old `~/repos/worktrees` into it. Create an empty, user-owned
    `worktrees/.uv-cache` with mode `0700`. With the guest stopped, attach exactly
    one disk and replace its parked `~/.cache/uv` with a symlink to
@@ -105,13 +107,16 @@ original generation for rescue.
 
 ## Verify before resuming; rollback or restore
 
-- Check exact mounts with `findmnt` on each host and in each guest. Check
-  numeric owner/group and mode (`stat -c '%u:%g %a %n'`), sticky `/tmp`, private
-  log/cache directories and service-user writes. In mindroom confirm the copied
-  log data is visible and the sibling data stays on the rootfs. In dev-lxc
-  validate the worktrees (`git worktree list`, `git status`) and, as the user
-  in a non-login session, check `readlink -f "$(uv cache dir)"` ends at the new
-  `worktrees/.uv-cache`.
+- Check exact mounts with `findmnt` on each host and in each guest. On the
+  hosts, use `stat -c '%u:%g %a %n'` to verify `/var/lib/mindroom-scratch` on PC and
+  `/mnt/ssd/scratch/dev-lxc` on NAS are both `0:0` mode `0700`, and PC `/tmp`
+  is `0:0` mode `1777` if enabled. Incus binds only the children, so guest
+  users do not need access to the host-side parents. In each guest,
+  check owners, sticky `/tmp` where mounted, private log/cache directory modes
+  and service-user writes. In mindroom confirm the copied log data is visible
+  and the sibling data stays on the rootfs. In dev-lxc validate the worktrees
+  (`git worktree list`, `git status`) and, as the user in a non-login session,
+  check `readlink -f "$(uv cache dir)"` ends at the new `worktrees/.uv-cache`.
   Create a new disposable probe file there and use `ln` to link it into a
   disposable worktree directory: `stat -c '%d:%i %h'` must show the same device
   and inode and a link count of 2 for both. Matching device alone is not enough.
@@ -139,8 +144,9 @@ original generation for rescue.
   checkout. Then install and boot the matching configuration with comin enabled.
 - A rootfs or pool restore can recover Incus device definitions but **not** the
   external scratch contents. Before `incus admin recover` or guest startup,
-  recreate and verify the external mounts and source subdirectories, or omit
-  the scratch devices and deliberately restore the original backed-up paths.
+  recreate and verify the external mounts, private host roots and source
+  subdirectories, or omit the scratch devices and deliberately restore the
+  original backed-up paths.
   Start with the PC gates off if its scratch datasets are absent. Restore
   unique work and private logs from the protected copies; rebuild disposable
   environments and caches. Never substitute host directories to get past a
