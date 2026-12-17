@@ -1,5 +1,8 @@
 { lib, pkgs, ... }:
 
+let
+  requestLogs = "/home/basnijholt/.mindroom-chat/mindroom_data/logs/llm_requests";
+in
 {
   imports = [
     # Optional modules (Tier 2)
@@ -177,6 +180,68 @@
     timerConfig = {
       OnBootSec = "15min";
       OnUnitActiveSec = "15min";
+    };
+  };
+
+  # Finals are published atomically by the logger and are never edited in place.
+  systemd.services.mindroom-request-archive = {
+    description = "Archive finalized request logs onto the replicated guest rootfs";
+    path = [
+      pkgs.coreutils
+      pkgs.diffutils
+    ];
+    unitConfig = {
+      ConditionPathIsMountPoint = requestLogs;
+      ConditionPathIsSymbolicLink = "!${requestLogs}";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      User = "basnijholt";
+      Group = "users";
+      WorkingDirectory = requestLogs;
+      StateDirectory = "mindroom-request-archives";
+      StateDirectoryMode = "0700";
+      UMask = "0077";
+    };
+    script = ''
+      # systemd runs just one instance. An interrupted copy can reuse this slot.
+      tmp="$STATE_DIRECTORY/.incoming"
+      clear_tmp() {
+        if [[ -e "$tmp" || -L "$tmp" ]]; then unlink -- "$tmp"; fi
+      }
+      clear_tmp
+      archive_one() {
+        local src="$1" dest="$STATE_DIRECTORY/''${1##*/}" candidate
+        candidate="$dest"
+        if [[ ! -e "$dest" && ! -L "$dest" ]]; then
+          cp -P -- "$src" "$tmp" || return 1
+          candidate="$tmp"
+        fi
+        [[ ! -L "$candidate" && -f "$candidate" ]] && cmp -s -- "$src" "$candidate" || return 1
+        if [[ "$candidate" == "$tmp" ]]; then
+          chmod 0600 -- "$tmp" && ln -T -- "$tmp" "$dest" || return 1
+        fi
+        # Persist the verified file and its directory entry before replacing the source.
+        sync -- "$dest" "$STATE_DIRECTORY" && ln -sTf -- "$dest" "$src"
+      }
+      failed=0
+      for src in ./llm-requests-*.jsonl.zst; do
+        [[ "$src" =~ ^\./llm-requests-[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl\.zst$ && ! -L "$src" && -f "$src" ]] || continue
+        if ! archive_one "$src"; then
+          echo "Could not safely archive $src; leaving it in scratch" >&2
+          failed=1
+        fi
+        clear_tmp
+      done
+      exit "$failed"
+    '';
+  };
+
+  systemd.timers.mindroom-request-archive = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 00:45:00";
+      Persistent = true;
     };
   };
 

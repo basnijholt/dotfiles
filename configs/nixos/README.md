@@ -99,8 +99,10 @@ See [hosts/nix-cache/README.md](./hosts/nix-cache/README.md) for instructions on
 
 See [hosts/paul-wyse/README.md](./hosts/paul-wyse/README.md) for installation and setup instructions.
 
+## PC and MindRoom scratch
+
+See [SCRATCH.md](SCRATCH.md) for offline provisioning, archive verification, and recovery.
+
 ## Primary NAS (nas)
 
 See [hosts/nas/README.md](./hosts/nas/README.md) for the NAS ZFS/Incus architecture and [hosts/nas/CUTOVER.md](./hosts/nas/CUTOVER.md) for reinstall and recovery notes.
-
-For offline PC and NAS scratch provisioning and rollback, see [SCRATCH.md](SCRATCH.md).

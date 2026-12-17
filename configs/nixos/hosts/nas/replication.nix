@@ -49,7 +49,6 @@ let
   syncoidVolume = [ "--compress=lz4" ];
 
   syncoidSsdExcludes = [
-    "--exclude-datasets=^ssd/scratch($|/)" # Local-only development data
     # Keep Incus storage backed up: it is part of restore fidelity.
     # The nix-cache container is rebuildable and large, so skip only that
     # container dataset instead of excluding all Incus storage.
@@ -257,8 +256,8 @@ let
 
   # Syncoid creates its own sync snapshot on every run, so the backup-target
   # freshness checks stay green even if sanoid stops autosnapshotting. Check
-  # the source datasets for recent sanoid-named snapshots separately. Sanoid
-  # runs every 10 minutes, so 2 hours is generous for frequent snapshots.
+  # the source pools for recent sanoid-named snapshots separately. Sanoid runs
+  # every 10 minutes with frequent snapshots enabled, so 2 hours is generous.
   watchedAutosnapSources = [
     {
       label = "tank sanoid autosnaps";
@@ -269,27 +268,6 @@ let
       label = "ssd sanoid autosnaps";
       dataset = "ssd";
       maxAgeHours = 2;
-    }
-    # Per-dataset recursion means a fresh parent cannot attest to its children.
-    {
-      label = "ssd docker container autosnaps";
-      dataset = "ssd/incus/containers/docker";
-      maxAgeHours = 2;
-    }
-    {
-      label = "ssd docker data autosnaps";
-      dataset = "ssd/docker/data";
-      maxAgeHours = 2;
-    }
-    {
-      label = "ssd docker stacks autosnaps";
-      dataset = "ssd/docker/stacks";
-      maxAgeHours = 2;
-    }
-    {
-      label = "ssd dev-lxc autosnaps";
-      dataset = "ssd/incus/containers/dev-lxc";
-      maxAgeHours = 26; # Daily cadence plus 2 hours of grace.
     }
   ]
   # A replicated autosnap_* check detects a dead sanoid on a pull source:
@@ -608,8 +586,7 @@ in
       # --no-sync-snap: send up to the newest existing snapshot. Both ssd jobs
       # run as host nas, so with sync snapshots of its own this job would
       # prune the local job's syncoid_nas_ incremental base. A replicated
-      # dataset without any snapshot fails the run; Sanoid snapshots every
-      # dataset included in this SSD mirror.
+      # dataset without any snapshot fails the run; sanoid snapshots all of ssd.
       ${syncoidBookmarkFix}/bin/syncoid ${mkSyncoidSsdArgs} \
         --sendoptions=w \
         --no-sync-snap \

@@ -286,8 +286,7 @@ in
       TimeoutStartSec = "infinity";
     };
     # The receiver mounts each subtree parents first, one dataset at a time,
-    # so wait for all of ssd's tree, including dev-lxc scratch when provisioned
-    # (see SCRATCH.md). Check only the top of each tank root:
+    # so wait for all of ssd's tree. Check only the top of each tank root:
     # tank/backups' replication targets can hold a dataset that never mounts.
     # The gate therefore does not cover the docker instance's B2 job, which
     # reads tank/backups' ssd mirror.

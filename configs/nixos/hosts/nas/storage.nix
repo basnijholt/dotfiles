@@ -143,19 +143,13 @@ in
       };
       ssd = {
         useTemplate = [ "nas-default" ];
-        # Walk datasets individually so the scratch and dev-lxc policies
-        # below can override the parent instead of inheriting `zfs snapshot -r`.
-        recursive = true;
-      };
-      "ssd/scratch" = {
-        autosnap = false;
-        autoprune = false;
-        recursive = true;
+        recursive = "zfs";
       };
       # The tank mirror keeps history; three dailies give the NUC a common
       # replication base through one missed run.
       "ssd/incus/containers/dev-lxc" = {
         useTemplate = [ "nas-default" ];
+        autosnap = false; # taken by ssd's recursion
         frequently = 0;
         hourly = 0;
         daily = 3;
