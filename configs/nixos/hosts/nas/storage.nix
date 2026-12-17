@@ -143,18 +143,26 @@ in
       };
       ssd = {
         useTemplate = [ "nas-default" ];
-        recursive = "zfs";
+        # A recursive ZFS snapshot would still include explicitly excluded children.
+        recursive = if config.local.nasDockerStorageSplit.enable then true else "zfs";
       };
       # The tank mirror keeps history; three dailies give the NUC a common
       # replication base through one missed run.
       "ssd/incus/containers/dev-lxc" = {
         useTemplate = [ "nas-default" ];
-        autosnap = false; # taken by ssd's recursion
         frequently = 0;
         hourly = 0;
         daily = 3;
         weekly = 0;
         monthly = 0;
+      } // lib.optionalAttrs (!config.local.nasDockerStorageSplit.enable) {
+        autosnap = false; # taken by ssd's ZFS recursion
+      };
+    } // lib.optionalAttrs config.local.nasDockerStorageSplit.enable {
+      "ssd/scratch" = {
+        autosnap = false;
+        autoprune = false;
+        recursive = true;
       };
     };
   };

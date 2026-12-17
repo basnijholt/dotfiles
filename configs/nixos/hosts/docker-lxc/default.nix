@@ -4,10 +4,18 @@
   imports = [
     ../dev-lxc/default.nix
     ../../optional/lxc-container.nix
+    ../../optional/docker-storage.nix
     ./packages.nix
     ./rclone-b2-backup.nix
     ./github-backup-sync.nix
   ];
+
+  local.dockerStorage = {
+    enable = lib.mkDefault false;
+    runtime = { expectedSource = "ssd/scratch/docker"; expectedFsType = "zfs"; };
+    volumes = { expectedSource = "ssd/docker/volumes"; expectedFsType = "zfs"; };
+    allowEmptyVolumes = false;
+  };
 
   networking.hostName = lib.mkForce "docker-lxc";
   networking.firewall.allowedTCPPorts = [ 9001 ];

@@ -6,6 +6,7 @@
 }:
 
 let
+  split = config.local.nasDockerStorageSplit;
   ntfyUrl = "http://192.168.1.6:8089/nas-alerts";
   ntfyPriority = "high";
   heartbeatUrlFile = "/etc/nas-heartbeat-url";
@@ -161,7 +162,13 @@ let
       fi
     done
 
-    active="$(${incus} exec "$container" -- /run/current-system/sw/bin/systemctl is-active "$unit" || true)"
+    ${lib.optionalString (split.enable && split.guestIntegration) ''
+      if ! ${incus} exec "$container" -- /run/current-system/sw/bin/docker-b2-volumes-preflight; then
+        echo "MISSING or unsafe B2 Docker volumes mirror inside $container"
+        exit 1
+      fi
+
+    ''}active="$(${incus} exec "$container" -- /run/current-system/sw/bin/systemctl is-active "$unit" || true)"
     if [ "$active" = "active" ] || [ "$active" = "activating" ]; then
       echo "OK B2 backup: $unit is currently running"
       exit 0

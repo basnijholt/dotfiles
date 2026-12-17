@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
   replicationPath = with pkgs; [
@@ -53,7 +53,7 @@ let
     # The nix-cache container is rebuildable and large, so skip only that
     # container dataset instead of excluding all Incus storage.
     "--exclude-datasets=^ssd/incus/containers/nix-cache($|/)"
-  ];
+  ] ++ lib.optional config.local.nasDockerStorageSplit.enable "--exclude-datasets=^ssd/scratch($|/)";
 
   mkSyncoidArgs = extraArgs: pkgs.lib.escapeShellArgs (syncoidCommon ++ extraArgs);
   mkSyncoidCommonArgs = mkSyncoidArgs [ ];
@@ -278,7 +278,19 @@ let
     label = "${host} replicated autosnaps";
     dataset = "tank/backups/${host}/home";
     maxAgeHours = 30;
-  }) pullSources;
+  }) pullSources
+  ++ lib.optionals config.local.nasDockerStorageSplit.enable [
+    {
+      label = "Docker volumes sanoid autosnaps";
+      dataset = "ssd/docker/volumes";
+      maxAgeHours = 2;
+    }
+    {
+      label = "dev-lxc sanoid autosnaps";
+      dataset = "ssd/incus/containers/dev-lxc";
+      maxAgeHours = 26;
+    }
+  ];
 
   watchedBackupDatasets = [
     {
@@ -336,7 +348,12 @@ let
           "root"
         ]
     ) pullSources
-  );
+  ) ++ lib.optional config.local.nasDockerStorageSplit.enable {
+    label = "local SSD Docker volumes mirror";
+    dataset = "tank/backups/ssd/docker/volumes";
+    maxAgeHours = 36;
+    deferDuringTankScan = true;
+  };
 
   # Keep tank/backups/ssd mounted as a filesystem: the B2 rclone job reads
   # from this replicated mirror on purpose, instead of racing the live Docker

@@ -409,10 +409,33 @@
         paul-wyse = (import ./hosts/paul-wyse/disko.nix) { inherit lib; };
       };
 
-      checks.${system}.nas-disko-safety = import ./hosts/nas/disko-safety-test.nix {
+      checks.${system} = {
+        nas-disko-safety = import ./hosts/nas/disko-safety-test.nix {
+          inherit pkgs;
+          nasDiskoDevice = self.diskoConfigurations.nas.disko.devices.disk.main.device;
+          nasDiskoScript = self.nixosConfigurations.nas.config.system.build.diskoScript;
+        };
+      } // import ./optional/docker-storage-test.nix {
         inherit pkgs;
-        nasDiskoDevice = self.diskoConfigurations.nas.disko.devices.disk.main.device;
-        nasDiskoScript = self.nixosConfigurations.nas.config.system.build.diskoScript;
+        guestSystem = self.nixosConfigurations.docker-lxc;
+        nasSystem = self.nixosConfigurations.nas;
+        hp = (self.nixosConfigurations.hp.extendModules {
+          modules = [
+            {
+              imports = [ ./optional/docker-storage.nix ];
+              local.dockerStorage = {
+                enable = true;
+                runtime.mount = { device = "zroot/scratch/docker"; fsType = "zfs"; };
+                volumes.mount = { device = "zroot/var/docker-volumes"; fsType = "zfs"; };
+              };
+              services.sanoid.datasets."zroot/scratch" = {
+                autosnap = false;
+                autoprune = false;
+                recursive = true;
+              };
+            }
+          ];
+        }).config;
       };
 
     };
