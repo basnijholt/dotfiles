@@ -137,6 +137,16 @@ in
         useTemplate = [ "nas-backup-prune" ];
         recursive = true;
       };
+      # pc's agent churn makes every long-lived snapshot pin hundreds of GB
+      # (one zroot/var monthly alone held 580G), and this mirror filled tank
+      # on 2026-12-16. Keep the 31-day daily window and only as many weeklies
+      # and monthlies as pc itself keeps (hosts/pc/storage.nix).
+      "tank/backups/pc" = {
+        useTemplate = [ "nas-backup-prune" ];
+        recursive = true;
+        weekly = 1;
+        monthly = 1;
+      };
       # zfs-encrypt-migrate's stage: a snapshot taken on a staged copy makes
       # its next incremental receive fail, and pruning there would drop
       # snapshots the old copies keep for verification.
