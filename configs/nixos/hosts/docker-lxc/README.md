@@ -1,6 +1,22 @@
 # Incus LXC Container with NixOS and Docker
 
-For the opt-in storage layout, see [Split Docker storage](../../DOCKER-STORAGE.md).
+## Split Docker storage
+
+- On a physical ZFS Docker host, import `../../optional/docker-storage.nix` and opt in with `services.dockerStorage = { enable = true; runtime = "zroot/scratch/docker"; volumes = "zroot/var/docker-volumes"; };`.
+- Use `mountpoint=legacy` for both physical datasets, keep scratch out of snapshots and mirrors, and verify that volumes are backed up (on HP, disable snapshots and pruning for `zroot/scratch` recursively; the NAS already mirrors `zroot/var`).
+- Only migrate an existing rootful classic `overlay2` store without the containerd image store or daemon-wide `userns-remap`.
+- Verify pool health, capacity, offline backups and logical database dumps, and record volume, anonymous binding, image and network inventories privately.
+- Enable `local.nasDockerStorageSplit` on the NAS before provisioning quota-limited `ssd/scratch/docker` and durable `ssd/docker/volumes`, and verify the Sanoid exclusion and both Syncoid targets.
+- Disable comin and both Incus autostart flags for maintenance, quiesce writers, stop `docker.service` and `docker.socket`, and stage the opted-in guest generation with both units disabled at boot using `nixos-rebuild boot` before stopping the guest.
+- After any maintenance NAS boot, wait for `nas-apply-incus-config` and turn both Incus autostart flags off again before continuing.
+- Copy the complete volumes tree including `metadata.db` and the runtime tree excluding `volumes/` with `rsync -aHAXS --numeric-ids` from the offline filesystem in guest IDs where applicable, preserve dataset ACLs and encryption, and park the old tree intact.
+- While the Incus guest is stopped, add two required, unshifted, nonrecursive disks from `/mnt/ssd/scratch/docker` and `/mnt/ssd/docker/volumes` to `/var/lib/docker` and `/var/lib/docker/volumes`, leaving the guest root, data, stacks and tank mounts unchanged.
+- Prepare the tank mirror mountpoint, verify the volume snapshot on both mirrors and the exact read-only tank mount before manually starting the guest and Docker, then verify Docker mounts, volumes, applications and encrypted B2 sync.
+- Restore-test guest, data, stacks and volumes from ZFS, recreating scratch, images, networks and anonymous bindings as needed; B2 is a secondary file backup, not a POSIX or database-consistent restore.
+- To roll back, preserve new durable writes, stage a guest generation with the split disabled while it is still running with Docker stopped, then stop it, remove only the two added devices and restore the verified unsplit tree while leaving NAS scratch exclusions enabled.
+- Restore normal Docker and Incus autostart after verification, and resume comin only when its signed deployment configuration matches the chosen layout.
+
+## Original setup
 
 This runs as an Incus container on `nas`. It was created when `nas` still ran TrueNAS SCALE, so the steps below are from then.
 

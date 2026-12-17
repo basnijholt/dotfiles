@@ -13,6 +13,7 @@
     ./health.nix
     ./identity.nix
     ./networking.nix
+    { options.local.nasDockerStorageSplit = lib.mkEnableOption "exclude Docker scratch from NAS backups"; }
     ./storage.nix
     ./nfs.nix
     ./replication.nix
@@ -21,37 +22,22 @@
     ./zfs-unlock.nix
   ];
 
-  options.local.nasDockerStorageSplit = {
-    enable = lib.mkEnableOption "NAS backup policy and offline Incus devices for split Docker storage";
-    guestIntegration = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = ''
-        When the NAS storage split is enabled, reconcile the offline Incus devices and
-        enforce split-volume B2 checks. Disable during staging or rollback to keep
-        the ZFS backup policy without managing the guest's split storage.
-      '';
-    };
-  };
+  # The live workload runs Syncthing in Docker, not as a host-level service.
+  services.syncthing.enable = lib.mkForce false;
 
-  config = {
-    # The live workload runs Syncthing in Docker, not as a host-level service.
-    services.syncthing.enable = lib.mkForce false;
+  security.polkit.extraConfig = ''
+    polkit.addRule(function(action, subject) {
+      if (
+        subject.user == "fwupd-refresh" &&
+        (
+          action.id == "org.freedesktop.fwupd.get-remotes" ||
+          action.id == "org.freedesktop.fwupd.refresh-remote"
+        )
+      ) {
+        return polkit.Result.YES;
+      }
+    });
+  '';
 
-    security.polkit.extraConfig = ''
-      polkit.addRule(function(action, subject) {
-        if (
-          subject.user == "fwupd-refresh" &&
-          (
-            action.id == "org.freedesktop.fwupd.get-remotes" ||
-            action.id == "org.freedesktop.fwupd.refresh-remote"
-          )
-        ) {
-          return polkit.Result.YES;
-        }
-      });
-    '';
-
-    networking.hostId = "4ce3f761";
-  };
+  networking.hostId = "4ce3f761";
 }

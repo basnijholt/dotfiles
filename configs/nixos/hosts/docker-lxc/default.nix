@@ -10,11 +10,9 @@
     ./github-backup-sync.nix
   ];
 
-  local.dockerStorage = {
-    enable = lib.mkDefault false;
-    runtime = { expectedSource = "ssd/scratch/docker"; expectedFsType = "zfs"; };
-    volumes = { expectedSource = "ssd/docker/volumes"; expectedFsType = "zfs"; };
-    allowEmptyVolumes = false;
+  services.dockerStorage = {
+    runtime = "ssd/scratch/docker";
+    volumes = "ssd/docker/volumes";
   };
 
   networking.hostName = lib.mkForce "docker-lxc";

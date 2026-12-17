@@ -1,8 +1,5 @@
-{ config, lib, pkgs, ... }:
+{ config, pkgs, ... }:
 
-let
-  split = config.local.nasDockerStorageSplit;
-in
 {
   # The docker instance's rclone sync copies this mirror to B2. A mirror
   # dataset that is not mounted shows up there as an empty or missing
@@ -28,14 +25,7 @@ in
         echo "$unmounted"
         exit 1
       fi
-      ${lib.optionalString (split.enable && split.guestIntegration) ''
-        mirror=tank/backups/ssd/docker/volumes
-        if [ "$(zfs get -H -o value mounted,readonly "$mirror")" != $'yes\non' ] ||
-           ! snapshots=$(zfs list -H -t snapshot -o name -d 1 "$mirror") || [ -z "$snapshots" ]; then
-          echo "not syncing to B2; $mirror must be mounted read-only and have a snapshot"
-          exit 1
-        fi
-      ''}${config.virtualisation.incus.package}/bin/incus exec docker -- \
+      ${config.virtualisation.incus.package}/bin/incus exec docker -- \
         /run/current-system/sw/bin/systemctl start rclone-b2-backup.service
     '';
     serviceConfig.Type = "oneshot";

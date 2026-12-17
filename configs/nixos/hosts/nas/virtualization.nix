@@ -6,31 +6,7 @@
 }:
 
 let
-  split = config.local.nasDockerStorageSplit;
-  integrateGuest = split.enable && split.guestIntegration;
   incus = "${config.virtualisation.incus.package}/bin/incus";
-  applyDockerStorageDevices = pkgs.writeShellApplication {
-    name = "nas-apply-docker-storage-devices";
-    runtimeInputs = [ config.virtualisation.incus.package pkgs.coreutils pkgs.util-linux pkgs.jq ];
-    text = (import ../../optional/docker-storage-checks.nix) + ''
-      check_mount /mnt/ssd/scratch/docker ssd/scratch/docker zfs rw >/dev/null
-      check_mount /mnt/ssd/docker/volumes ssd/docker/volumes zfs rw >/dev/null
-
-      endpoint=/1.0/instances/docker
-      instance=$(incus query "$endpoint")
-      devices='{"docker-runtime":{"type":"disk","source":"/mnt/ssd/scratch/docker","path":"/var/lib/docker","required":"true"},
-                "docker-volumes":{"type":"disk","source":"/mnt/ssd/docker/volumes","path":"/var/lib/docker/volumes","required":"true"}}'
-      if jq -e --argjson desired "$devices" '
-        .expanded_devices as $actual | all($desired | to_entries[]; $actual[.key] == .value)
-      ' <<< "$instance" >/dev/null; then
-        exit 0
-      fi
-      [[ $(jq -er .status <<< "$instance") = Stopped ]] ||
-        storage_error "refusing to change Docker storage devices unless docker is Stopped"
-      # Replace just these two devices together, including dropping stale options.
-      incus query --wait -X PATCH --data "{\"devices\":$devices}" "$endpoint"
-    '';
-  };
   applyIncusConfig = pkgs.writeShellScriptBin "nas-apply-incus-config" ''
         set -euo pipefail
 
@@ -86,18 +62,7 @@ let
           ensure_device "$instance" gpu gpu gputype=physical pci=0000:00:02.0
         }
 
-        ${lib.optionalString integrateGuest ''
-          # Don't configure or re-enable autostart for Docker if its mounts/devices
-          # aren't ready, but still apply the unrelated instances' settings.
-          docker_storage_status=0
-          prepare_docker_storage() {
-            ${lib.getExe applyDockerStorageDevices} || {
-              docker_storage_status=$?
-              return "$docker_storage_status"
-            }
-          }
-
-        ''}if instance_exists docker${lib.optionalString integrateGuest " && prepare_docker_storage"}; then
+        if instance_exists docker; then
           set_config docker boot.autostart true
           set_config docker user.autostart true
           # Cap the main workload LXC (runs ~104 Docker containers; ~22 GiB at
@@ -124,7 +89,7 @@ let
           configure_bridged_container docker
           configure_host_mounts_and_gpu docker
         else
-          echo "Skipping docker: Incus instance not imported${lib.optionalString integrateGuest " or split storage is not ready"}"
+          echo "Skipping docker: Incus instance not imported"
         fi
 
         if instance_exists nix-cache; then
@@ -169,7 +134,7 @@ let
           ${incus} storage volume set ssd container/dev-lxc zfs.use_refquota=true
         else
           echo "Skipping dev-lxc: Incus instance not created"
-        fi${lib.optionalString integrateGuest "\n\n    exit \"$docker_storage_status\""}
+        fi
   '';
 in
 {
