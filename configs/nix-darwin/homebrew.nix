@@ -170,6 +170,7 @@
       "quicklook-video" # Video QuickLook
       "raycast" # Productivity tool
       "rectangle" # Window manager
+      "rex-app" # Terminal multiplexer
       "rotki" # Portfolio tracker
       "sabnzbd" # Usenet client
       "scroll-reverser" # Scroll direction control
