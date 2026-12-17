@@ -9,7 +9,6 @@
     ../../optional/git-repo-checkouts.nix
     ../../optional/zfs-sanoid.nix
     ./networking.nix
-    ../../optional/zfs-disk-alert.nix
     ./local_mindroom_provisioning_service.nix
 
     # Service-focused modules
@@ -64,10 +63,7 @@
   # Keep live switches compatible with the currently running generation.
   services.dbus.implementation = "dbus";
 
-  # Small disk: keep one weekly and one monthly snapshot here. Sanoid still
-  # takes them, and the NAS mirror of tuwunel and var
-  # (nas-replicate-hetzner-matrix, pruned by nas-backup-prune) keeps the
-  # long history.
+  # Small disk: limit local rollbacks to one weekly and one monthly.
   services.sanoid.templates.zfs-default = {
     weekly = lib.mkForce 1;
     monthly = lib.mkForce 1;
