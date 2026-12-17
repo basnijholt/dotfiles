@@ -189,7 +189,9 @@ in
     path = [
       pkgs.coreutils
       pkgs.diffutils
+      pkgs.rsync
     ];
+    startAt = "*-*-* 00:45:00";
     unitConfig = {
       ConditionPathIsMountPoint = requestLogs;
       ConditionPathIsSymbolicLink = "!${requestLogs}";
@@ -204,46 +206,27 @@ in
       UMask = "0077";
     };
     script = ''
-      # systemd runs just one instance. An interrupted copy can reuse this slot.
-      tmp="$STATE_DIRECTORY/.incoming"
-      clear_tmp() {
-        if [[ -e "$tmp" || -L "$tmp" ]]; then unlink -- "$tmp"; fi
-      }
-      clear_tmp
-      archive_one() {
-        local src="$1" dest="$STATE_DIRECTORY/''${1##*/}" candidate
-        candidate="$dest"
-        if [[ ! -e "$dest" && ! -L "$dest" ]]; then
-          cp -P -- "$src" "$tmp" || return 1
-          candidate="$tmp"
-        fi
-        [[ ! -L "$candidate" && -f "$candidate" ]] && cmp -s -- "$src" "$candidate" || return 1
-        if [[ "$candidate" == "$tmp" ]]; then
-          chmod 0600 -- "$tmp" && ln -T -- "$tmp" "$dest" || return 1
-        fi
-        # Persist the verified file and its directory entry before replacing the source.
-        sync -- "$dest" "$STATE_DIRECTORY" && ln -sTf -- "$dest" "$src"
-      }
       failed=0
       for src in ./llm-requests-*.jsonl.zst; do
         [[ "$src" =~ ^\./llm-requests-[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl\.zst$ && ! -L "$src" && -f "$src" ]] || continue
-        if ! archive_one "$src"; then
-          echo "Could not safely archive $src; leaving it in scratch" >&2
-          failed=1
+        dest="$STATE_DIRECTORY/''${src##*/}"
+        # Rsync publishes via rename; pass the state directory, not a possibly conflicting name.
+        # GNU ln -sTf atomically replaces the scratch file only after verification and sync.
+        if rsync --ignore-existing --no-dirs --perms --chmod=F600 -- "$src" "$STATE_DIRECTORY/" &&
+          [[ ! -L "$dest" && -f "$dest" && $(stat -c %a -- "$dest") == 600 ]] &&
+          cmp -s -- "$src" "$dest" &&
+          sync -- "$dest" "$STATE_DIRECTORY" &&
+          ln -sTf -- "$dest" "$src"; then
+          continue
         fi
-        clear_tmp
+        echo "Could not safely archive $src; leaving it in scratch" >&2
+        failed=1
       done
       exit "$failed"
     '';
   };
 
-  systemd.timers.mindroom-request-archive = {
-    wantedBy = [ "timers.target" ];
-    timerConfig = {
-      OnCalendar = "*-*-* 00:45:00";
-      Persistent = true;
-    };
-  };
+  systemd.timers.mindroom-request-archive.timerConfig.Persistent = true;
 
   # libstdc++.so.6 for Python packages (numpy, qdrant-client, chromadb)
   # that link against it. Without this, uv run / pytest fail with import errors.

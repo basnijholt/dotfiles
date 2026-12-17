@@ -1,9 +1,8 @@
 # Offline PC and MindRoom scratch cutover
 
-The bare PC gates default off. Merging does not move data, attach disks, or
-archive logs from the original directory. After provisioning, bare PC `/tmp`
-and the MindRoom guest's `/tmp` are separate on-disk ZFS scratch, not tmpfs or
-shared. Only `llm_requests` in the guest moves; its other logs and data stay put.
+The bare PC gates default off. Merging neither attaches disks nor moves data.
+After provisioning, PC and MindRoom `/tmp` use separate on-disk ZFS scratch;
+`llm_requests` is the only other guest path moved.
 
 ## Provision offline
 
@@ -51,21 +50,17 @@ shared. Only `llm_requests` in the guest moves; its other logs and data stay put
 
 ## Seed and verify backups
 
-Once the guest has the new unit and the mount is verified, run
-`systemctl start mindroom-request-archive` in the guest for the initial seed.
-Check success, mode `0700` on `/var/lib/mindroom-request-archives`, mode `0600`
-on its archives, and that the original filenames read the same verified bytes
-through symlinks. Existing name conflicts leave the scratch file intact and
-fail the job; keep both versions and investigate before retrying.
+After verifying the guest mounts, seed with `systemctl start mindroom-request-archive`.
+Check `journalctl -u mindroom-request-archive` for failures, the private modes
+below, and that the original paths read the same bytes via their links. On
+conflict, the job leaves the scratch copy intact; keep both and investigate.
 
-The timer runs at 00:45 local and rechecks all finalized regular archives,
-including late files. The existing NAS PC pull is at 01:15 plus jitter; this
-is not an ordering guarantee. Verify the seed in a subsequent NAS restore of
-PC `zroot/var` (the Incus dir pool), using only the finalized files, not a
-transient `.incoming` copy or anything from scratch. Check that neither
-scratch dataset is gaining snapshots or being
-replicated. No archive history is expired by this job. Active logs and finals
-not yet archived and pulled can still be lost if the PC disk fails.
+The persistent 00:45 local timer catches up late finals, but is not ordered
+with the NAS pull at 01:15 plus jitter. Active logs and finals not yet archived
+and pulled are still vulnerable to PC disk failure. Verify the seed from a NAS
+restore of PC `zroot/var` (Incus dir pool), without scratch. Use only finalized
+archive names; ignore hidden rsync temp files from interrupted runs. Verify
+neither scratch dataset appears in new snapshots or replicas.
 
 ## Rollback or restore
 
@@ -78,10 +73,12 @@ A restored rootfs can contain device definitions but not external scratch.
 Before recovery/startup, either recreate the verified mounts and required
 sources (with the original ownership and modes), or omit those devices and
 restore into ordinary guest paths. Keep PC gates off if scratch is absent.
-Restore unique logs from the protected copies. Rehydrate archive links under
-`llm_requests` in the recovered guest filesystem: for each durable regular
-archive, create a link by the same basename to
-`/var/lib/mindroom-request-archives/<basename>` (guest-absolute), or restore the
-archive there as a regular file if not using scratch. Never clobber an existing
-file; compare bytes and keep conflicts separately. Verify readers and backups
-before resuming. Do not delete the old copies as part of this change.
+Restore unique logs from the protected copies. Before adopting restored
+archives, verify guest owner `basnijholt:users`, mode `0700` on
+`/var/lib/mindroom-request-archives`, and mode `0600` on its regular archives.
+Recreate links by basename to `/var/lib/mindroom-request-archives/<basename>`
+(guest-absolute). With the disks enabled, write links into the external
+`/var/lib/mindroom-scratch/llm_requests` source on the PC, not the hidden guest
+mount target. Without the disks, write links into the ordinary guest log leaf.
+Never clobber an existing path; compare bytes and keep conflicts separately.
+Verify readers and backups before resuming. Keep all old copies and history.
