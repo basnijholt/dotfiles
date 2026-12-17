@@ -1,24 +1,30 @@
 { pkgs }:
 
-pkgs.testers.runNixOSTest {
-  name = "docker-storage";
-  requiredFeatures.kvm = false;
-  nodes.machine = { lib, pkgs, ... }: {
+let
+  storage = {
     imports = [ ./docker-storage.nix ];
-    boot.supportedFilesystems = [ "zfs" ];
-    networking.hostId = "8425e349";
-    virtualisation.emptyDiskImages = [ 2048 ];
-    virtualisation.docker.enableOnBoot = false;
     services.dockerStorage = {
       enable = true;
       runtime = "storage/runtime";
       volumes = "storage/volumes";
     };
-    # Exercise the real mount dependencies and preStart without running an engine.
+  };
+in
+pkgs.testers.runNixOSTest {
+  name = "docker-storage";
+  requiredFeatures.kvm = false;
+  nodes.machine = { lib, pkgs, ... }: {
+    imports = [ storage ];
+    boot.supportedFilesystems = [ "zfs" ];
+    networking.hostId = "8425e349";
+    virtualisation.emptyDiskImages = [ 2048 ];
+    # QEMU replaces fileSystems, so copy the two native mount definitions.
+    virtualisation.fileSystems = lib.getAttrs [ "/var/lib/docker" "/var/lib/docker/volumes" ] (pkgs.nixos storage).config.fileSystems;
+    virtualisation.docker.enableOnBoot = false;
     systemd.services.docker.serviceConfig = {
       ExecStart = lib.mkForce [ "" "${pkgs.coreutils}/bin/true" ];
       Type = lib.mkForce "oneshot";
-      RemainAfterExit = true;
+      Restart = lib.mkForce "no";
     };
   };
   testScript = ''
@@ -32,8 +38,7 @@ pkgs.testers.runNixOSTest {
     machine.fail("systemctl start docker.service")
     machine.succeed("journalctl -u docker.service | grep -F 'Missing Docker volume metadata'",
                     "echo migrated >/var/lib/docker/volumes/metadata.db",
-                    "systemctl reset-failed docker.service", "systemctl start docker.service",
-                    "systemctl is-active docker.service", "systemctl stop docker.service")
+                    "systemctl reset-failed docker.service", "systemctl start docker.service")
     machine.succeed("mkdir -p /tmp/masked/volumes", "echo masked >/tmp/masked/volumes/metadata.db",
                     "mount --bind /tmp/masked /var/lib/docker")
     machine.fail("systemctl start docker.service")
