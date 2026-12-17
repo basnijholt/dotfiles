@@ -25,9 +25,8 @@
 
   local.zfsReplicationSource.nasPublicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINLaIVBmPIbB7Ot1V2bYKMnoLKj9Ga5LeMBafLzPfg7L nas-replication-hp";
 
-  # Small pool: long-lived snapshots pin churn the disk can't afford. Keep
-  # short-term rollback, cut the long tail; the NAS mirror holds deep history.
-  # Dataset-level values override the zfs-default template.
+  # Small pool: keep local rollback short. Only home's NAS mirror keeps
+  # the long history.
   services.sanoid.datasets.zroot = {
     daily = 5;
     weekly = 2;

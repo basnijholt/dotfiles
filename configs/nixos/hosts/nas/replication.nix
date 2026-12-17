@@ -14,6 +14,23 @@ let
     zfs
   ];
 
+  setBackupQuota = pkgs.writeShellScript "nas-set-backup-quota" ''
+    target="$1"
+    pool="$2"
+    shift 2
+    # Bound the number of digits so doubling can't overflow Bash arithmetic.
+    if ! size="$(timeout 30 "$@" zpool list -Hp -o size "$pool")" || [[ ! "$size" =~ ^[1-9][0-9]{0,17}$ ]]; then
+      echo "WARNING: could not read $pool size; leaving $target quota unchanged" >&2
+      exit 0
+    fi
+    zfs set quota="$((2 * size))" "$target" ||
+      echo "WARNING: could not set $target quota; continuing backup" >&2
+  '';
+
+  remoteQuota =
+    host: key: source:
+    "${setBackupQuota} tank/backups/${host} zroot ssh -i ${key} -o BatchMode=yes -o ConnectTimeout=10 ${source}";
+
   # Drop when nixpkgs ships sanoid > 2.3.0.
   syncoidBookmarkFix = pkgs.sanoid.overrideAttrs (old: {
     patches = (old.patches or [ ]) ++ [
@@ -107,13 +124,10 @@ let
       set -euo pipefail
 
       zfs list tank/backups/${host} >/dev/null
+      ${remoteQuota host src.key "nas-replication@${src.addr}"}
 
       # --no-privilege-elevation: the remote user is non-root on purpose
       # and must never attempt sudo; its zfs rights are delegated.
-      # No --delete-target-snapshots: like hetzner-matrix's mirror, this one
-      # holds the long history (pruned by nas-backup-prune), so a source can
-      # trim its own snapshots to free disk without losing NAS restore points.
-      # Manually named snapshots stay here until deleted by hand.
       datasets="home var root"
       if ssh -i ${src.key} -o BatchMode=yes -o ConnectTimeout=10 \
           nas-replication@${src.addr} zfs list zroot/incus >/dev/null 2>&1; then
@@ -196,6 +210,7 @@ let
     };
   };
   hetznerReplicationKey = "/etc/ssh/nas-replication-hetzner-ed25519";
+  hetznerHost = "100.64.0.32";
   hetznerMatrixReplicationKey = "/etc/ssh/nas-replication-hetzner-matrix-ed25519";
 
   hetznerSaasKey = "/etc/ssh/nas-replication-hetzner-saas-ed25519";
@@ -475,6 +490,17 @@ let
   '';
 in
 {
+  # LAN pulls include home; only those trees keep the long backup window.
+  services.sanoid.datasets = pkgs.lib.mapAttrs' (
+    host: _:
+    pkgs.lib.nameValuePair "tank/backups/${host}/home" {
+      useTemplate = [ "nas-backup-prune" ];
+      recursive = true;
+      weekly = 52;
+      monthly = 12;
+    }
+  ) pullSources;
+
   environment.systemPackages = with pkgs; [
     sanoid
     lz4
@@ -515,6 +541,7 @@ in
       exec 9>/run/lock/nas-ssd-replication.lock
       flock 9
 
+      ${setBackupQuota} tank/backups/ssd ssd
       syncoid ${mkSyncoidSsdArgs} ssd tank/backups/ssd
 
       # syncoid gives newly received Incus children canmount=on and a real
@@ -641,22 +668,17 @@ in
       set -euo pipefail
 
       zfs list tank/backups/hetzner >/dev/null
+      ${remoteQuota "hetzner" hetznerReplicationKey "root@${hetznerHost}"}
 
-      # Trim the target to the source's snapshot set, like the hp/nuc/pi4
-      # push jobs do; this also clears foreign-named snapshots (legacy
-      # zfs-auto-snap_*), which no prune policy matches.
-      # Pull over the tailnet (hetzner = 100.64.0.32) so the from= pin in
-      # its authorized_keys is the NAS's stable tailnet IP instead of the
-      # dynamic home WAN address, matching the other cloud pulls.
+      # The tailnet route matches the NAS IP pinned in authorized_keys.
       syncoid ${mkSyncoidCommonArgs} \
-        --delete-target-snapshots \
         --sshkey=${hetznerReplicationKey} \
         --sshport=22 \
         --sshoption=BatchMode=yes \
         --sshoption=ConnectTimeout=10 \
         --sshoption=ServerAliveInterval=30 \
         --sshoption=ServerAliveCountMax=3 \
-        root@100.64.0.32:zroot/websites tank/backups/hetzner
+        root@${hetznerHost}:zroot/websites tank/backups/hetzner
     '';
     serviceConfig = {
       Type = "oneshot";
@@ -694,14 +716,11 @@ in
       set -euo pipefail
 
       zfs list tank/backups/hetzner-matrix >/dev/null
+      ${remoteQuota "hetzner-matrix" hetznerMatrixReplicationKey "root@${hetznerMatrixHost}"}
 
       # zroot/tuwunel is the Matrix RocksDB; zroot/var holds the mautrix
       # bridge state and secrets under /var/lib. The rest of zroot (root,
       # nix, home) is rebuildable from this repo.
-      # Unlike the other mirrors, no --delete-target-snapshots: hetzner-matrix
-      # keeps only one weekly and one monthly snapshot on its small disk, so
-      # this mirror holds the long history, pruned by nas-backup-prune.
-      # Manually named snapshots (pre-tuwunel-*) stay until deleted by hand.
       for dataset in tuwunel var; do
         syncoid ${mkSyncoidCommonArgs} \
           --sshkey=${hetznerMatrixReplicationKey} \
@@ -749,6 +768,7 @@ in
       set -euo pipefail
 
       zfs list tank/backups/hetzner-saas >/dev/null
+      ${remoteQuota "hetzner-saas" hetznerSaasKey "root@${hetznerSaasHost}"}
 
       # zroot/var carries everything that matters on this host: the k3s
       # server state (sqlite DB, join token, TLS, manifests) under
@@ -757,7 +777,6 @@ in
       # from this repo. Customer PVC data lives on Hetzner Cloud Volumes
       # via the hcloud CSI and is NOT inside this dataset.
       syncoid ${mkSyncoidCommonArgs} \
-        --delete-target-snapshots \
         --sshkey=${hetznerSaasKey} \
         --sshport=22 \
         --sshoption=BatchMode=yes \
