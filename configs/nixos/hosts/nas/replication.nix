@@ -32,6 +32,7 @@ let
   syncoidVolume = [ "--compress=lz4" ];
 
   syncoidSsdExcludes = [
+    "--exclude-datasets=^ssd/scratch($|/)" # Local-only development data
     # Keep Incus storage backed up: it is part of restore fidelity.
     # The nix-cache container is rebuildable and large, so skip only that
     # container dataset instead of excluding all Incus storage.
@@ -559,7 +560,8 @@ in
       # --no-sync-snap: send up to the newest existing snapshot. Both ssd jobs
       # run as host nas, so with sync snapshots of its own this job would
       # prune the local job's syncoid_nas_ incremental base. A replicated
-      # dataset without any snapshot fails the run; sanoid snapshots all of ssd.
+      # dataset without any snapshot fails the run; Sanoid snapshots every
+      # dataset included in this SSD mirror.
       ${syncoidBookmarkFix}/bin/syncoid ${mkSyncoidSsdArgs} \
         --sendoptions=w \
         --no-sync-snap \

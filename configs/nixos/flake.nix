@@ -117,6 +117,13 @@
           ./hosts/pc/disko.nix
           ./hosts/pc/default.nix
           ./hosts/pc/hardware-configuration.nix
+          {
+            # Leave off until the offline migration in SCRATCH.md is complete.
+            options.local.pcScratch = {
+              tmp = lib.mkEnableOption "the provisioned pc /tmp scratch dataset at boot";
+              mindroom = lib.mkEnableOption "the provisioned host scratch for mindroom /tmp and llm_requests";
+            };
+          }
         ];
 
         # Local-only variant for `nixos-anywhere --vm-test`: the test harness

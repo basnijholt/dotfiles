@@ -3,13 +3,15 @@
 # Snapshots come from sanoid (optional/zfs-sanoid.nix via zfs-replication-source.nix,
 # imported in default.nix) — the snapper configs died with btrfs. Swap is a
 # 96G partition from disko.nix: swapfiles are not supported on ZFS.
-{ lib, ... }:
+{ config, lib, ... }:
 
 let
-  # Snapshot-free scratch datasets for agent worktrees (see below).
+  # The gates are declared only for the bare pc flake configuration.
+  cfg = config.local.pcScratch or { };
+  scratchDevice = dataset: "zroot/scratch/${dataset}";
   scratch = dataset: mountPoint: {
     "${mountPoint}" = {
-      device = "zroot/scratch/${dataset}";
+      device = scratchDevice dataset;
       fsType = "zfs";
       # nofail keeps a missing dataset (e.g. after a NAS restore, which has no
       # scratch) from stopping the boot, but drops the ordering before
@@ -69,7 +71,30 @@ in
     # `incus config device add mindroom worktrees disk source=... path=...
     # shift=true` (the container's rootfs is idmapped too, so files keep the
     # container's own uids on disk).
-    // scratch "mindroom-worktrees" "/var/lib/mindroom-worktrees";
+    // scratch "mindroom-worktrees" "/var/lib/mindroom-worktrees"
+    # Incus binds required subdirectories created only on this dataset. If
+    # the mount fails, mindroom cannot start against the underlying directory.
+    // lib.optionalAttrs (cfg.mindroom or false) (
+      scratch "mindroom-runtime" "/var/lib/mindroom-scratch"
+    );
+
+  # Initrd only: adding or removing this gate in comin cannot cover or uncover
+  # a running /tmp. A missing provisioned dataset must fail the boot.
+  boot.initrd.systemd.mounts = lib.optional (cfg.tmp or false) {
+    what = scratchDevice "pc-tmp";
+    where = "/sysroot/tmp";
+    type = "zfs";
+    options = "x-initrd.mount";
+    requires = [ "zfs-import-zroot.service" ];
+    after = [ "zfs-import-zroot.service" ]; # systemd also orders after the parent /sysroot mount
+    before = [ "initrd-fs.target" ];
+    requiredBy = [ "initrd-fs.target" ];
+  };
+
+  assertions = lib.optional (cfg.tmp or false) {
+    assertion = !config.boot.tmp.useTmpfs && !(config.fileSystems ? "/tmp");
+    message = "pcScratch.tmp requires /tmp not to be managed by another filesystem or tmpfs.";
+  };
 
   # --- Swap ---
   # Compressed swap in RAM, used before the 96G partition (zram's priority 5
