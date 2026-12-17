@@ -131,7 +131,11 @@ After verification, [exit maintenance](#exit-maintenance).
    guest is still running, use `nixos-rebuild boot` to install the normal
    guest generation with `docker.service` and `docker.socket` activation
    restored. Use `nixos-rebuild boot` for the matching normal NAS generation
-   too. Keep comin disabled for verification; do not use `switch`.
+   too. On rollback, keep the NAS settings from [rollback step 2](#roll-back):
+   `local.nasDockerStorageSplit.enable = true` to keep scratch excluded while
+   it exists, and `local.nasDockerStorageSplit.guestIntegration = false` to
+   prevent reattaching the split devices. Keep comin disabled for verification;
+   do not use `switch`.
 2. Stop the guest, set and verify both Incus autostart flags are `true`, and
    boot the NAS. Verify that the guest and Docker start as intended and that
    mounts, applications and backups match the chosen layout.

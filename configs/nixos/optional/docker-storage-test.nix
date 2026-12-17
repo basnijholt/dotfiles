@@ -12,19 +12,27 @@ let
     (guestSystem.extendModules {
       modules = [
         {
-          local.dockerStorage.enable = true;
+          local.dockerStorage.enable = lib.mkForce true;
+          local.dockerB2Backup.includeVolumes = lib.mkForce true;
           virtualisation.docker = docker;
         }
       ];
     }).config;
   guest = guestConfig { };
+  # Fixture states must not inherit the deployed NAS's split settings.
   nasConfig =
-    options:
+    enable: guestIntegration:
     (nasSystem.extendModules {
-      modules = [ { local.nasDockerStorageSplit = { enable = true; } // options; } ];
+      modules = [ {
+        local.nasDockerStorageSplit = {
+          enable = lib.mkForce enable;
+          guestIntegration = lib.mkForce guestIntegration;
+        };
+      } ];
     }).config;
-  nas = nasConfig { };
-  maintenanceNas = nasConfig { guestIntegration = false; };
+  legacyNas = nasConfig false false;
+  maintenanceNas = nasConfig true false;
+  nas = nasConfig true true;
   guestIntegrationUnits = [
     "nas-apply-incus-config"
     "nas-b2-backup"
@@ -85,7 +93,7 @@ in
     assert lib.all (
       name:
       let
-        legacyScript = nasSystem.config.systemd.services.${name}.script;
+        legacyScript = legacyNas.systemd.services.${name}.script;
       in
       maintenanceNas.systemd.services.${name}.script == legacyScript
       && nas.systemd.services.${name}.script != legacyScript
