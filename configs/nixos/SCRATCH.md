@@ -8,8 +8,8 @@ degraded, resilvering, or short of space.**
 
 ## Prepare
 
-- Stop writers (including agents, builds, and log writers), disable guest
-  autostart for the window, and keep a console and the last bootable generation.
+- Stop writers (including agents, builds, and log writers), record and disable
+  guest autostart, and keep a console and the last bootable generation.
   If rebooting during staging, use maintenance boot: the NAS boot helper reapplies
   dev-lxc autostart. Record the Incus devices, IDs and ZFS properties. Back up
   unique files, untracked/uncommitted work, local-only commits and worktree Git
@@ -51,7 +51,8 @@ original generation for rescue.
    Copy and verify the old log leaf as `llm_requests`, preserving file metadata.
    After the copy, set the leaf itself to the guest service user/group and
    `0700`; keep staging and parked logs private.
-2. In the bare `pc` config only, enable `local.pcScratch.tmp` and/or
+2. In the bare `pc` module list in [flake.nix](flake.nix), not the shared
+   `hosts/pc/default.nix`, enable `local.pcScratch.tmp` and/or
    `local.pcScratch.mindroom` once the corresponding dataset is ready. Unmount
    the staging mounts; install the cutover entry with comin still disabled
    using `nixos-rebuild boot`, not `switch`. Reboot. With the `/tmp` gate
@@ -102,21 +103,23 @@ original generation for rescue.
    ```
 
    Do not use a second bind mount for the cache: Linux will reject a hardlink
-   across mount boundaries even when both sources are on one ZFS dataset. No
-   other repos, homes, caches or Trash paths are moved or excluded.
+   across mount boundaries even when both sources are on one ZFS dataset.
+   For environments outside the worktrees mount, uv falls back to copies that
+   count against the rootfs quota. No other paths are moved or excluded.
 
 ## Verify before resuming; rollback or restore
 
 - Check exact mounts with `findmnt` on each host and in each guest. On the
   hosts, use `stat -c '%u:%g %a %n'` to verify `/var/lib/mindroom-scratch` on PC and
   `/mnt/ssd/scratch/dev-lxc` on NAS are both `0:0` mode `0700`, and PC `/tmp`
-  is `0:0` mode `1777` if enabled. Incus binds only the children, so guest
-  users do not need access to the host-side parents. In each guest,
-  check owners, sticky `/tmp` where mounted, private log/cache directory modes
-  and service-user writes. In mindroom confirm the copied log data is visible
-  and the sibling data stays on the rootfs. In dev-lxc validate the worktrees
-  (`git worktree list`, `git status`) and, as the user in a non-login session,
-  check `readlink -f "$(uv cache dir)"` ends at the new `worktrees/.uv-cache`.
+  is `0:0` mode `1777` if enabled. Check `/tmp` headroom with `df -h /tmp` on PC
+  and in mindroom. Incus binds only the children, so guest users do not need
+  access to the host-side parents. In each guest, check owners, sticky `/tmp`
+  where mounted, private log/cache modes and service-user writes. In mindroom
+  confirm the copied log data is visible and sibling data stays on the rootfs.
+  In dev-lxc validate the worktrees (`git worktree list`, `git status`) and,
+  as the user in a non-login session, check `readlink -f "$(uv cache dir)"`
+  ends at the new `worktrees/.uv-cache`.
   Create a new disposable probe file there and use `ln` to link it into a
   disposable worktree directory: `stat -c '%d:%i %h'` must show the same device
   and inode and a link count of 2 for both. Matching device alone is not enough.
@@ -130,6 +133,9 @@ original generation for rescue.
   where coordinated restores are needed. Sanoid names are not Incus-managed
   snapshots and can block Incus rollback past them; don't clear them to force
   a rollback. Prefer testing a restore into a separate dataset/instance.
+  For new SSD datasets included in the NUC mirror, verify their first
+  `autosnap_*` before NUC replication (`--no-sync-snap`); Sanoid's dataset
+  discovery cache can delay the first snapshot.
 - If validation fails, stop writers again before changing any mount or device.
   Secure any new unique writes; remove only the added guest devices and restore
   the parked paths and uv cache layout while stopped. Revert the PC gates by
@@ -138,10 +144,11 @@ original generation for rescue.
   exclusions as long as `ssd/scratch` exists; never run the old policy against
   it. Parked copies on replicated datasets can still be backed up and pin
   space. Review their retirement separately after verifying backups and rollback.
-- After either cutover or rollback, keep comin disabled until both PC scratch
-  gates in its desired `main` configuration match the values in the booted
-  generation. Check both by evaluating that revision for `pc`, not the staging
-  checkout. Then install and boot the matching configuration with comin enabled.
+- After verifying either cutover or rollback, restore and verify the recorded
+  guest autostart settings. Keep comin disabled until both PC scratch gates in
+  its desired `main` configuration match the booted generation. Check both by
+  evaluating that revision for `pc`, not the staging checkout. Then install and
+  boot the matching configuration with comin enabled.
 - A rootfs or pool restore can recover Incus device definitions but **not** the
   external scratch contents. Before `incus admin recover` or guest startup,
   recreate and verify the external mounts, private host roots and source
