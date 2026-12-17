@@ -110,7 +110,7 @@ let
       # --no-privilege-elevation: the remote user is non-root on purpose
       # and must never attempt sudo; its zfs rights are delegated.
       # No --delete-target-snapshots: like hetzner-matrix's mirror, this one
-      # holds the long history (pruned by nas-backup-prune), so a source can
+      # holds the longer history (pruned by sanoid in storage.nix), so a source can
       # trim its own snapshots to free disk without losing NAS restore points.
       # Manually named snapshots stay here until deleted by hand.
       datasets="home var root"

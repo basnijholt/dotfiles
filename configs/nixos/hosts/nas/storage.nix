@@ -100,7 +100,7 @@ in
     # mirrors; the push jobs additionally trim targets to the source's
     # snapshot set with --delete-target-snapshots. The LAN pull jobs and
     # hetzner-matrix's do not, so their sources can trim local history while
-    # this mirror keeps the long history. Retention here is a
+    # this mirror keeps the longer history (pc's is capped below). Retention here is a
     # superset of every source policy (nas-default above, zfs-default
     # elsewhere), so a target never keeps less history than its source
     # intends. Sanoid only prunes snapshots it named itself; syncoid sync
@@ -137,7 +137,7 @@ in
         useTemplate = [ "nas-backup-prune" ];
         recursive = true;
       };
-      # pc's agent churn makes every long-lived snapshot pin hundreds of GB
+      # pc's agent churn makes long-lived snapshots pin hundreds of GB
       # (one zroot/var monthly alone held 580G), and this mirror filled tank
       # on 2026-12-16. Keep the 31-day daily window and only as many weeklies
       # and monthlies as pc itself keeps (hosts/pc/storage.nix).

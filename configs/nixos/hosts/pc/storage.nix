@@ -36,10 +36,9 @@ in
   '';
 
   # --- Snapshots ---
-  # The NAS pull (nas-replicate-pc) keeps the long history and prunes it with
-  # nas-backup-prune, so pc only keeps a short window, like hetzner-matrix.
-  # Sanoid still takes every weekly and monthly snapshot, so the NAS still
-  # receives them. Each snapshot here pins all data deleted since it was
+  # The NAS pull (nas-replicate-pc) keeps 31 dailies plus one weekly and one
+  # monthly (tank/backups/pc in hosts/nas/storage.nix), so pc only keeps a
+  # short window. Each snapshot here pins all data deleted since it was
   # taken, and agent churn made 12 monthlies pin over a terabyte.
   services.sanoid.templates.zfs-default = {
     daily = lib.mkForce 3;
