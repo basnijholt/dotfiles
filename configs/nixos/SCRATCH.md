@@ -35,6 +35,13 @@ degraded, resilvering, or short of space.**
 
 ## Bare PC and mindroom
 
+Before staging, run `comin suspend` on the bare PC and use `comin status` to
+confirm it is suspended and any in-flight deployment has finished. Suspension
+does not survive reboot. In the local maintenance config, set
+`services.comin.enable = lib.mkForce false`. First install a rollback entry
+with the prior gate values using `nixos-rebuild boot`, not `switch`. Keep the
+original generation for rescue.
+
 1. Reuse `zroot/scratch` from #159. Create legacy datasets
    `zroot/scratch/pc-tmp` and `zroot/scratch/mindroom-runtime` as needed
    (`zfs create -o mountpoint=legacy …`). Leave `zroot/tmp` alone. Mount at empty
@@ -45,12 +52,13 @@ degraded, resilvering, or short of space.**
    guest service user/group and `0700`; keep staging and parked logs private.
 2. In the bare `pc` config only, enable `local.pcScratch.tmp` and/or
    `local.pcScratch.mindroom` once the corresponding dataset is ready. Unmount
-   the staging mounts; install the prepared generation with `nixos-rebuild boot`,
-   not `switch`. Booted PC `/tmp` must be `zroot/scratch/pc-tmp` from the initrd. The
-   optional guest source filesystem mounts at `/var/lib/mindroom-scratch`
+   the staging mounts; install the cutover entry with comin still disabled
+   using `nixos-rebuild boot`, not `switch`. Reboot. With the `/tmp` gate
+   enabled, `/tmp` must be `zroot/scratch/pc-tmp` from the initrd.
+   The optional guest source filesystem mounts at `/var/lib/mindroom-scratch`
    before Incus. Verify the mount first; do not create the source subdirectories
-   in the directory underneath it. If the initrd mount fails, boot the prior
-   generation or use rescue media to repair it before trying again.
+   in the directory underneath it. If the initrd mount fails, boot the
+   maintenance rollback entry or use rescue media to repair it before retrying.
 3. With mindroom stopped and the sources mounted, add these devices to the
    instance (leave the existing `worktrees` device alone):
 
@@ -72,8 +80,13 @@ degraded, resilvering, or short of space.**
    The unlock receiver mounts the SSD subtree, and `nas-wait-zfs-unlock` waits
    for it before Incus starts. A required disk prevents dev-lxc starting if its
    source is absent; never create it on the underlying SSD filesystem. If the
-   wait stalls, use the console to diagnose the key/import/mount and check the
-   actual dataset. Do not bypass the wait or point the device at the rootfs.
+   wait stalls, use the console to diagnose the key/import/mount. To roll back
+   an unmounted scratch dataset that is blocking boot, run
+   `zfs set canmount=noauto ssd/scratch/dev-lxc` from the console. Change only
+   that dataset and keep the backup exclusions active. Let the normal unlock
+   gate finish and Incus come up; leave dev-lxc stopped while removing the
+   scratch disk and restoring the parked paths as below. Never create a
+   substitute source directory or bypass the unlock gate.
 2. Inside the mounted dataset, create `worktrees` owned by the dev user and
    stage the old `~/repos/worktrees` into it. Create an empty, user-owned
    `worktrees/.uv-cache` with mode `0700`. With the guest stopped, attach exactly
@@ -104,8 +117,9 @@ degraded, resilvering, or short of space.**
   and inode and a link count of 2 for both. Matching device alone is not enough.
 - After scheduled runs, check new `zfs list -t snapshot` entries: none on the
   scratch subtrees or their backup mirrors, normal fresh snapshots on other
-  datasets (including Incus), and only daily snapshots on the NAS `dev-lxc`
-  root, with three retained. `nix-cache` stays excluded from both mirrors. B2
+  datasets (including Incus), and only daily Sanoid `autosnap_*` snapshots on
+  the NAS `dev-lxc` root, with three retained. Syncoid and Incus snapshots are
+  outside that retention rule. `nix-cache` stays excluded from both mirrors. B2
   still reads only the docker mirror; Time Machine is unchanged. Per-dataset
   snapshots are not atomic across SSD; use app-consistent copies
   where coordinated restores are needed. Sanoid names are not Incus-managed
@@ -114,11 +128,15 @@ degraded, resilvering, or short of space.**
 - If validation fails, stop writers again before changing any mount or device.
   Secure any new unique writes; remove only the added guest devices and restore
   the parked paths and uv cache layout while stopped. Revert the PC gates by
-  booting the prior generation, not by unmounting a running `/tmp`. Keep both
-  copies until verified. Retain the NAS snapshot and replication exclusions
-  as long as `ssd/scratch` exists; never run the old policy against it. Parked
-  copies on replicated datasets can still be backed up and pin space. Review
-  their retirement separately after verifying backups and rollback.
+  booting the maintenance rollback entry, not by unmounting a running `/tmp`.
+  Keep both copies until verified. Retain the NAS snapshot and replication
+  exclusions as long as `ssd/scratch` exists; never run the old policy against
+  it. Parked copies on replicated datasets can still be backed up and pin
+  space. Review their retirement separately after verifying backups and rollback.
+- After either cutover or rollback, keep comin disabled until both PC scratch
+  gates in its desired `main` configuration match the values in the booted
+  generation. Check both by evaluating that revision for `pc`, not the staging
+  checkout. Then install and boot the matching configuration with comin enabled.
 - A rootfs or pool restore can recover Incus device definitions but **not** the
   external scratch contents. Before `incus admin recover` or guest startup,
   recreate and verify the external mounts and source subdirectories, or omit
