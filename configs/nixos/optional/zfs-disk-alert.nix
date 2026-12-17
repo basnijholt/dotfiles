@@ -5,9 +5,9 @@
 # database was restored from a snapshot. This timer warns well before that
 # point.
 #
-# ntfy runs on docker-lxc; each host needs tailnet access to docker:8089
-# (Headscale ACL: /opt/stacks/headscale/acl.json). Run `disk-space-alert-test`
-# to send a test alert to the `homelab` topic for each imported pool.
+# ntfy delivery needs tailnet access to docker:8089 (Headscale ACL:
+# /opt/stacks/headscale/acl.json). Failed sends are logged. Run
+# `disk-space-alert-test` to test delivery for each imported pool.
 {
   config,
   pkgs,
@@ -17,7 +17,7 @@
 let
   zfs = config.boot.zfs.package;
   ntfyUrl = "http://100.64.0.28:8089/homelab";
-  # While still low, repeat the alert this often.
+  # Only critical alerts repeat; warnings and recoveries are transitions.
   repeatSeconds = 6 * 3600;
 
   diskAlert = pkgs.writeShellScript "disk-space-alert" ''
@@ -66,7 +66,7 @@ let
         title="TEST: ${config.networking.hostName}: $pool disk alert"
         priority=default
         tags=test_tube
-      elif [ "$level" != "$last_level" ] || { [ "$level" != ok ] && [ $((now - last_sent)) -ge ${toString repeatSeconds} ]; }; then
+      elif [ "$level" != "$last_level" ] || { [ "$level" = crit ] && [ $((now - last_sent)) -ge ${toString repeatSeconds} ]; }; then
         case "$level" in
           crit) title="${config.networking.hostName}: $pool almost full"; priority=urgent; tags=rotating_light ;;
           warn) title="${config.networking.hostName}: $pool space low"; priority=high; tags=warning ;;

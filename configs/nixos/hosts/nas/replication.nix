@@ -23,7 +23,8 @@ let
       echo "WARNING: could not read $pool size; leaving $target quota unchanged" >&2
       exit 0
     fi
-    zfs set quota="$((2 * size))" "$target"
+    zfs set quota="$((2 * size))" "$target" ||
+      echo "WARNING: could not set $target quota; continuing backup" >&2
   '';
 
   remoteQuota =

@@ -49,11 +49,7 @@
   services.openssh.settings.PermitRootLogin = lib.mkForce "prohibit-password";
 
   # DNS (not on local LAN)
-  networking.nameservers = lib.mkForce [
-    "1.1.1.1"
-    "8.8.8.8"
-    "100.100.100.100"
-  ];
+  networking.nameservers = lib.mkForce [ "1.1.1.1" "8.8.8.8" "100.100.100.100" ];
 
   # Nix caches (no local cache reachable)
   nix.settings.substituters = lib.mkForce [

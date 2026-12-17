@@ -108,15 +108,13 @@ in
         targetNamespace = "kube-system";
         values = {
           controller.hcloudVolumeDefaultLocation = "hel1";
-          storageClasses = [
-            {
-              name = "hcloud-volumes";
-              defaultStorageClass = false;
-              reclaimPolicy = "Delete";
-              annotations = { };
-              extraParameters = { };
-            }
-          ];
+          storageClasses = [{
+            name = "hcloud-volumes";
+            defaultStorageClass = false;
+            reclaimPolicy = "Delete";
+            annotations = { };
+            extraParameters = { };
+          }];
         };
       };
     };

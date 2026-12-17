@@ -41,11 +41,7 @@
   ];
 
   # Override local LAN DNS servers (not reachable from Hetzner)
-  networking.nameservers = lib.mkForce [
-    "1.1.1.1"
-    "8.8.8.8"
-    "100.100.100.100"
-  ];
+  networking.nameservers = lib.mkForce [ "1.1.1.1" "8.8.8.8" "100.100.100.100" ];
 
   # Remove local network cache (not reachable from Hetzner)
   nix.settings.substituters = lib.mkForce [
