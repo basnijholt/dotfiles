@@ -36,10 +36,8 @@ in
   '';
 
   # --- Snapshots ---
-  # The NAS pull (nas-replicate-pc) keeps 31 dailies plus one weekly and one
-  # monthly (tank/backups/pc in hosts/nas/storage.nix), so pc only keeps a
-  # short window. Each snapshot here pins all data deleted since it was
-  # taken, and agent churn made 12 monthlies pin over a terabyte.
+  # Keep local rollback short: agent churn made 12 monthlies pin over a
+  # terabyte. The NAS keeps 31 dailies and extends only home's history.
   services.sanoid.templates.zfs-default = {
     daily = lib.mkForce 3;
     weekly = lib.mkForce 1;

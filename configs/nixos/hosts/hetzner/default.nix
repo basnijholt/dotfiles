@@ -8,7 +8,6 @@
   imports = [
     # Optional modules
     ../../optional/zfs-sanoid.nix
-    ../../optional/zfs-disk-alert.nix
 
     # Host-specific modules (Tier 3)
     ./networking.nix
@@ -42,7 +41,11 @@
   ];
 
   # Override local LAN DNS servers (not reachable from Hetzner)
-  networking.nameservers = lib.mkForce [ "1.1.1.1" "8.8.8.8" "100.100.100.100" ];
+  networking.nameservers = lib.mkForce [
+    "1.1.1.1"
+    "8.8.8.8"
+    "100.100.100.100"
+  ];
 
   # Remove local network cache (not reachable from Hetzner)
   nix.settings.substituters = lib.mkForce [
@@ -57,8 +60,8 @@
 
   services.journald.settings.Journal.SystemMaxUse = "200M";
 
-  # Keep short rollback for Docker layers and journals. Leave zroot/websites on
-  # zfs-default because the NAS pull deletes snapshots removed from the source.
+  # Limit local rollback for Docker layers and journals; leave websites on
+  # the default policy.
   services.sanoid = {
     templates.hetzner-var = {
       autosnap = true;

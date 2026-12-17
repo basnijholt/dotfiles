@@ -93,27 +93,18 @@ in
       weekly = 52;
       monthly = 1;
     };
-    # Replication targets under tank/backups: never snapshot here, but prune
-    # the autosnap_ snapshots that replication delivers — otherwise the
-    # mirrors accumulate every source snapshot forever. Every source
-    # delivers sanoid-named autosnap_* snapshots, so this policy covers all
-    # mirrors; the push jobs additionally trim targets to the source's
-    # snapshot set with --delete-target-snapshots. The LAN pull jobs and
-    # hetzner-matrix's do not, so their sources can trim local history while
-    # this mirror keeps the longer history (pc's is capped below). Retention here is a
-    # superset of every source policy (nas-default above, zfs-default
-    # elsewhere), so a target never keeps less history than its source
-    # intends. Sanoid only prunes snapshots it named itself; syncoid sync
-    # snaps and foreign-named snapshots (legacy zfs-auto-snap_*,
-    # TrueNAS-era) are untouched.
+    # Prune replicated autosnap_* snapshots without taking new ones here.
+    # Only home (declared in replication.nix) keeps weeklies/monthlies;
+    # other mirrors can keep less history than their sources. Syncoid sync
+    # snapshots and manually or otherwise named snapshots aren't pruned here.
     templates.nas-backup-prune = {
       autosnap = false;
       autoprune = true;
       frequently = 12;
       hourly = 48;
       daily = 31;
-      weekly = 52;
-      monthly = 12;
+      weekly = 0;
+      monthly = 0;
     };
     datasets = {
       tank = {
@@ -136,16 +127,6 @@ in
       "tank/backups" = {
         useTemplate = [ "nas-backup-prune" ];
         recursive = true;
-      };
-      # pc's agent churn makes long-lived snapshots pin hundreds of GB
-      # (one zroot/var monthly alone held 580G), and this mirror filled tank
-      # on 2026-12-16. Keep the 31-day daily window and only as many weeklies
-      # and monthlies as pc itself keeps (hosts/pc/storage.nix).
-      "tank/backups/pc" = {
-        useTemplate = [ "nas-backup-prune" ];
-        recursive = true;
-        weekly = 1;
-        monthly = 1;
       };
       # zfs-encrypt-migrate's stage: a snapshot taken on a staged copy makes
       # its next incremental receive fail, and pruning there would drop

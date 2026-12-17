@@ -14,15 +14,8 @@ in
 {
   imports = [
     ../../optional/zfs-sanoid.nix
-    ../../optional/zfs-disk-alert.nix
     ./networking.nix
   ];
-
-  # A release pre-pulls several GB of images, so warn earlier than the default.
-  local.zfsDiskAlert = {
-    warnGiB = 15;
-    critGiB = 6;
-  };
 
   system.stateVersion = "25.05";
 
@@ -115,13 +108,15 @@ in
         targetNamespace = "kube-system";
         values = {
           controller.hcloudVolumeDefaultLocation = "hel1";
-          storageClasses = [{
-            name = "hcloud-volumes";
-            defaultStorageClass = false;
-            reclaimPolicy = "Delete";
-            annotations = { };
-            extraParameters = { };
-          }];
+          storageClasses = [
+            {
+              name = "hcloud-volumes";
+              defaultStorageClass = false;
+              reclaimPolicy = "Delete";
+              annotations = { };
+              extraParameters = { };
+            }
+          ];
         };
       };
     };

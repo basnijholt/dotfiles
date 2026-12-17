@@ -27,6 +27,8 @@ let
 in
 
 {
+  imports = [ ./zfs-disk-alert.nix ];
+
   services.sanoid = {
     enable = true;
     package = sanoidWithCacheFix;
