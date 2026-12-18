@@ -5,6 +5,7 @@ import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("tamper_lock", Path(__file__).with_name("tamper-lock.py"))
@@ -95,8 +96,8 @@ class TransitionTests(unittest.TestCase):
 
 
 class AttachmentTests(unittest.TestCase):
-    display = {"Location": "External", "IORegistryEntryID": 101}
-    keyboard = {"Transport": "USB", "PrimaryUsagePage": 1, "PrimaryUsage": 6, "IORegistryEntryID": 102}
+    display: ClassVar = {"Location": "External", "IORegistryEntryID": 101}
+    keyboard: ClassVar = {"Transport": "USB", "PrimaryUsagePage": 1, "PrimaryUsage": 6, "IORegistryEntryID": 102}
     evaluate = staticmethod(tamper_lock.evaluate_transition)
 
     @staticmethod
@@ -244,6 +245,162 @@ class AttachmentTests(unittest.TestCase):
         self.assertIn("'external_displays': 1", log.output[0])
         self.assertIn("Would lock: external display attached", log.output[1])
         self.assertNotIn("101", "\n".join(log.output))
+
+
+class PhysicalIdleTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=1000))
+        self.console = self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
+        self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
+        self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
+
+    def input_at(self, now):
+        self.clock.return_value = now
+        self.idle.input()
+
+    def test_only_input_at_threshold_locks_once_before_a_burst(self):
+        self.input_at(1599)
+        self.lock.assert_not_called()
+        self.clock.return_value = 2199
+        self.idle.check_console()
+        self.lock.assert_not_called()
+        self.lock.side_effect = lambda: self.idle.input() if self.lock.call_count == 1 else None
+        self.idle.input()
+        self.input_at(2200)
+        self.lock.assert_called_once_with()
+
+    def test_continued_use_does_not_probe_console_from_input(self):
+        for now in range(1000, 6000, 599):
+            self.input_at(now)
+        self.console.assert_not_called()
+        self.lock.assert_not_called()
+
+    def test_native_lock_and_unlock_without_hid_resets_idle(self):
+        self.clock.return_value = 1600
+        self.console.return_value = True
+        self.idle.check_console()
+        self.console.return_value = None
+        self.idle.check_console()
+        self.clock.return_value = 2500
+        self.console.return_value = False
+        self.idle.check_console()
+        self.input_at(2501)
+        self.lock.assert_not_called()
+        self.input_at(3101)
+        self.lock.assert_called_once_with()
+
+    def test_first_input_can_be_the_first_unlocked_observation(self):
+        self.console.return_value = True
+        self.idle.check_console()
+        self.console.return_value = False
+        self.input_at(2000)
+        self.lock.assert_not_called()
+
+    def test_locked_or_unknown_is_not_an_unlocked_session_and_does_not_queue(self):
+        for screen_locked in (True, None):
+            with self.subTest(screen_locked=screen_locked):
+                self.clock.return_value = 1000
+                self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
+                self.console.return_value = screen_locked
+                self.input_at(1600)
+                self.console.return_value = False
+                self.input_at(1601)
+                self.lock.assert_not_called()
+
+    def test_dry_run_reports_without_locking(self):
+        def resume(idle):
+            self.clock.return_value = 1600
+            idle.input()
+
+        with (
+            patch.object(sys, "argv", ["tamper-lock.py", "--physical-idle-seconds", "600", "--dry-run"]),
+            patch.object(tamper_lock, "run_physical_idle", side_effect=resume),
+            self.assertLogs(level="INFO") as log,
+        ):
+            tamper_lock.main()
+        self.assertIn("Would lock", log.output[0])
+        self.lock.assert_not_called()
+
+    def test_physical_once_only_observes_console(self):
+        with (
+            patch.object(sys, "argv", ["tamper-lock.py", "--physical-idle-seconds", "600", "--once"]),
+            patch.object(tamper_lock, "read_hardware_state") as hardware,
+            patch.object(tamper_lock.ctypes, "CDLL") as cdll,
+            self.assertLogs(level="INFO"),
+        ):
+            tamper_lock.main()
+        self.console.assert_called_once_with()
+        hardware.assert_not_called()
+        cdll.assert_not_called()
+        self.lock.assert_not_called()
+
+
+class HIDTests(unittest.TestCase):
+    @patch("ctypes.CDLL")
+    def test_no_input_monitoring_access_never_opens_manager(self, cdll):
+        hid = cdll.return_value
+        hid.IOHIDCheckAccess.return_value = 1
+        with self.assertLogs(level="WARNING") as log:
+            tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=False))
+        self.assertEqual(len(log.output), 1)
+        self.assertIn("Input Monitoring", log.output[0])
+        hid.IOHIDCheckAccess.assert_called_once_with(1)
+        hid.IOHIDManagerOpen.assert_not_called()
+        hid.IOHIDRequestAccess.assert_not_called()
+
+    @patch("ctypes.c_void_p.in_dll")
+    @patch("ctypes.CDLL")
+    def test_hid_matching_filters_noise_and_never_reads_key_identities(self, cdll, _mode):
+        api = cdll.return_value
+        api.IOHIDCheckAccess.return_value = api.IOHIDManagerOpen.return_value = 0
+        with (
+            patch.object(tamper_lock, "read_screen_locked", return_value=False),
+            patch.object(tamper_lock.time, "monotonic", return_value=1000) as clock,
+            patch.object(tamper_lock, "lock_screen") as lock,
+            self.assertLogs(level="WARNING"),
+        ):
+            def run_loop(*_args):
+                callback = api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
+                clock.return_value = 1599
+                for page, usage, relative, integer in (
+                    (1, 0x30, False, 40), (1, 0x32, True, 40), (0xFF00, 0, True, 1),
+                    (1, 0x31, True, 0), (7, None, False, 0), (9, None, False, 0),
+                ):
+                    api.IOHIDElementGetUsagePage.return_value = page
+                    api.IOHIDElementGetUsage.return_value = usage
+                    api.IOHIDElementIsRelative.return_value = relative
+                    api.IOHIDValueGetIntegerValue.return_value = integer
+                    callback(None, 0, None, 1)
+                api.IOHIDValueGetIntegerValue.return_value = 1
+                callback(None, 1, None, 1)  # Failed callback, even if the payload is nonzero.
+                lock.assert_not_called()
+                api.IOHIDElementGetUsage.reset_mock()
+                clock.return_value = 1600
+                for page in (7, 9):
+                    api.IOHIDElementGetUsagePage.return_value = page
+                    api.IOHIDValueGetIntegerValue.return_value = 1
+                    callback(None, 0, None, 1)
+                api.IOHIDElementGetUsage.assert_not_called()
+                api.IOHIDElementGetUsagePage.return_value = 1
+                api.IOHIDElementGetUsage.return_value = 0x38
+                api.IOHIDElementIsRelative.return_value = True
+                callback(None, 0, None, 1)
+                return 1  # No sources remain; exit instead of spinning.
+
+            api.CFRunLoopRunInMode.side_effect = run_loop
+            tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=False))
+        lock.assert_called_once_with()
+        api.IOHIDManagerOpen.assert_called_once_with(api.IOHIDManagerCreate.return_value, 0)
+        api.IOHIDManagerSetDeviceMatchingMultiple.assert_called_once_with(
+            api.IOHIDManagerCreate.return_value, api.CFPropertyListCreateWithData.return_value,
+        )
+        data = api.CFDataCreate.call_args.args[1]
+        self.assertEqual(
+            {(d["DeviceUsagePage"], d["DeviceUsage"], d["Transport"]) for d in plistlib.loads(data)},
+            {(1, usage, transport) for usage in (2, 6) for transport in (
+                "USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI",
+            )},
+        )
 
 
 class LockTests(unittest.TestCase):
