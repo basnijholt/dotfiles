@@ -223,19 +223,28 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
         page_of = bind(hid, "IOHIDElementGetUsagePage", uint, ptr)
         usage_of = bind(hid, "IOHIDElementGetUsage", uint, ptr)
         relative = bind(hid, "IOHIDElementIsRelative", boolean, ptr)
+        logical_min = bind(hid, "IOHIDElementGetLogicalMin", index, ptr)
+        logical_max = bind(hid, "IOHIDElementGetLogicalMax", index, ptr)
+        conforms_to = bind(hid, "IOHIDDeviceConformsTo", boolean, ptr, uint, uint)
         integer = bind(hid, "IOHIDValueGetIntegerValue", index, ptr)
 
         @callback_type
-        def on_value(_context, result, _sender, value):
+        def on_value(_context, result, device, value):
             if result or not value:
                 return
             element = element_of(value)
             page = page_of(element)
             # Check only for a nonzero press/motion; never fetch keyboard or button identities.
-            relevant = page in (7, 9) or (
-                page in (1, 12) and relative(element)
-                and (page, usage_of(element)) in ((1, 0x30), (1, 0x31), (1, 0x38), (12, 0x238))
-            )
+            if page in (1, 12) and relative(element):
+                relevant = (page, usage_of(element)) in ((1, 0x30), (1, 0x31), (1, 0x38), (12, 0x238))
+            elif page == 12:
+                # IOKit exposes individual Consumer Control presses as binary elements, even in array reports.
+                relevant = (
+                    logical_min(element) == 0 and logical_max(element) == 1
+                    and device and conforms_to(device, 1, 6)
+                )
+            else:
+                relevant = page in (7, 9)
             if relevant and integer(value):
                 idle.input()
 

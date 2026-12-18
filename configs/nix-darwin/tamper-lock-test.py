@@ -411,25 +411,35 @@ class HIDTests(unittest.TestCase):
                     api.IOHIDElementIsRelative.return_value = relative
                     api.IOHIDValueGetIntegerValue.return_value = integer
                     callback(None, 0, None, 1)
+                api.IOHIDElementGetUsagePage.return_value = 12
+                api.IOHIDElementIsRelative.return_value = False
+                api.IOHIDElementGetLogicalMin.return_value = 0
+                # Ignore a wide selector, a non-keyboard control, and a key release.
+                for maximum, keyboard, integer in ((0x300, True, 1), (1, False, 1), (1, True, 0)):
+                    api.IOHIDElementGetLogicalMax.return_value = maximum
+                    api.IOHIDDeviceConformsTo.return_value = keyboard
+                    api.IOHIDValueGetIntegerValue.return_value = integer
+                    callback(None, 0, 2, 1)
                 api.IOHIDValueGetIntegerValue.return_value = 1
-                callback(None, 1, None, 1)  # Failed callback, even if the payload is nonzero.
+                callback(None, 1, 2, 1)  # Failed callback, even if the payload is nonzero.
                 lock.assert_not_called()
                 api.IOHIDElementGetUsage.reset_mock()
                 clock.return_value = 1600
-                for page in (7, 9):
+                # Each press or scroll must trigger after its own full idle interval.
+                for count, (page, axis) in enumerate(((12, None), (7, None), (9, None), (1, 0x38), (12, 0x238)), 1):
                     api.IOHIDElementGetUsagePage.return_value = page
-                    api.IOHIDValueGetIntegerValue.return_value = 1
-                    callback(None, 0, None, 1)
-                api.IOHIDElementGetUsage.assert_not_called()
-                api.IOHIDElementGetUsagePage.return_value = 1
-                api.IOHIDElementGetUsage.return_value = 0x38
-                api.IOHIDElementIsRelative.return_value = True
-                callback(None, 0, None, 1)
+                    api.IOHIDElementIsRelative.return_value = axis is not None
+                    api.IOHIDElementGetUsage.return_value = axis
+                    callback(None, 0, 2, 1)
+                    self.assertEqual(lock.call_count, count, f"page={page}, axis={axis}")
+                    if axis is None:
+                        api.IOHIDElementGetUsage.assert_not_called()
+                    clock.return_value += 600
                 return 1  # No sources remain; exit instead of spinning.
 
             api.CFRunLoopRunInMode.side_effect = run_loop
             tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=False))
-        lock.assert_called_once_with()
+        self.assertEqual(lock.call_count, 5)
         api.IOHIDManagerOpen.assert_called_once_with(api.IOHIDManagerCreate.return_value, 0)
         api.IOHIDManagerSetDeviceMatchingMultiple.assert_called_once_with(
             api.IOHIDManagerCreate.return_value, api.CFPropertyListCreateWithData.return_value,
