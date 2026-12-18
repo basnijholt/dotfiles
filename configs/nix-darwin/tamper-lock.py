@@ -76,7 +76,7 @@ def read_attachments(class_name: str, matches: Callable[[dict], bool]) -> frozen
 
 
 def is_external_input(entry: dict) -> bool:
-    if entry.get("Built-In") or entry.get("Transport") not in ("USB", "Bluetooth", "Bluetooth Low Energy"):
+    if entry.get("Built-In") or entry.get("Transport") not in ("USB", "Bluetooth", "Bluetooth Low Energy", "BluetoothLowEnergy"):
         return False
     # Generic Desktop usage 2 is a mouse and 6 is a keyboard; composite interfaces can list either in usage pairs.
     if entry.get("PrimaryUsagePage") == 1 and entry.get("PrimaryUsage") in (2, 6):

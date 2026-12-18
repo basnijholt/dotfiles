@@ -129,6 +129,7 @@ class AttachmentTests(unittest.TestCase):
             ("IOHIDInterface", self.keyboard, "external keyboard or mouse attached"),
             ("IOHIDInterface", mouse, "external keyboard or mouse attached"),
             ("IOHIDInterface", composite, "external keyboard or mouse attached"),
+            ("IOHIDInterface", dict(composite, Transport="BluetoothLowEnergy"), "external keyboard or mouse attached"),
             ("IOThunderboltSwitch", {"Route String": 1, "IORegistryEntryID": 104}, "Thunderbolt dock attached"),
         ):
             with self.subTest(probe=probe, device=device):
