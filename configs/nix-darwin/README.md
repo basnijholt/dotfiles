@@ -26,6 +26,18 @@ After that, `darwin-rebuild` finds the configuration by LocalHostName, so in a n
 nixswitch
 ```
 
+## Physical-idle lock on the daily M5
+
+The daily M5 locks on the first observed physical key press, mouse button press, relative movement, or scroll after ten minutes without that input.
+This best-effort lock is intended for docked use and supplements the normal macOS auto-lock.
+Activity using only the built-in trackpad, especially gestures and scrolling, is unverified and may not reset the idle timer.
+Unreadable physical devices, virtual devices, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.
+If the HID manager cannot open, the agent logs one warning and the normal macOS auto-lock stays in effect.
+
+If the physical-idle lock is unavailable, check `~/Library/Logs/tamper-lock/current`.
+If the warning mentions Input Monitoring, verify it for the Python executable named in the log, since its path can change after a Nix upgrade.
+After fixing access, restart the LaunchAgent because it does not retry after a clean exit.
+
 ## Dedicated headless Macs (M1 and M2)
 
 The M1 and M2 share the lean Homebrew configuration in [`headless-dev.nix`](headless-dev.nix).
