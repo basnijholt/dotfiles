@@ -26,6 +26,13 @@ After that, `darwin-rebuild` finds the configuration by LocalHostName, so in a n
 nixswitch
 ```
 
+## Physical-idle lock on the daily M5
+
+The daily M5 locks on the first observed physical key press, mouse button press, relative movement, or scroll after ten minutes without that input.
+This is best effort and supplements the normal macOS auto-lock.
+Unreadable physical devices, virtual devices, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.
+If the HID manager cannot open, the agent logs one warning and the normal macOS auto-lock stays in effect.
+
 ## Dedicated headless Macs (M1 and M2)
 
 The M1 and M2 share the lean Homebrew configuration in [`headless-dev.nix`](headless-dev.nix).

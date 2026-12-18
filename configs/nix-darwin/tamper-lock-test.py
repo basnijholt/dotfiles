@@ -5,7 +5,6 @@ import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from typing import ClassVar
 from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("tamper_lock", Path(__file__).with_name("tamper-lock.py"))
@@ -96,8 +95,8 @@ class TransitionTests(unittest.TestCase):
 
 
 class AttachmentTests(unittest.TestCase):
-    display: ClassVar = {"Location": "External", "IORegistryEntryID": 101}
-    keyboard: ClassVar = {"Transport": "USB", "PrimaryUsagePage": 1, "PrimaryUsage": 6, "IORegistryEntryID": 102}
+    display = {"Location": "External", "IORegistryEntryID": 101}
+    keyboard = {"Transport": "USB", "PrimaryUsagePage": 1, "PrimaryUsage": 6, "IORegistryEntryID": 102}
     evaluate = staticmethod(tamper_lock.evaluate_transition)
 
     @staticmethod
@@ -266,6 +265,7 @@ class PhysicalIdleTests(unittest.TestCase):
         self.lock.assert_not_called()
         self.lock.side_effect = lambda: self.idle.input() if self.lock.call_count == 1 else None
         self.idle.input()
+        self.lock.assert_called_once_with()
         self.input_at(2200)
         self.lock.assert_called_once_with()
 
@@ -336,128 +336,100 @@ class PhysicalIdleTests(unittest.TestCase):
 
 
 class HIDTests(unittest.TestCase):
-    @patch("ctypes.CDLL")
-    def test_no_input_monitoring_access_never_opens_manager(self, cdll):
-        hid = cdll.return_value
-        hid.IOHIDCheckAccess.return_value = 1
+    def setUp(self):
+        self.api = self.enterContext(patch.object(tamper_lock.ctypes, "CDLL")).return_value
+        self.enterContext(patch.object(tamper_lock.ctypes.c_void_p, "in_dll"))
+        self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
+        self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=1000))
+        self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
+        self.api.IOHIDCheckAccess.return_value = self.api.IOHIDManagerOpen.return_value = 0
+        self.api.CFRunLoopRunInMode.return_value = 1  # Prevent a hang if a failed open still enters the loop.
+
+    def run_monitor(self):
+        tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=False))
+
+    def observe(self, activity):
+        def run_loop(*_args):
+            activity()
+            raise KeyboardInterrupt
+
+        self.api.CFRunLoopRunInMode.side_effect = run_loop
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_monitor()
+
+    def emit(self, page, usage=None, relative=False, amount=1, *, result=0):
+        self.api.IOHIDElementGetUsagePage.return_value = page
+        self.api.IOHIDElementGetUsage.return_value = usage
+        self.api.IOHIDElementIsRelative.return_value = relative
+        self.api.IOHIDValueGetIntegerValue.return_value = amount
+        callback = self.api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
+        callback(None, result, None, 1)
+
+    def test_no_input_monitoring_access_never_opens_manager(self):
+        self.api.IOHIDCheckAccess.return_value = 1
         with self.assertLogs(level="WARNING") as log:
-            tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=False))
+            self.run_monitor()
         self.assertEqual(len(log.output), 1)
         self.assertIn("Input Monitoring", log.output[0])
-        hid.IOHIDCheckAccess.assert_called_once_with(1)
-        hid.IOHIDManagerOpen.assert_not_called()
-        hid.IOHIDRequestAccess.assert_not_called()
+        self.api.IOHIDCheckAccess.assert_called_once_with(1)
+        self.api.IOHIDManagerOpen.assert_not_called()
+        self.api.IOHIDRequestAccess.assert_not_called()
 
-    @patch("ctypes.c_void_p.in_dll")
-    @patch("ctypes.CDLL")
-    def test_remapped_typing_prevents_false_lock_on_mouse_movement(self, cdll, _mode):
-        api = cdll.return_value
-        api.IOHIDCheckAccess.return_value = 0
-        api.IOHIDManagerOpen.return_value = -536870203  # Signed kIOReturnExclusiveAccess (0xE00002C5).
-        api.IOHIDElementGetUsage.return_value = 0x30
-        api.IOHIDElementIsRelative.return_value = True
-        api.IOHIDValueGetIntegerValue.return_value = 1
-        with (
-            patch.object(tamper_lock, "read_screen_locked", return_value=False),
-            patch.object(tamper_lock.time, "monotonic", return_value=1000) as clock,
-            patch.object(tamper_lock, "lock_screen") as lock,
-            self.assertLogs(level="WARNING"),
-        ):
-            def run_loop(*_args):
-                callback = api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
-                matches = plistlib.loads(api.CFDataCreate.call_args.args[1])
-                keyboard = {
-                    "DeviceUsagePage": 1, "DeviceUsage": 6, "Manufacturer": "pqrs.org",
-                    "SerialNumber": "pqrs.org:Karabiner-DriverKit-VirtualHIDKeyboard",
-                }
-                # A seized keyboard is only visible through the matching remapper output.
-                if any(all(keyboard.get(key) == value for key, value in match.items()) for match in matches):
-                    api.IOHIDElementGetUsagePage.return_value = 7
-                    for now in (1300, 1600, 1900):
-                        clock.return_value = now
-                        callback(None, 0, None, 1)
-                api.IOHIDElementGetUsagePage.return_value = 1
-                clock.return_value = 1901
-                callback(None, 0, None, 1)
-                lock.assert_not_called()
-                clock.return_value = 2501
-                callback(None, 0, None, 1)
-                return 1  # Stop the mock run loop.
+    def test_failed_open_warns_once_and_does_not_monitor(self):
+        self.api.IOHIDManagerOpen.return_value = -536870203  # Signed kIOReturnExclusiveAccess (0xE00002C5).
+        with self.assertLogs(level="WARNING") as log:
+            self.run_monitor()
+        self.assertEqual(len(log.output), 1)
+        self.assertIn("could not open physical HID devices (0xe00002c5)", log.output[0])
+        self.api.CFRunLoopRunInMode.assert_not_called()
 
-            api.CFRunLoopRunInMode.side_effect = run_loop
-            tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=False))
-        lock.assert_called_once_with()
-
-    @patch("ctypes.c_void_p.in_dll")
-    @patch("ctypes.CDLL")
-    def test_hid_matching_filters_noise_and_never_reads_key_identities(self, cdll, _mode):
-        api = cdll.return_value
-        api.IOHIDCheckAccess.return_value = api.IOHIDManagerOpen.return_value = 0
-        with (
-            patch.object(tamper_lock, "read_screen_locked", return_value=False),
-            patch.object(tamper_lock.time, "monotonic", return_value=1000) as clock,
-            patch.object(tamper_lock, "lock_screen") as lock,
-            self.assertLogs(level="WARNING"),
-        ):
-            def run_loop(*_args):
-                callback = api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
-                clock.return_value = 1599
-                for page, usage, relative, integer in (
-                    (1, 0x30, False, 40), (1, 0x32, True, 40), (0xFF00, 0, True, 1),
-                    (1, 0x31, True, 0), (7, None, False, 0), (9, None, False, 0),
-                ):
-                    api.IOHIDElementGetUsagePage.return_value = page
-                    api.IOHIDElementGetUsage.return_value = usage
-                    api.IOHIDElementIsRelative.return_value = relative
-                    api.IOHIDValueGetIntegerValue.return_value = integer
-                    callback(None, 0, None, 1)
-                api.IOHIDElementGetUsagePage.return_value = 12
-                api.IOHIDElementIsRelative.return_value = False
-                api.IOHIDElementGetLogicalMin.return_value = 0
-                # Ignore a wide selector, a non-keyboard control, and a key release.
-                for maximum, keyboard, integer in ((0x300, True, 1), (1, False, 1), (1, True, 0)):
-                    api.IOHIDElementGetLogicalMax.return_value = maximum
-                    api.IOHIDDeviceConformsTo.return_value = keyboard
-                    api.IOHIDValueGetIntegerValue.return_value = integer
-                    callback(None, 0, 2, 1)
-                api.IOHIDValueGetIntegerValue.return_value = 1
-                callback(None, 1, 2, 1)  # Failed callback, even if the payload is nonzero.
-                lock.assert_not_called()
-                api.IOHIDElementGetUsage.reset_mock()
-                clock.return_value = 1600
-                # Each press or scroll must trigger after its own full idle interval.
-                for count, (page, axis) in enumerate(((12, None), (7, None), (9, None), (1, 0x38), (12, 0x238)), 1):
-                    api.IOHIDElementGetUsagePage.return_value = page
-                    api.IOHIDElementIsRelative.return_value = axis is not None
-                    api.IOHIDElementGetUsage.return_value = axis
-                    callback(None, 0, 2, 1)
-                    self.assertEqual(lock.call_count, count, f"page={page}, axis={axis}")
-                    if axis is None:
-                        api.IOHIDElementGetUsage.assert_not_called()
-                    clock.return_value += 600
-                return 1  # No sources remain; exit instead of spinning.
-
-            api.CFRunLoopRunInMode.side_effect = run_loop
-            tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=False))
-        self.assertEqual(lock.call_count, 5)
+    def test_matches_only_physical_keyboards_and_mice_without_seizing(self):
+        self.observe(lambda: None)
+        api = self.api
         api.IOHIDManagerOpen.assert_called_once_with(api.IOHIDManagerCreate.return_value, 0)
         api.IOHIDManagerSetDeviceMatchingMultiple.assert_called_once_with(
             api.IOHIDManagerCreate.return_value, api.CFPropertyListCreateWithData.return_value,
         )
         matches = plistlib.loads(api.CFDataCreate.call_args.args[1])
-        physical = [
+        self.assertCountEqual(matches, [
             {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
             for usage in (2, 6) for transport in (
                 "USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI",
             )
-        ]
-        self.assertCountEqual(matches, physical + [
-            {
-                "DeviceUsagePage": 1, "DeviceUsage": usage, "Manufacturer": "pqrs.org",
-                "SerialNumber": f"pqrs.org:Karabiner-DriverKit-VirtualHID{kind}",
-            }
-            for usage, kind in ((2, "Pointing"), (6, "Keyboard"))
         ])
+
+    def test_incidental_input_does_not_reset_idle(self):
+        def activity():
+            self.clock.return_value = 1599
+            for event in (
+                (1, 0x30, False, 40), (1, 0x32, True, 40), (12, None, False, 1),
+                (12, 0x01, True, 1), (0xFF00, None, False, 1), (1, 0x31, True, 0),
+                (7, None, False, 0), (9, None, False, 0),
+            ):
+                self.emit(*event)
+            self.emit(7, result=1)
+            self.lock.assert_not_called()
+            self.clock.return_value = 1600
+            self.emit(7)
+
+        self.observe(activity)
+        self.lock.assert_called_once_with()
+
+    def test_each_physical_press_motion_and_scroll_locks_at_threshold(self):
+        for page, axis in ((7, None), (9, None), (1, 0x30), (1, 0x31), (1, 0x38), (12, 0x238)):
+            with self.subTest(page=page, axis=axis):
+                self.clock.return_value = 1000
+                self.lock.reset_mock()
+                self.api.IOHIDElementGetUsage.reset_mock()
+
+                def resume():
+                    self.clock.return_value = 1600
+                    self.emit(page, axis, relative=axis is not None, amount=1 if axis is None else -1)
+
+                self.observe(resume)
+                self.lock.assert_called_once_with()
+                if axis is None:
+                    self.api.IOHIDElementGetUsage.assert_not_called()
 
 
 class LockTests(unittest.TestCase):

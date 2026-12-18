@@ -12,8 +12,6 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from xml.parsers.expat import ExpatError
 
-logger = logging.getLogger(__name__)
-
 ATTACHMENT_REASONS = {
     "external_displays": "external display attached",
     "external_inputs": "external keyboard or mouse attached",
@@ -52,10 +50,6 @@ def parse_screen_locked(root) -> bool | None:
         if isinstance(user, dict) and user.get("kCGSSessionOnConsoleKey"):
             return bool(user.get("CGSSessionScreenIsLocked", False))
     return True
-
-
-def read_screen_locked() -> bool | None:
-    return parse_screen_locked(read_ioreg("-n", "Root"))
 
 
 def parse_first_bool(entries, key: str) -> bool | None:
@@ -107,7 +101,7 @@ def read_hardware_state() -> HardwareState:
         external_displays=read_attachments("DCPAVServiceProxy", lambda entry: entry.get("Location") == "External"),
         external_inputs=read_attachments("IOHIDInterface", is_external_input),
         thunderbolt_docks=read_attachments("IOThunderboltSwitch", is_external_switch),
-        screen_locked=read_screen_locked(),
+        screen_locked=parse_screen_locked(read_ioreg("-n", "Root")),
     )
 
 
@@ -156,11 +150,15 @@ def lock_screen() -> None:
         lock.restype = None
         lock()
     except (OSError, AttributeError, ctypes.ArgumentError) as exc:
-        logger.warning("Screen lock unavailable (%s); putting the display to sleep", exc)
+        logging.warning("Screen lock unavailable (%s); putting the display to sleep", exc)
         try:
             subprocess.run(["/usr/bin/pmset", "displaysleepnow"], check=True, timeout=5)
         except (OSError, subprocess.SubprocessError) as exc:
-            logger.error("Could not put the display to sleep: %s", exc)
+            logging.error("Could not put the display to sleep: %s", exc)
+
+
+def read_screen_locked() -> bool | None:
+    return parse_screen_locked(read_ioreg("-n", "Root"))
 
 
 class PhysicalIdle:
@@ -185,7 +183,7 @@ class PhysicalIdle:
         elapsed = now - self.last_input
         self.last_input = now  # Consume the idle interval before checking or locking.
         if elapsed >= self.seconds and self.check_console():
-            logger.info("%s: physical input resumed after idle", "Would lock" if self.dry_run else "Locking")
+            logging.info("%s: physical input resumed after idle", "Would lock" if self.dry_run else "Locking")
             if not self.dry_run:
                 lock_screen()
 
@@ -204,7 +202,10 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
     try:
         hid = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
         if bind(hid, "IOHIDCheckAccess", uint, uint)(1) != 0:  # kIOHIDRequestTypeListenEvent
-            raise RuntimeError("Input Monitoring not allowed")
+            raise RuntimeError(
+                f"Input Monitoring not allowed for {sys.executable}. Check System Settings > Privacy & Security, "
+                "then restart the LaunchAgent."
+            )
         cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
         data_create = bind(cf, "CFDataCreate", ptr, ptr, ctypes.c_char_p, index)
         plist_create = bind(cf, "CFPropertyListCreateWithData", ptr, ptr, ptr, ctypes.c_ulong, ptr, ptr)
@@ -223,46 +224,28 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
         page_of = bind(hid, "IOHIDElementGetUsagePage", uint, ptr)
         usage_of = bind(hid, "IOHIDElementGetUsage", uint, ptr)
         relative = bind(hid, "IOHIDElementIsRelative", boolean, ptr)
-        logical_min = bind(hid, "IOHIDElementGetLogicalMin", index, ptr)
-        logical_max = bind(hid, "IOHIDElementGetLogicalMax", index, ptr)
-        conforms_to = bind(hid, "IOHIDDeviceConformsTo", boolean, ptr, uint, uint)
         integer = bind(hid, "IOHIDValueGetIntegerValue", index, ptr)
 
         @callback_type
-        def on_value(_context, result, device, value):
+        def on_value(_context, result, _sender, value):
             if result or not value:
                 return
             element = element_of(value)
             page = page_of(element)
-            # Check only for a nonzero press/motion; never fetch keyboard or button identities.
-            if page in (1, 12) and relative(element):
-                relevant = (page, usage_of(element)) in ((1, 0x30), (1, 0x31), (1, 0x38), (12, 0x238))
-            elif page == 12:
-                # IOKit exposes individual Consumer Control presses as binary elements, even in array reports.
-                relevant = (
-                    logical_min(element) == 0 and logical_max(element) == 1
-                    and device and conforms_to(device, 1, 6)
-                )
-            else:
-                relevant = page in (7, 9)
+            # Check for a press, relative X/Y, or vertical/horizontal scrolling without reading key or button IDs.
+            relevant = page in (7, 9) or (
+                page in (1, 12) and relative(element)
+                and (page, usage_of(element)) in ((1, 0x30), (1, 0x31), (1, 0x38), (12, 0x238))
+            )
             if relevant and integer(value):
                 idle.input()
 
-        criteria = [
+        # Match physical mouse/keyboard collections only, not device-arrival events.
+        matching = plistlib.dumps([
             {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
             for usage in (2, 6)
             for transport in ("USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI")
-        ]
-        # Match Karabiner's forwarded hardware input, without accepting virtual devices generally.
-        # The driver publishes fixed serial strings for these interfaces, independent of its version.
-        criteria += [
-            {
-                "DeviceUsagePage": 1, "DeviceUsage": usage, "Manufacturer": "pqrs.org",
-                "SerialNumber": f"pqrs.org:Karabiner-DriverKit-VirtualHID{kind}",
-            }
-            for usage, kind in ((2, "Pointing"), (6, "Keyboard"))
-        ]
-        matching = plistlib.dumps(criteria)
+        ])
         with ExitStack() as cleanup:
             data = data_create(None, matching, len(matching))
             if not data:
@@ -280,20 +263,16 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
             register(manager, on_value, None)  # Keep the callback alive through the run loop.
             schedule(manager, current_loop, mode)
             cleanup.callback(unschedule, manager, current_loop, mode)
-            # A device seized by another process does not prevent input from other devices.
-            exclusive_access = status(0xE00002C5).value  # kIOReturnExclusiveAccess
-            if open_manager(manager, 0) not in (0, exclusive_access):  # Observe only; do not seize devices.
-                raise RuntimeError("could not open HID manager")
+            open_result = open_manager(manager, 0)  # Observe only; do not seize devices.
+            if open_result:
+                raise RuntimeError(f"could not open physical HID devices ({uint(open_result).value:#010x})")
             cleanup.callback(close, manager, 0)
             while True:
                 idle.check_console()  # Notice native lock/unlock even without any input values.
                 if run(mode, 1.0, False) != 3:  # kCFRunLoopRunTimedOut
                     raise RuntimeError("HID run loop stopped")
     except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
-        logger.warning(
-            "Physical idle monitoring unavailable (%s). Check Input Monitoring for %s "
-            "in System Settings > Privacy & Security, then restart the LaunchAgent.", exc, sys.executable,
-        )
+        logging.warning("Physical idle monitoring unavailable: %s", exc)
 
 
 def main() -> None:
@@ -309,7 +288,7 @@ def main() -> None:
         if args.physical_idle_seconds <= 0:
             parser.error("--physical-idle-seconds must be positive")
         if args.once:
-            logger.info("Physical idle mode: screen_locked=%s", read_screen_locked())
+            logging.info("Physical idle mode: screen_locked=%s", read_screen_locked())
         else:
             run_physical_idle(PhysicalIdle(args.physical_idle_seconds, dry_run=args.dry_run))
         return
@@ -323,9 +302,9 @@ def main() -> None:
             for key in ATTACHMENT_REASONS:
                 devices = getattr(curr, key)
                 counts[key] = None if devices is None else len(devices)
-            logger.info("%s attachment_counts=%s", curr, counts)
+            logging.info("%s attachment_counts=%s", curr, counts)
         if reason:
-            logger.info("%s: %s", "Would lock" if observe_only else "Locking", reason)
+            logging.info("%s: %s", "Would lock" if observe_only else "Locking", reason)
             if not observe_only:
                 lock_screen()
         if args.once:
