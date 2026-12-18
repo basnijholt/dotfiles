@@ -94,6 +94,158 @@ class TransitionTests(unittest.TestCase):
         self.assertEqual(tamper_lock.evaluate_transition(unknown, self.changed), (self.changed, None))
 
 
+class AttachmentTests(unittest.TestCase):
+    display = {"Location": "External", "IORegistryEntryID": 101}
+    keyboard = {"Transport": "USB", "PrimaryUsagePage": 1, "PrimaryUsage": 6, "IORegistryEntryID": 102}
+    evaluate = staticmethod(tamper_lock.evaluate_transition)
+
+    @staticmethod
+    def sample(*, locked=False, closed=True, **probes):
+        console = {"kCGSSessionOnConsoleKey": True, "CGSSessionScreenIsLocked": locked}
+        plists = {
+            "Root": b"" if locked is None else {"IOConsoleUsers": [console]},
+            "AppleClamshellState": b"" if closed is None else [{"AppleClamshellState": closed}],
+            "AppleSmartBattery": [{"ExternalConnected": True}],
+            "DCPAVServiceProxy": b"",  # No matching services produces no stdout, not an empty plist.
+            **probes,
+        }
+
+        def ioreg(argv, **_kwargs):
+            data = plists.get(argv[-4], [])
+            return data if isinstance(data, bytes) else plistlib.dumps(data)
+
+        with patch("subprocess.check_output", side_effect=ioreg):
+            return tamper_lock.read_hardware_state()
+
+    def test_physical_attachment_edges(self):
+        empty = self.sample()
+        mouse = dict(self.keyboard, Transport="Bluetooth", PrimaryUsage=2)
+        composite = {
+            "Transport": "Bluetooth Low Energy", "PrimaryUsagePage": 12, "PrimaryUsage": 1,
+            "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 6}], "IORegistryEntryID": 103,
+        }
+        for probe, device, reason in (
+            ("DCPAVServiceProxy", self.display, "external display attached"),
+            ("IOHIDInterface", self.keyboard, "external keyboard or mouse attached"),
+            ("IOHIDInterface", mouse, "external keyboard or mouse attached"),
+            ("IOHIDInterface", composite, "external keyboard or mouse attached"),
+            ("IOHIDInterface", dict(composite, Transport="BluetoothLowEnergy"), "external keyboard or mouse attached"),
+            ("IOThunderboltSwitch", {"Route String": 1, "IORegistryEntryID": 104}, "Thunderbolt dock attached"),
+        ):
+            with self.subTest(probe=probe, device=device):
+                attached = self.sample(**{probe: [device]})
+                self.assertEqual(self.evaluate(empty, attached), (attached, reason))
+                self.assertEqual(self.evaluate(attached, attached), (attached, None))
+                second = self.sample(**{probe: [device, dict(device, IORegistryEntryID=105)]})
+                self.assertEqual(self.evaluate(attached, second), (second, reason))
+                detached, trigger = self.evaluate(second, empty)
+                self.assertEqual((detached, trigger), (empty, None))
+                self.assertEqual(self.evaluate(detached, attached), (attached, reason))
+
+    def test_ignores_embedded_displays_nonphysical_hid_and_host_switches(self):
+        ignored = self.sample(
+            DCPAVServiceProxy=[dict(self.display, Location="Embedded")],
+            IOHIDInterface=[
+                dict(self.keyboard, **{"Built-In": True}),
+                dict(self.keyboard, Transport="SPI"),
+                dict(self.keyboard, Transport="Virtual"),
+                dict(self.keyboard, PrimaryUsage=4),
+                dict(self.keyboard, PrimaryUsagePage=12),
+            ],
+            IOThunderboltSwitch=[{"Route String": 0, "IORegistryEntryID": 104}],
+        )
+        empty = self.sample()
+        self.assertEqual(ignored, empty)
+        self.assertEqual(self.evaluate(None, ignored), (empty, None))
+
+    def test_missing_probe_does_not_hide_other_additions_or_reset_tracking(self):
+        initial = self.sample(DCPAVServiceProxy=[self.display])
+        attached = self.sample(DCPAVServiceProxy=[self.display], IOHIDInterface=[self.keyboard])
+        for unavailable in (b"invalid plist", {"Location": "External"}, [{"Location": "External"}]):
+            with self.subTest(unavailable=unavailable):
+                partial = self.sample(DCPAVServiceProxy=unavailable, IOHIDInterface=[self.keyboard])
+                self.assertEqual(self.evaluate(initial, partial), (attached, "external keyboard or mouse attached"))
+                self.assertEqual(self.evaluate(attached, partial), (attached, None))
+
+    def test_unknown_console_defers_addition_even_if_device_is_gone_at_next_sample(self):
+        empty = self.sample()
+        unknown = self.sample(locked=None, DCPAVServiceProxy=[self.display])
+        tracked, reason = self.evaluate(empty, unknown)
+        self.assertIsNone(reason)
+        tracked, reason = self.evaluate(tracked, self.sample(locked=None))
+        self.assertIsNone(reason)
+        self.assertEqual(self.evaluate(tracked, empty), (empty, "external display attached"))
+        locked, reason = self.evaluate(tracked, self.sample(locked=True))
+        self.assertIsNone(reason)
+        self.assertEqual(self.evaluate(locked, empty), (empty, None))
+
+    def test_attachment_while_locked_does_not_relock_on_unlock(self):
+        unlocked = self.sample(DCPAVServiceProxy=[self.display])
+        locked = replace(unlocked, screen_locked=True)
+        self.assertEqual(self.evaluate(self.sample(), locked), (locked, None))
+        self.assertEqual(self.evaluate(locked, unlocked), (unlocked, None))
+
+    def test_startup_locks_once_only_if_closed_and_unlocked(self):
+        attached = self.sample(DCPAVServiceProxy=[self.display])
+        for prev in (None, self.sample(DCPAVServiceProxy=b"invalid plist")):
+            self.assertEqual(self.evaluate(prev, attached), (attached, "external display attached"))
+        pending, reason = self.evaluate(None, replace(attached, screen_locked=None))
+        self.assertIsNone(reason)
+        self.assertEqual(self.evaluate(pending, attached), (attached, "external display attached"))
+        self.assertEqual(self.evaluate(attached, attached), (attached, None))
+        for state in (replace(attached, screen_locked=True), replace(attached, lid_closed=False)):
+            self.assertEqual(self.evaluate(None, state), (state, None))
+            self.assertEqual(self.evaluate(state, attached), (attached, None))
+
+    def test_startup_defers_attachment_until_lid_is_known(self):
+        attached = self.sample(DCPAVServiceProxy=[self.display])
+        for locked in (False, None):
+            with self.subTest(locked=locked):
+                unavailable = self.sample(locked=locked, closed=None, DCPAVServiceProxy=[self.display])
+                tracked, reason = self.evaluate(None, unavailable)
+                self.assertIsNone(reason)
+                tracked, reason = self.evaluate(tracked, attached)
+                self.assertEqual((tracked, reason), (attached, "external display attached"))
+                self.assertEqual(self.evaluate(tracked, attached), (attached, None))
+
+    def test_startup_does_not_replay_after_lock_or_open_lid(self):
+        attached = self.sample(DCPAVServiceProxy=[self.display])
+        unavailable = replace(attached, lid_closed=None)
+        locked = replace(unavailable, screen_locked=True)
+        opened = replace(attached, lid_closed=False)
+        for samples in ((locked,), (unavailable, locked), (unavailable, opened)):
+            with self.subTest(samples=samples):
+                tracked = None
+                for curr in samples:
+                    tracked, reason = self.evaluate(tracked, curr)
+                    self.assertIsNone(reason)
+                self.assertEqual(self.evaluate(tracked, attached), (attached, None))
+
+    def test_startup_deferral_does_not_delay_new_addition(self):
+        initial = self.sample(closed=None, DCPAVServiceProxy=[self.display])
+        tracked, reason = self.evaluate(None, initial)
+        self.assertIsNone(reason)
+        attached = self.sample(closed=None, DCPAVServiceProxy=[self.display], IOHIDInterface=[self.keyboard])
+        tracked, reason = self.evaluate(tracked, attached)
+        self.assertEqual(reason, "external keyboard or mouse attached")
+        closed = replace(attached, lid_closed=True)
+        self.assertEqual(self.evaluate(tracked, closed), (closed, None))
+
+    def test_once_reports_counts_without_identifiers_and_never_locks(self):
+        attached = self.sample(DCPAVServiceProxy=[self.display])
+        with (
+            patch.object(tamper_lock, "read_hardware_state", return_value=attached),
+            patch.object(tamper_lock, "lock_screen") as lock,
+            patch.object(sys, "argv", ["tamper-lock.py", "--once"]),
+            self.assertLogs(level="INFO") as log,
+        ):
+            tamper_lock.main()
+        lock.assert_not_called()
+        self.assertIn("'external_displays': 1", log.output[0])
+        self.assertIn("Would lock: external display attached", log.output[1])
+        self.assertNotIn("101", "\n".join(log.output))
+
+
 class LockTests(unittest.TestCase):
     @patch("subprocess.run")
     @patch("ctypes.CDLL")
