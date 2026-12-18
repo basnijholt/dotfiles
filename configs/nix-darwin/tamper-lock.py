@@ -262,7 +262,9 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
             register(manager, on_value, None)  # Keep the callback alive through the run loop.
             schedule(manager, current_loop, mode)
             cleanup.callback(unschedule, manager, current_loop, mode)
-            if open_manager(manager, 0):  # Observe only; do not seize devices.
+            # A device seized by another process does not prevent input from other devices.
+            exclusive_access = status(0xE00002C5).value  # kIOReturnExclusiveAccess
+            if open_manager(manager, 0) not in (0, exclusive_access):  # Observe only; do not seize devices.
                 raise RuntimeError("could not open HID manager")
             cleanup.callback(close, manager, 0)
             while True:

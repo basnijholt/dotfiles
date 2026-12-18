@@ -350,6 +350,32 @@ class HIDTests(unittest.TestCase):
 
     @patch("ctypes.c_void_p.in_dll")
     @patch("ctypes.CDLL")
+    def test_seized_keyboard_does_not_hide_readable_mouse(self, cdll, _mode):
+        api = cdll.return_value
+        api.IOHIDCheckAccess.return_value = 0
+        api.IOHIDManagerOpen.return_value = -536870203  # Signed kIOReturnExclusiveAccess (0xE00002C5).
+        api.IOHIDElementGetUsagePage.return_value = 1
+        api.IOHIDElementGetUsage.return_value = 0x30
+        api.IOHIDElementIsRelative.return_value = True
+        api.IOHIDValueGetIntegerValue.return_value = 1
+        with (
+            patch.object(tamper_lock, "read_screen_locked", return_value=False),
+            patch.object(tamper_lock.time, "monotonic", return_value=1000) as clock,
+            patch.object(tamper_lock, "lock_screen") as lock,
+            self.assertLogs(level="WARNING"),
+        ):
+            def run_loop(*_args):
+                clock.return_value = 1600
+                callback = api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
+                callback(None, 0, None, 1)
+                return 1  # Stop the mock run loop.
+
+            api.CFRunLoopRunInMode.side_effect = run_loop
+            tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=False))
+        lock.assert_called_once_with()
+
+    @patch("ctypes.c_void_p.in_dll")
+    @patch("ctypes.CDLL")
     def test_hid_matching_filters_noise_and_never_reads_key_identities(self, cdll, _mode):
         api = cdll.return_value
         api.IOHIDCheckAccess.return_value = api.IOHIDManagerOpen.return_value = 0
