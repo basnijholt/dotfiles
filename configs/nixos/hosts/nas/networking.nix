@@ -52,14 +52,15 @@
       MACAddress = "e6:a9:ef:92:a4:76";
     };
 
-    networks."30-enp4s0" = {
-      matchConfig.Name = "enp4s0";
+    # PCI renumbering can change interface names when an SSD is removed.
+    networks."30-uplink" = {
+      matchConfig.PermanentMACAddress = "a8:b8:e0:04:49:de";
       networkConfig.Bridge = "br0";
       linkConfig.RequiredForOnline = "no";
     };
 
-    networks."30-enp3s0" = {
-      matchConfig.Name = "enp3s0";
+    networks."30-spare" = {
+      matchConfig.PermanentMACAddress = "a8:b8:e0:04:49:dd";
       linkConfig.RequiredForOnline = "no";
     };
 
