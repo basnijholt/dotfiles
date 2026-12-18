@@ -1,5 +1,7 @@
-# Lock the screen when the lid opens or AC power is disconnected, not just
-# because the headless Mac is idle.
+# Lock on lid open, AC disconnect, or a new physical display, keyboard, mouse, or Thunderbolt dock.
+# This is best-effort reactive polling, not a security boundary.
+# The first frame or input can get through, and attachments between polls can be missed.
+# Reconnects may lock the session.
 { config, lib, pkgs, ... }:
 
 let
