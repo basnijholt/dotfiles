@@ -27,6 +27,7 @@ class HardwareState:
     external_inputs: frozenset[int] | None = field(default=None, repr=False)
     thunderbolt_docks: frozenset[int] | None = field(default=None, repr=False)
     pending_attachment: str | None = field(default=None, repr=False)
+    pending_startup_attachment: str | None = field(default=None, repr=False)
 
 
 def read_ioreg(*args):
@@ -108,18 +109,27 @@ def evaluate_transition(prev: HardwareState | None, curr: HardwareState) -> tupl
         prev, **{key: value for key, value in vars(curr).items() if value is not None},
     )
     attachment_reason = state.pending_attachment
+    startup_reason = state.pending_startup_attachment
     for key, reason in ATTACHMENT_REASONS.items():
         before = getattr(prev, key, None)
         after = getattr(curr, key)
+        if not after:
+            continue
         if before is None:
-            # Don't trust an attachment first seen at closed-lid startup, even if the probe was initially unavailable.
-            if state.lid_closed is not True:
-                continue
-            before = frozenset()
-        if after and after - before:
+            startup_reason = startup_reason or reason
+        elif after - before:
             attachment_reason = attachment_reason or reason
+    # First observations need a closed lid; later additions do not.
+    if state.lid_closed is True:
+        attachment_reason = attachment_reason or startup_reason
+    if state.lid_closed is not None or curr.screen_locked is True or attachment_reason is not None:
+        startup_reason = None
     # Remember additions across an unknown console state until we can decide whether to lock.
-    state = replace(state, pending_attachment=attachment_reason if curr.screen_locked is None else None)
+    state = replace(
+        state,
+        pending_attachment=attachment_reason if curr.screen_locked is None else None,
+        pending_startup_attachment=startup_reason,
+    )
     # Remember hardware changes while locked, but don't act on them when the user unlocks.
     if curr.screen_locked is not False:
         return state, None

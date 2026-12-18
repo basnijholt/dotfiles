@@ -104,7 +104,7 @@ class AttachmentTests(unittest.TestCase):
         console = {"kCGSSessionOnConsoleKey": True, "CGSSessionScreenIsLocked": locked}
         plists = {
             "Root": b"" if locked is None else {"IOConsoleUsers": [console]},
-            "AppleClamshellState": [{"AppleClamshellState": closed}],
+            "AppleClamshellState": b"" if closed is None else [{"AppleClamshellState": closed}],
             "AppleSmartBattery": [{"ExternalConnected": True}],
             "DCPAVServiceProxy": b"",  # No matching services produces no stdout, not an empty plist.
             **probes,
@@ -195,6 +195,40 @@ class AttachmentTests(unittest.TestCase):
         for state in (replace(attached, screen_locked=True), replace(attached, lid_closed=False)):
             self.assertEqual(self.evaluate(None, state), (state, None))
             self.assertEqual(self.evaluate(state, attached), (attached, None))
+
+    def test_startup_defers_attachment_until_lid_is_known(self):
+        attached = self.sample(DCPAVServiceProxy=[self.display])
+        for locked in (False, None):
+            with self.subTest(locked=locked):
+                unavailable = self.sample(locked=locked, closed=None, DCPAVServiceProxy=[self.display])
+                tracked, reason = self.evaluate(None, unavailable)
+                self.assertIsNone(reason)
+                tracked, reason = self.evaluate(tracked, attached)
+                self.assertEqual((tracked, reason), (attached, "external display attached"))
+                self.assertEqual(self.evaluate(tracked, attached), (attached, None))
+
+    def test_startup_does_not_replay_after_lock_or_open_lid(self):
+        attached = self.sample(DCPAVServiceProxy=[self.display])
+        unavailable = replace(attached, lid_closed=None)
+        locked = replace(unavailable, screen_locked=True)
+        opened = replace(attached, lid_closed=False)
+        for samples in ((locked,), (unavailable, locked), (unavailable, opened)):
+            with self.subTest(samples=samples):
+                tracked = None
+                for curr in samples:
+                    tracked, reason = self.evaluate(tracked, curr)
+                    self.assertIsNone(reason)
+                self.assertEqual(self.evaluate(tracked, attached), (attached, None))
+
+    def test_startup_deferral_does_not_delay_new_addition(self):
+        initial = self.sample(closed=None, DCPAVServiceProxy=[self.display])
+        tracked, reason = self.evaluate(None, initial)
+        self.assertIsNone(reason)
+        attached = self.sample(closed=None, DCPAVServiceProxy=[self.display], IOHIDInterface=[self.keyboard])
+        tracked, reason = self.evaluate(tracked, attached)
+        self.assertEqual(reason, "external keyboard or mouse attached")
+        closed = replace(attached, lid_closed=True)
+        self.assertEqual(self.evaluate(tracked, closed), (closed, None))
 
     def test_once_reports_counts_without_identifiers_and_never_locks(self):
         attached = self.sample(DCPAVServiceProxy=[self.display])
