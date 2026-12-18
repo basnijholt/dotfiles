@@ -350,11 +350,10 @@ class HIDTests(unittest.TestCase):
 
     @patch("ctypes.c_void_p.in_dll")
     @patch("ctypes.CDLL")
-    def test_seized_keyboard_does_not_hide_readable_mouse(self, cdll, _mode):
+    def test_remapped_typing_prevents_false_lock_on_mouse_movement(self, cdll, _mode):
         api = cdll.return_value
         api.IOHIDCheckAccess.return_value = 0
         api.IOHIDManagerOpen.return_value = -536870203  # Signed kIOReturnExclusiveAccess (0xE00002C5).
-        api.IOHIDElementGetUsagePage.return_value = 1
         api.IOHIDElementGetUsage.return_value = 0x30
         api.IOHIDElementIsRelative.return_value = True
         api.IOHIDValueGetIntegerValue.return_value = 1
@@ -365,8 +364,23 @@ class HIDTests(unittest.TestCase):
             self.assertLogs(level="WARNING"),
         ):
             def run_loop(*_args):
-                clock.return_value = 1600
                 callback = api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
+                matches = plistlib.loads(api.CFDataCreate.call_args.args[1])
+                keyboard = {
+                    "DeviceUsagePage": 1, "DeviceUsage": 6, "Manufacturer": "pqrs.org",
+                    "SerialNumber": "pqrs.org:Karabiner-DriverKit-VirtualHIDKeyboard",
+                }
+                # A seized keyboard is only visible through the matching remapper output.
+                if any(all(keyboard.get(key) == value for key, value in match.items()) for match in matches):
+                    api.IOHIDElementGetUsagePage.return_value = 7
+                    for now in (1300, 1600, 1900):
+                        clock.return_value = now
+                        callback(None, 0, None, 1)
+                api.IOHIDElementGetUsagePage.return_value = 1
+                clock.return_value = 1901
+                callback(None, 0, None, 1)
+                lock.assert_not_called()
+                clock.return_value = 2501
                 callback(None, 0, None, 1)
                 return 1  # Stop the mock run loop.
 
@@ -420,13 +434,20 @@ class HIDTests(unittest.TestCase):
         api.IOHIDManagerSetDeviceMatchingMultiple.assert_called_once_with(
             api.IOHIDManagerCreate.return_value, api.CFPropertyListCreateWithData.return_value,
         )
-        data = api.CFDataCreate.call_args.args[1]
-        self.assertEqual(
-            {(d["DeviceUsagePage"], d["DeviceUsage"], d["Transport"]) for d in plistlib.loads(data)},
-            {(1, usage, transport) for usage in (2, 6) for transport in (
+        matches = plistlib.loads(api.CFDataCreate.call_args.args[1])
+        physical = [
+            {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
+            for usage in (2, 6) for transport in (
                 "USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI",
-            )},
-        )
+            )
+        ]
+        self.assertCountEqual(matches, physical + [
+            {
+                "DeviceUsagePage": 1, "DeviceUsage": usage, "Manufacturer": "pqrs.org",
+                "SerialNumber": f"pqrs.org:Karabiner-DriverKit-VirtualHID{kind}",
+            }
+            for usage, kind in ((2, "Pointing"), (6, "Keyboard"))
+        ])
 
 
 class LockTests(unittest.TestCase):

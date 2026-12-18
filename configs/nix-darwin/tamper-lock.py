@@ -239,12 +239,21 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
             if relevant and integer(value):
                 idle.input()
 
-        # Match physical mouse/keyboard collections only, not virtual devices or device-arrival events.
-        matching = plistlib.dumps([
+        criteria = [
             {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
             for usage in (2, 6)
             for transport in ("USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI")
-        ])
+        ]
+        # Match Karabiner's forwarded hardware input, without accepting virtual devices generally.
+        # The driver publishes fixed serial strings for these interfaces, independent of its version.
+        criteria += [
+            {
+                "DeviceUsagePage": 1, "DeviceUsage": usage, "Manufacturer": "pqrs.org",
+                "SerialNumber": f"pqrs.org:Karabiner-DriverKit-VirtualHID{kind}",
+            }
+            for usage, kind in ((2, "Pointing"), (6, "Keyboard"))
+        ]
+        matching = plistlib.dumps(criteria)
         with ExitStack() as cleanup:
             data = data_create(None, matching, len(matching))
             if not data:
