@@ -540,14 +540,23 @@ class AwayTests(unittest.TestCase):
                 self.assertEqual(self.marker.read_text(), "pending")
                 self.displays[self.virtual] = 6
 
+        input_delivered = False
+
         def run(*_args):
-            try:
+            nonlocal input_delivered
+            if not input_delivered:
                 self.assertTrue(entered.wait(2))
+                self.locked = None
                 self.idle.input()
+                self.lock.assert_not_called()
+                self.locked = False
+                input_delivered = True
+                return 3  # The next loop pass must retry without another HID event.
+            try:
                 self.lock.assert_called_once_with()
             finally:
                 proceed.set()
-            return 1  # Stop this fake run loop after the first return.
+            return 1
 
         self.display.set.side_effect = set_display
         self.on_pause = apply

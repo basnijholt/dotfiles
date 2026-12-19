@@ -151,11 +151,10 @@ class DisplayControl:
 
 
 class AwayIdle:
-    def __init__(self, seconds, display, marker, *, hardware, console, lock, fast_console=None):
+    def __init__(self, seconds, display, marker, *, hardware, console, lock):
         self.seconds, self.display, self.marker = seconds, display, marker
         self.hardware, self.console, self.lock = hardware, console, lock
-        self.fast_console = fast_console or console
-        # The trip path can do a short ownership check but never waits on display or hardware I/O.
+        # The trip path checks ownership without waiting on the display worker.
         self.gate = RLock()
         self.last_input = time.monotonic()
         self.protect = self.tripped = self.requested = self.stopped = False
@@ -173,8 +172,13 @@ class AwayIdle:
         with self.gate:
             if not self.tripped:
                 self.tripped, self.protect = True, False
+                self.retry_lock()
+
+    def retry_lock(self):
+        with self.gate:
+            if self.tripped and not self.requested:
                 try:
-                    if self.fast_console() is not None:
+                    if self.console() is not None:
                         self.lock()
                         self.requested = True  # A native return is not yet a lock confirmation.
                 except IO_ERRORS:
@@ -372,14 +376,16 @@ class AwayIdle:
     def finish(self):
         with self.gate:
             self.protect = False
-            tripped, requested = self.tripped, self.requested
+            tripped = self.tripped
         if tripped:
             intent = self.read_intent()
             if intent in OWE_LOCK:
                 self.record(OWE_LOCK[intent])
+        with self.gate:
+            requested = self.requested
+            self.tripped = self.requested = False  # The worker owns the durable obligation now.
         self.restore(requested=requested)
         with self.gate:
-            self.tripped = self.requested = False
             self.last_input = time.monotonic()
             self.was_locked = True  # Authentication need not deliver any observed HID value.
 
