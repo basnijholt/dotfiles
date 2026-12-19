@@ -428,6 +428,9 @@ def run_auto_away(seconds: int) -> None:
             finally:
                 idle.stop()
                 worker.submit(idle.finish).result()
+            if worker.submit(idle.lock_owed).result():
+                logging.warning("Automatic-away console lock still owed; launchd will retry")
+                raise SystemExit(1)
     except away["IO_ERRORS"] + (ValueError,):
         logging.warning("Automatic-away monitoring or recovery failed; launchd will retry")
         raise SystemExit(1) from None

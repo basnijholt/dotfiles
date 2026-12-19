@@ -48,7 +48,7 @@ in
       serviceConfig = {
         LimitLoadToSessionType = "Aqua";
         RunAtLoad = true;
-        # A missing Input Monitoring grant exits cleanly instead of retrying forever.
+        # A missing Input Monitoring grant exits cleanly unless the away guard still owes a lock.
         KeepAlive = if cfg.enable then true else { SuccessfulExit = false; };
         ThrottleInterval = 5;
         WorkingDirectory = homeDir;

@@ -693,6 +693,51 @@ class AwayTests(unittest.TestCase):
         cdll.return_value.IOHIDCheckAccess.assert_called_once_with(1)
         self.assertIn("Input Monitoring", logs.output[-1])
 
+    def test_denied_hid_retries_only_while_a_console_lock_is_owed(self):
+        self.marker = self.marker.parent / "Library/Application Support/tamper-lock-pending"
+        self.marker.parent.mkdir(parents=True)
+        self.marker.write_text("handoff")
+        self.away["DisplayControl"] = lambda: self.display
+        self.displays = {self.virtual: 6}
+        self.docked, self.locked = False, None
+
+        def ioreg(_argv, **_kwargs):
+            users = []
+            if self.locked is not None:
+                console = {
+                    "kCGSSessionOnConsoleKey": True,
+                    "kCGSSessionUserIDKey": tamper_lock.os.getuid(),
+                    "kCGSessionLoginDoneKey": True,
+                }
+                if self.locked:
+                    console["CGSSessionScreenIsLocked"] = True
+                users.append(console)
+            return plistlib.dumps({"IOConsoleUsers": users})
+
+        with (
+            patch.object(tamper_lock, "load_away", return_value=self.away),
+            patch.object(Path, "home", return_value=self.marker.parents[2]),
+            patch.object(tamper_lock, "request_screen_lock", self.lock),
+            patch.object(tamper_lock.ctypes, "CDLL") as cdll,
+            patch("subprocess.check_output", side_effect=ioreg),
+            self.assertLogs(level="WARNING"),
+        ):
+            check_access = cdll.return_value.IOHIDCheckAccess
+            check_access.return_value = 1
+            with self.assertRaises(SystemExit) as exit_:
+                tamper_lock.run_auto_away(600)
+            self.assertEqual(exit_.exception.code, 1)
+            self.assertEqual(self.marker.read_text(), "handoff")
+            self.lock.assert_not_called()
+            check_access.assert_called_once_with(1)
+
+            # Simulate launchd restarting once our own console is active, still without HID access.
+            self.locked = False
+            tamper_lock.run_auto_away(600)
+            self.lock.assert_called_once_with()
+            self.assertEqual(self.marker.read_text(), "deferred")
+            self.assertEqual(self.writes(), [])
+
     def test_observation_modes_never_load_handoff_or_touch_intent(self):
         for flag in ("--once", "--dry-run"):
             with (

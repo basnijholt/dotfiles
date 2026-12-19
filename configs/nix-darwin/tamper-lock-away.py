@@ -16,6 +16,7 @@ LOGGER = logging.getLogger(__name__)
 APP = "/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay"
 DELL = "DELL U4025QW"
 VIRTUAL = "Headless"
+LOCK_OWED = ("handoff", "pending")
 IO_ERRORS = (OSError, subprocess.SubprocessError, RuntimeError, AttributeError, C.ArgumentError)
 
 
@@ -291,16 +292,23 @@ class AwayIdle:
     def require_locked(self):
         require(self.console() is True, "own active console lock not confirmed")
 
-    def restore(self):
+    def read_intent(self):
         try:
-            intent = self.marker.read_text(encoding="ascii")
+            return self.marker.read_text(encoding="ascii")
         except FileNotFoundError:
-            return True
+            return None
         except (UnicodeError, IsADirectoryError):
-            intent = "unknown"
+            return "unknown"
 
+    def lock_owed(self):
+        return self.read_intent() in LOCK_OWED
+
+    def restore(self):
+        intent = self.read_intent()
+        if intent is None:
+            return True
         try:
-            needs_lock = intent in ("handoff", "pending")
+            needs_lock = intent in LOCK_OWED
             locked = self.console()
             if needs_lock and locked is False:
                 with self.gate:
