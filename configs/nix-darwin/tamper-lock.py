@@ -17,7 +17,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from xml.parsers.expat import ExpatError
 
-PHYSICAL_TRANSPORTS = ("USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI")
+EXTERNAL_TRANSPORTS = ("USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy")
+PHYSICAL_TRANSPORTS = (*EXTERNAL_TRANSPORTS, "FIFO", "SPI")
 KEYBOARD_MOUSE_USAGES = ((1, 2), (1, 6))
 AWAY_INPUT_USAGES = (*KEYBOARD_MOUSE_USAGES, (12, 1))  # Separate Consumer Control collections, e.g. media keys.
 
@@ -93,12 +94,7 @@ def read_attachments(class_name: str, matches: Callable[[dict], bool | None], *,
 
 
 def is_external_input(entry: dict) -> bool:
-    if entry.get("Built-In") or entry.get("Transport") not in (
-        "USB",
-        "Bluetooth",
-        "Bluetooth Low Energy",
-        "BluetoothLowEnergy",
-    ):
+    if entry.get("Built-In") or entry.get("Transport") not in EXTERNAL_TRANSPORTS:
         return False
     return has_input_usage(entry)
 
@@ -332,11 +328,7 @@ def run_physical_idle(idle: PhysicalIdle, *, away=False) -> None:
 
         @callback_type
         def on_value(_context, result, _sender, value):
-            if result or not value:
-                if away:
-                    idle.stop()
-                return
-            element = element_of(value)
+            element = None if result or not value else element_of(value)
             if not element:
                 if away:
                     idle.stop()

@@ -19,11 +19,7 @@ CONNECT_HEADLESS = VIRTUAL, True, "headless-on"
 DISCONNECT_DELL = DELL, False, "dell-off"
 
 
-class CommandNotStarted(RuntimeError):
-    pass
-
-
-class CommandRejected(RuntimeError):
+class CommandNotApplied(RuntimeError):
     pass
 
 
@@ -75,10 +71,10 @@ def command(*args, permit=lambda: None):
     try:
         return subprocess.check_output([APP, *args], **options)
     except (FileNotFoundError, PermissionError) as exc:
-        raise CommandNotStarted("could not launch BetterDisplay CLI") from exc
+        raise CommandNotApplied("could not launch BetterDisplay CLI") from exc
     except subprocess.CalledProcessError as exc:
         if exc.returncode > 0:
-            raise CommandRejected("BetterDisplay CLI rejected the command") from exc
+            raise CommandNotApplied("BetterDisplay CLI rejected the command") from exc
         raise  # Signal termination and timeouts do not establish whether a write was accepted.
 
 
@@ -141,7 +137,7 @@ class DisplayControl:
     def set_feature(self, kind, name, feature, permit):
         result = command("set", f"-objectType={kind}", f"-name={name}", feature, permit=permit)
         if result.strip() == b"Failed.":
-            raise CommandRejected("BetterDisplay CLI rejected the write")
+            raise CommandNotApplied("BetterDisplay CLI rejected the write")
         require(b"Failed." not in result)  # A mixed reply does not establish whether the write applied.
 
     def acquire(self):
@@ -270,9 +266,9 @@ class AwayIdle:
 
         try:
             self.display.set_connected(name, on, prepare)
-        except (CommandNotStarted, CommandRejected):
+        except CommandNotApplied:
             self.trip()
-            self.settle_change(pending)  # Neither case has an outstanding write, independent of the layout.
+            self.settle_change(pending)  # There is no outstanding write, independent of the layout.
             raise
         current = self.wait_for(old, new)
         if name == VIRTUAL:
