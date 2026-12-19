@@ -66,8 +66,10 @@ A failed check means the feature is not suitable for unattended use on that setu
 
 **Recovery:** `~/Library/Application Support/tamper-lock-pending` is recovery intent, not a preference; do not delete it to dismiss an error.
 A graceful agent stop cancels the handoff and requests an immediate lock if input protection was armed.
-With the opt-in still enabled, a restart attempts immediate lock and retries restoration before even checking Input Monitoring.
-If the agent cannot restore, check `~/Library/Logs/tamper-lock.log`, ensure BetterDisplay is available and the Dell can be reached, and let the agent retry while the console is locked.
+With the opt-in still enabled, a restart recovers before checking Input Monitoring and requests an immediate lock if none was confirmed for the interrupted handoff.
+If the Dell or BetterDisplay is unavailable after a confirmed lock, the agent keeps recovery intent but does not repeatedly relock you after you authenticate.
+To resume recovery, redock or restore BetterDisplay access, then lock the console normally so the agent can request and verify a fresh immediate lock before making display changes.
+Check `~/Library/Logs/tamper-lock.log` if it still cannot restore.
 It will not reconnect the Dell without positive active-console lock confirmation or turn `Headless` off without a verified usable Dell.
 It verifies the Dell is main before clearing recovery intent, explicitly selecting it if opening the lid left the built-in panel main.
 If a handoff command might still be in flight, the guard keeps recovery intent and waits for the transition before attempting to reverse it.

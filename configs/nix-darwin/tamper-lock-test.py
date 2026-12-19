@@ -504,6 +504,36 @@ class AwayTests(unittest.TestCase):
         self.assertEqual(self.mutations(), [])
         self.lock.assert_not_called()
 
+    def test_deadline_probe_failure_locks_without_changing_displays(self):
+        baseline = self.state
+        for failure in ("hardware", "assertion", "topology", "slow probe"):
+            with self.subTest(failure=failure):
+                self.clock.return_value = 0
+                self.state, self.locked = baseline, False
+                self.idle = self.new_guard()
+                self.display.topology.side_effect = self.topology
+                self.display.reset_mock()
+                self.lock.reset_mock()
+                self.tick(585)
+                self.assertTrue(self.assertion)
+                if failure == "hardware":
+                    self.state = replace(baseline, ac_connected=False)
+                elif failure == "assertion":
+                    self.assertion = False
+                elif failure == "topology":
+                    self.display.topology.side_effect = RuntimeError("fake probe failure")
+                else:
+                    def fail_at_deadline():
+                        self.clock.return_value = 600
+                        return None
+
+                    self.idle.hardware = fail_at_deadline
+                self.tick(599 if failure == "slow probe" else 600)
+                self.lock.assert_called_once_with()
+                self.assertFalse(self.assertion)
+                self.assertFalse(self.marker.exists())
+                self.assertEqual(self.mutations(), [])
+
     def test_consumer_control_through_hid_cancels_preflight_then_locks_on_armed_return(self):
         api = fake_hid(self)
 
@@ -626,6 +656,40 @@ class AwayTests(unittest.TestCase):
                 self.idle.restore()
                 self.assertEqual(self.displays, {self.dell: 5})
                 self.assertFalse(self.marker.exists())
+
+    def test_definitive_cli_failure_restores_without_locking_on_restart(self):
+        away = tamper_lock.load_away()
+        self.enterContext(patch.object(tamper_lock, "load_away", return_value=away))
+        cli = away["DisplayControl"]()
+        failures = (b"Failed.", subprocess.CalledProcessError(1, "fake"), FileNotFoundError("fake"))
+        for index, failure in enumerate(failures):
+            with self.subTest(failure=type(failure).__name__):
+                self.marker = self.marker.with_name(f"pending-cli-{index}")
+                self.clock.return_value = 0
+                self.locked = False
+                self.displays = {self.dell: 5}
+                self.idle = self.new_guard()
+
+                def reply(argv, *, failure=failure, **_kwargs):
+                    if argv[0] == "/usr/bin/pgrep":
+                        return b""
+                    self.assertEqual(argv[1], "set")
+                    self.assertTrue((self.marker / "headless-on").is_dir())
+                    if isinstance(failure, Exception):
+                        raise failure
+                    return failure
+
+                self.display.set_connected.side_effect = cli.set_connected
+                self.tick(585)
+                with patch("subprocess.check_output", side_effect=reply), patch.object(tamper_lock.time, "sleep"):
+                    self.tick(600)
+                self.assertTrue(self.locked)
+                self.assertFalse(self.assertion)
+                self.assertFalse(self.marker.exists())
+                self.locked = False
+                self.lock.reset_mock()
+                self.new_guard().restore()
+                self.lock.assert_not_called()
 
     def test_unsubmitted_handoff_does_not_cause_repeated_recovery_locks(self):
         for entry, expected in (
@@ -770,6 +834,74 @@ class AwayTests(unittest.TestCase):
         self.new_guard().restore()
         self.assertEqual(self.displays, {self.dell: 5})
         self.assertFalse(self.marker.exists())
+
+    def test_undocking_can_wait_for_a_locked_console_after_authentication(self):
+        self.handoff()
+        self.state = replace(self.state, lid_closed=False, external_displays=frozenset())
+        self.displays["Built-in"] = 7
+
+        def absent(_name, _on, permit):
+            permit()
+            raise RuntimeError("Dell absent")
+
+        self.display.set_connected.side_effect = absent
+        with self.assertRaises(RuntimeError):
+            self.tick(601)
+        self.assertTrue(self.locked)
+        self.assertTrue(self.marker.is_dir())
+        self.assertFalse(self.assertion)
+
+        self.locked = False
+        self.lock.reset_mock()
+        self.display.set_connected.reset_mock()
+        for _ in range(2):
+            self.assertFalse(self.new_guard().restore())
+        self.lock.assert_not_called()
+        self.display.set_connected.assert_not_called()
+        self.assertTrue(self.marker.is_dir())
+
+        restarted = self.new_guard()
+        away = tamper_lock.load_away()
+        away["AwayIdle"] = lambda *_args, **_kwargs: restarted
+
+        def redock(_delay):
+            self.assertFalse(self.locked)
+            self.lock.assert_not_called()
+            self.display.set_connected.side_effect = self.connect
+            self.locked = True  # The user redocks and locks normally.
+
+        def monitor(*_args, **_kwargs):
+            self.assertFalse(self.marker.exists())
+
+        with (
+            patch.object(tamper_lock, "load_away", return_value=away),
+            patch.object(tamper_lock, "run_physical_idle", side_effect=monitor) as hid,
+            patch.object(tamper_lock.time, "sleep", side_effect=redock) as wait,
+        ):
+            tamper_lock.run_auto_away(600)
+        wait.assert_called_once()
+        hid.assert_called_once()
+        self.lock.assert_called_once_with()
+        self.assertEqual(self.displays, {self.dell: 5, "Built-in": 7})
+        self.assertFalse(self.marker.exists())
+
+    def test_failed_hotplug_open_trips_away_even_with_other_hid_devices(self):
+        api = fake_hid(self)
+        api.CFSetGetCount.return_value = 2
+        self.handoff()
+
+        def run_loop(*_args):
+            callback = api.IOHIDManagerRegisterDeviceMatchingCallback.call_args.args[1]
+            callback(None, 0, None, 1)
+            self.lock.assert_not_called()
+            callback(None, -536870203, None, 2)  # kIOReturnExclusiveAccess for a newly matched keyboard.
+            self.lock.assert_called_once_with()
+            return 3
+
+        api.CFRunLoopRunInMode.side_effect = run_loop
+        with patch.object(self.idle, "tick"), self.assertRaisesRegex(RuntimeError, "HID monitoring stopped"):
+            tamper_lock.run_physical_idle(self.idle, away=True)
+        self.assertTrue(self.idle.stopped)
 
     def test_lid_open_recovery_verifies_dell_is_main(self):
         self.handoff()
@@ -919,6 +1051,7 @@ class HIDTests(unittest.TestCase):
             api.IOHIDManagerCreate.return_value,
             api.CFPropertyListCreateWithData.return_value,
         )
+        api.IOHIDManagerRegisterDeviceMatchingCallback.assert_not_called()
         matches = plistlib.loads(api.CFDataCreate.call_args.args[1])
         self.assertCountEqual(
             matches,

@@ -374,6 +374,17 @@ def run_physical_idle(idle: PhysicalIdle, *, away=False) -> None:
             cleanup.callback(release, manager)
             match(manager, matches)
             register(manager, on_value, None)  # Keep the callback alive through the run loop.
+            if away:
+
+                @callback_type
+                def on_device(_context, result, _sender, device):
+                    # A hotplugged device can fail to open while other matches are still usable.
+                    if result or not device:
+                        idle.stop()
+
+                bind(hid, "IOHIDManagerRegisterDeviceMatchingCallback", None, ptr, callback_type, ptr)(
+                    manager, on_device, None
+                )
             schedule(manager, current_loop, mode)
             cleanup.callback(unschedule, manager, current_loop, mode)
             open_result = open_manager(manager, 0)  # Observe only; do not seize devices.
@@ -427,7 +438,9 @@ def run_auto_away(seconds: int) -> None:
 
     previous = signal.signal(signal.SIGTERM, terminate)
     try:
-        idle.restore()  # Do not even check Input Monitoring until durable intent has been resolved.
+        # Do not check Input Monitoring or resume handoffs while recovery is pending.
+        while not idle.stopped and not idle.restore():
+            time.sleep(5)  # A previously protected console can be used normally until locked again.
         try:
             if not idle.stopped:
                 run_physical_idle(idle, away=True)

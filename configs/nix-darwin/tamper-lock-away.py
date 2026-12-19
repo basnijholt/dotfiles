@@ -18,6 +18,14 @@ CONNECT_HEADLESS = VIRTUAL, True, "headless-on"
 DISCONNECT_DELL = DELL, False, "dell-off"
 
 
+class CommandNotStarted(RuntimeError):
+    pass
+
+
+class CommandRejected(RuntimeError):
+    pass
+
+
 def require(condition):
     if not condition:
         raise RuntimeError("away safety check failed")
@@ -53,7 +61,14 @@ def command(*args, permit=lambda: None):
     options = {"timeout": 2, "stderr": subprocess.DEVNULL, "stdin": subprocess.DEVNULL}
     subprocess.check_output(["/usr/bin/pgrep", "-qx", "-u", str(os.getuid()), "BetterDisplay"], **options)
     permit()
-    return subprocess.check_output([APP, *args], **options)
+    try:
+        return subprocess.check_output([APP, *args], **options)
+    except (FileNotFoundError, PermissionError) as exc:
+        raise CommandNotStarted("could not launch BetterDisplay CLI") from exc
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode > 0:
+            raise CommandRejected("BetterDisplay CLI rejected the command") from exc
+        raise  # Signal termination and timeouts do not establish whether a write was accepted.
 
 
 def connected_displays(output):
@@ -114,7 +129,9 @@ class DisplayControl:
 
     def set_feature(self, kind, name, feature, permit):
         result = command("set", f"-objectType={kind}", f"-name={name}", feature, permit=permit)
-        require(b"Failed." not in result)  # A CLI failure need not be a nonzero exit status.
+        if result.strip() == b"Failed.":
+            raise CommandRejected("BetterDisplay CLI rejected the write")
+        require(b"Failed." not in result)  # A mixed reply does not establish whether the write applied.
 
     def acquire(self):
         self.io = C.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
@@ -188,6 +205,14 @@ class AwayIdle:
     def permit_handoff(self):
         require(not self.tripped and not self.stopped and self.last_input == self.attempt)
 
+    def deadline_reached(self):
+        return (
+            self.baseline is not None
+            and not self.stopped
+            and self.last_input == self.attempt
+            and time.monotonic() - self.attempt >= self.seconds
+        )
+
     def check(self):
         self.permit_handoff()
         # DCP, HID and Thunderbolt entries are physical probes, never replaced by a new sample mid-handoff.
@@ -228,7 +253,17 @@ class AwayIdle:
                 self.settle_change(pending)
                 raise
 
-        self.display.set_connected(name, on, prepare)
+        try:
+            self.display.set_connected(name, on, prepare)
+        except CommandNotStarted:
+            self.settle_change(pending)
+            raise
+        except CommandRejected:
+            self.trip()
+            active, _ = self.display.topology()
+            if active == old and self.display.virtual_connected() == (VIRTUAL in old):
+                self.settle_change(pending)
+            raise
         current = self.wait_for(old, new)
         if name == VIRTUAL:
             require(self.display.virtual_connected())
@@ -240,7 +275,6 @@ class AwayIdle:
         require(self.display.topology() == (normal, DELL) and not self.display.virtual_connected())
         self.check()
         self.marker.mkdir(mode=0o700)
-        self.armed = True
         sync_directory(self.marker.parent)
         self.check()
         both = self.change_display(CONNECT_HEADLESS, normal, {DELL: self.dell, VIRTUAL: None})
@@ -262,14 +296,20 @@ class AwayIdle:
             return main
         return None
 
-    def restore(self):
+    def restore(self) -> bool:
         try:
             self.marker.stat()
         except FileNotFoundError:
-            return
+            return True
+        confirmed = self.marker / "lock-confirmed"
+        # A durable receipt prevents launchd from relocking an authenticated user on every failed retry.
+        if confirmed.is_dir() and self.console() is not True:
+            return False
         # No display sleep fallback: only an affirmative own active-console lock permits restoration.
         self.lock()
         wait_for_recovery(lambda: self.console() is True)
+        confirmed.mkdir(mode=0o700, exist_ok=True)
+        sync_directory(self.marker)
         pending = {path.name: path for path in self.marker.iterdir()}
         for name, on, entry in (CONNECT_HEADLESS, DISCONNECT_DELL):
             if entry in pending:
@@ -290,9 +330,11 @@ class AwayIdle:
             # Opening the lid can keep the built-in panel main after Headless is retired.
             self.display.set_dell_main(self.require_locked)
             wait_for_recovery(lambda: self.physical_main() == DELL)
+        confirmed.rmdir()
         self.marker.rmdir()
-        self.locked, self.armed, self.tripped = True, False, False
+        self.locked = True
         LOGGER.info("Restored physical display after console lock")
+        return True
 
     def cancel(self):
         self.baseline = None
@@ -303,7 +345,8 @@ class AwayIdle:
         try:
             self.cancel()
         finally:
-            self.restore()
+            if self.restore() and self.armed:
+                self.locked, self.armed, self.tripped = True, False, False
 
     def tick(self):
         try:
@@ -313,6 +356,13 @@ class AwayIdle:
                 self.permit_handoff()
                 return
 
+            if self.baseline is not None:
+                self.armed = self.deadline_reached()  # Protect the deadline before making any more probes.
+                self.check()
+                if self.armed:
+                    self.handoff()
+                return
+
             locked = self.console()
             if locked is False and self.locked is True:
                 self.last_input = time.monotonic()
@@ -320,11 +370,7 @@ class AwayIdle:
                 self.locked = locked
             epoch = self.last_input
             remaining = self.seconds - (time.monotonic() - epoch)
-            if self.baseline is not None:
-                self.check()
-                if remaining <= 0:
-                    self.handoff()
-            elif locked is False and self.attempt != epoch and 0 < remaining <= 15 and not self.stopped:
+            if locked is False and self.attempt != epoch and 0 < remaining <= 15 and not self.stopped:
                 self.attempt = epoch
                 state = self.hardware()
                 require(state is not None)
@@ -337,7 +383,8 @@ class AwayIdle:
                 self.baseline, self.dell = state, normal[DELL]
                 self.check()
         except IO_ERRORS:
-            if self.armed:
+            if self.armed or self.deadline_reached():  # A probe begun before the deadline can fail after it.
+                self.armed = True
                 self.finish()
             else:
                 self.cancel()
