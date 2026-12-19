@@ -210,7 +210,7 @@ class AwayIdle:
 
     def settle_change(self, pending):
         pending.rmdir()
-        sync_directory(self.marker)  # Make the observed completion durable before an inverse command.
+        sync_directory(self.marker)  # Make removal durable before any inverse command.
 
     def change_display(self, change, old, new):
         name, on, entry = change
@@ -220,11 +220,12 @@ class AwayIdle:
             # Journal just before dispatch, after checking that BetterDisplay is running.
             self.permit_handoff()
             pending.mkdir(mode=0o700)
-            sync_directory(self.marker)
             try:
+                sync_directory(self.marker)
                 self.permit_handoff()
-            except RuntimeError:
-                self.settle_change(pending)  # No CLI invocation yet.
+            except (OSError, RuntimeError):
+                # The CLI cannot be invoked until prepare returns successfully.
+                self.settle_change(pending)
                 raise
 
         self.display.set_connected(name, on, prepare)

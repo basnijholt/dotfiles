@@ -627,6 +627,36 @@ class AwayTests(unittest.TestCase):
                 self.assertEqual(self.displays, {self.dell: 5})
                 self.assertFalse(self.marker.exists())
 
+    def test_unsubmitted_handoff_does_not_cause_repeated_recovery_locks(self):
+        for entry, expected in (
+            ("headless-on", [(self.virtual, True)]),
+            ("dell-off", [(self.virtual, True), (self.dell, False), (self.virtual, False)]),
+        ):
+            with self.subTest(entry=entry):
+                self.marker = self.marker.with_name(f"pending-{entry}")
+                self.clock.return_value = 0
+                self.locked = False
+                self.idle = self.new_guard()
+                self.display.reset_mock()
+
+                def fsync(_fd, entry=entry):
+                    if (self.marker / entry).is_dir():
+                        raise OSError("fake journal sync failure before CLI invocation")
+
+                self.tick(585)
+                with patch("os.fsync", side_effect=fsync), patch.object(tamper_lock.time, "sleep"):
+                    self.tick(600)
+                self.assertTrue(self.locked)
+                self.assertFalse(self.assertion)
+                self.assertEqual(self.displays, {self.dell: 5})
+                self.assertEqual(self.mutations(), expected)
+                self.assertFalse(self.marker.exists())
+
+                self.locked = False  # The user authenticates before the agent is restarted.
+                self.lock.reset_mock()
+                self.new_guard().restore()
+                self.lock.assert_not_called()
+
     def test_sigterm_during_handoff_locks_immediately_and_cancels_dell_disconnect(self):
         entered, proceed = Event(), Event()
         away = tamper_lock.load_away()
