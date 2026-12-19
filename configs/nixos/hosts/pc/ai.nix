@@ -15,6 +15,25 @@ let
   atomicInkling = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Inkling-2-Mini-GGUF/snapshots/309509848b3151419aa26d069eb03db57fd29a00";
   atomicQwen4Uncensored = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Qwen4-35B-A3B-Uncensored-GGUF/snapshots/220263cd4e7087d6f95292b1facd6445b2326a07";
   museGlimmer = "/home/basnijholt/.cache/huggingface/hub/models--unsloth--Muse-Glimmer-1.5-30B-GGUF/snapshots/2dd5a0f81302c37277e463196ef0f0fe71d331ee";
+  # Indent interpolated lines to match the rendered YAML command block.
+  museGlimmerCmd = builtins.replaceStrings [ "\n" ] [ "\n      " ] ''
+    ${pkgs.llama-cpp}/bin/llama-server
+    --model ${museGlimmer}/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf
+    --mmproj ${museGlimmer}/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf
+    --port ''${PORT}
+    --ctx-size 262144
+    --fit on
+    --fit-target 3072,4096
+    --parallel 1
+    --batch-size 2048
+    --ubatch-size 512
+    --flash-attn on
+    --split-mode layer
+    --temp 1.0
+    --top-p 0.95
+    --top-k 64
+    --min-p 0.0
+    --jinja'';
 in
 {
   imports = [
@@ -67,23 +86,17 @@ in
         name: "Muse Glimmer 1.5 30B · llama.cpp"
         description: "UD-Q4_K_XL GGUF with vision and 256K context."
         cmd: |
-          ${pkgs.llama-cpp}/bin/llama-server
-          --model ${museGlimmer}/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf
-          --mmproj ${museGlimmer}/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf
-          --port ''${PORT}
-          --ctx-size 262144
-          --fit on
-          --fit-target 3072,4096
-          --parallel 1
-          --batch-size 2048
-          --ubatch-size 512
-          --flash-attn on
-          --split-mode layer
-          --temp 1.0
-          --top-p 0.95
-          --top-k 64
-          --min-p 0.0
-          --jinja
+          ${museGlimmerCmd}
+
+      # Also download dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf at the same revision.
+      "muse-glimmer:1.5-30b-dflash2":
+        name: "Muse Glimmer 1.5 30B · llama.cpp DFlash2 (experimental)"
+        description: "DFlash2 variant of Muse Glimmer for A/B testing."
+        cmd: |
+          ${museGlimmerCmd}
+          --spec-draft-model ${museGlimmer}/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf
+          --spec-type draft-dflash2
+          --spec-draft-n-max 7
 
       # Released 2026-12-03. Qwen4 35B-A3B MoE (3B active, 1M native context,
       # vision, 20B n-gram engram, embedded MTP).
