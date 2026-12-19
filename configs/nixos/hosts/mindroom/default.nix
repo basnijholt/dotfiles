@@ -1,5 +1,8 @@
 { lib, pkgs, ... }:
 
+let
+  requestLogs = "/home/basnijholt/.mindroom-chat/mindroom_data/logs/llm_requests";
+in
 {
   imports = [
     # Optional modules (Tier 2)
@@ -179,6 +182,51 @@
       OnUnitActiveSec = "15min";
     };
   };
+
+  # Finals are published atomically by the logger and are never edited in place.
+  systemd.services.mindroom-request-archive = {
+    description = "Archive finalized request logs onto the replicated guest rootfs";
+    path = [
+      pkgs.coreutils
+      pkgs.diffutils
+      pkgs.rsync
+    ];
+    startAt = "*-*-* 00:45:00";
+    unitConfig = {
+      ConditionPathIsMountPoint = requestLogs;
+      ConditionPathIsSymbolicLink = "!${requestLogs}";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      User = "basnijholt";
+      Group = "users";
+      WorkingDirectory = requestLogs;
+      StateDirectory = "mindroom-request-archives";
+      StateDirectoryMode = "0700";
+      UMask = "0077";
+    };
+    script = ''
+      failed=0
+      for src in ./llm-requests-*.jsonl.zst; do
+        [[ "$src" =~ ^\./llm-requests-[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl\.zst$ && ! -L "$src" && -f "$src" ]] || continue
+        dest="$STATE_DIRECTORY/''${src##*/}"
+        # Rsync publishes via rename; pass the state directory, not a possibly conflicting name.
+        # GNU ln -sTf atomically replaces the scratch file only after verification and sync.
+        if rsync --ignore-existing --no-dirs --perms --chmod=F600 -- "$src" "$STATE_DIRECTORY/" &&
+          [[ ! -L "$dest" && -f "$dest" && $(stat -c %a -- "$dest") == 600 ]] &&
+          cmp -s -- "$src" "$dest" &&
+          sync -- "$dest" "$STATE_DIRECTORY" &&
+          ln -sTf -- "$dest" "$src"; then
+          continue
+        fi
+        echo "Could not safely archive $src; leaving it in scratch" >&2
+        failed=1
+      done
+      exit "$failed"
+    '';
+  };
+
+  systemd.timers.mindroom-request-archive.timerConfig.Persistent = true;
 
   # libstdc++.so.6 for Python packages (numpy, qdrant-client, chromadb)
   # that link against it. Without this, uv run / pytest fail with import errors.

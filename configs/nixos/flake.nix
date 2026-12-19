@@ -117,6 +117,15 @@
           ./hosts/pc/disko.nix
           ./hosts/pc/default.nix
           ./hosts/pc/hardware-configuration.nix
+          {
+            options.local.pcScratch = {
+              tmp = lib.mkEnableOption "the provisioned pc /tmp scratch dataset at boot";
+              mindroom = lib.mkEnableOption "the provisioned host scratch for mindroom /tmp and llm_requests";
+            };
+
+            # Guest-only cutover in SCRATCH.md; the host /tmp gate stays off.
+            config.local.pcScratch.mindroom = true;
+          }
         ];
 
         # Local-only variant for `nixos-anywhere --vm-test`: the test harness
