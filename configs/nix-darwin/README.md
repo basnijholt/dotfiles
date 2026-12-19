@@ -68,7 +68,9 @@ A failed check means the feature is not suitable for unattended use on that setu
 Once the idle deadline is reached, a return or interruption requests an immediate native lock.
 A restart with the opt-in enabled tries to recover before checking Input Monitoring.
 The guard makes display changes only after confirming a lock on your active console, verifies that the Dell is usable before turning off `Headless`, and verifies the Dell is main before clearing intent.
-If the Dell or BetterDisplay is unavailable, authenticate normally; the guard leaves the intent in place without rearming the idle lock or repeatedly relocking you.
+Until it observes a genuine lock, the running guard keeps the obligation and retries when your active Aqua console is ready.
+If the Dell or BetterDisplay is unavailable after a confirmed lock, authenticate normally; the intent blocks new handoffs without forcing another recovery lock.
+The ordinary physical-idle lock still applies on return after a fresh 600-second interval.
 Restore the dock or BetterDisplay and lock the console normally to retry, restarting the LaunchAgent while locked if it exited for lack of Input Monitoring.
 Check `~/Library/Logs/tamper-lock.log` for the reason if recovery is deferred.
 If a BetterDisplay write may have been dispatched but its effect was not confirmed, the guard does not reverse or replay it and the log asks for supervised recovery.

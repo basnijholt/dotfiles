@@ -558,7 +558,7 @@ class AwayTests(unittest.TestCase):
         self.assertEqual(self.writes(), [(self.virtual, "-connected=on"), (self.virtual, "-connected=off")])
         self.assertFalse(self.marker.exists())
 
-    def test_dock_removal_locks_and_defers_without_rearming_after_authentication(self):
+    def test_dock_removal_defers_handoff_but_keeps_the_ordinary_idle_lock(self):
         def undock(now):
             if now == 601:
                 self.assertEqual(self.displays, {self.virtual: 6})
@@ -576,16 +576,26 @@ class AwayTests(unittest.TestCase):
 
         self.locked = False
         self.tick(700)
+        with patch.object(self.idle, "guard") as guard:
+            self.tick(1285)
+        guard.assert_not_called()
+        self.lock.assert_called_once_with()
         self.tick(1300)
+        self.idle.input()
+        self.idle.input()
+        self.assertEqual(self.lock.call_count, 2)  # Only the first input after a fresh 600 seconds.
+        self.tick(1301)
+        self.locked = False
+        self.tick(1302)
         self.idle.input()
         self.idle = self.new_guard()
         self.idle.finish()
-        self.lock.assert_called_once_with()
+        self.assertEqual(self.lock.call_count, 2)
         self.assertEqual(len(self.writes()), 2)
 
         self.docked, self.locked = True, True  # Redock and lock manually.
-        self.tick(1301)
-        self.lock.assert_called_once_with()
+        self.tick(1303)
+        self.assertEqual(self.lock.call_count, 2)
         self.assertEqual(self.displays, {self.dell: 5, "Built-in": 7})
         self.assertEqual(self.main, self.dell)
         self.assertFalse(self.marker.exists())
@@ -622,26 +632,37 @@ class AwayTests(unittest.TestCase):
         self.assertEqual(self.writes(), [(self.virtual, "-connected=on")])
         self.lock.assert_called_once_with()
 
-    def test_restart_does_not_reverse_an_unobserved_write(self):
+    def test_unobserved_write_still_requires_lock_but_is_never_replayed(self):
         self.marker.write_text("pending")
+        self.locked = None  # Aqua has not presented our own active console yet.
         self.idle.finish()
+        self.lock.assert_not_called()
+        self.assertEqual(self.marker.read_text(), "pending")
+
+        self.locked = False
+        self.tick(601)
+        self.lock.assert_called_once_with()
+        self.assertEqual(self.marker.read_text(), "supervised")
+        self.locked = False  # Authentication after a confirmed lock does not renew the obligation.
+        self.tick(602)
+        self.new_guard().finish()
         self.lock.assert_called_once_with()
         self.assertEqual(self.writes(), [])
-        self.assertEqual(self.marker.read_text(), "supervised")
 
-    def test_restore_requires_fresh_console_lock_and_an_observed_usable_dell(self):
+    def test_unconfirmed_lock_retries_but_headless_stays_on_until_dell_is_usable(self):
         self.marker.write_text("handoff")
         self.displays = {self.virtual: 6}
-        self.lock.side_effect = None
-        self.locked = None
+        confirmed = self.lock.side_effect
+        self.lock.side_effect = None  # The native request returns without a positively locked console.
         self.idle.finish()
         self.lock.assert_called_once_with()
         self.assertEqual(self.writes(), [])
-        self.assertEqual(self.marker.read_text(), "deferred")
+        self.assertEqual(self.marker.read_text(), "handoff")
 
-        self.locked = True
+        self.lock.side_effect = confirmed
         self.display.set.side_effect = lambda _name, _feature, permit: permit()
         self.tick(601)
+        self.assertEqual(self.lock.call_count, 2)
         self.assertEqual(self.writes(), [(self.dell, "-connected=on")])
         self.assertEqual(self.marker.read_text(), "supervised")
         self.assertEqual(self.displays, {self.virtual: 6})

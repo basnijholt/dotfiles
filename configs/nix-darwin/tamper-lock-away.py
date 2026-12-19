@@ -299,15 +299,26 @@ class AwayIdle:
         except (UnicodeError, IsADirectoryError):
             intent = "unknown"
 
-        self.protect = False
         try:
-            if intent in ("handoff", "pending"):
-                self.trip()  # No duplicate request if the HID callback already tripped the guard.
+            needs_lock = intent in ("handoff", "pending")
+            locked = self.console()
+            if needs_lock and locked is False:
+                with self.gate:
+                    self.protect = False
+                    if not self.tripped:  # HID may already have requested this lock.
+                        self.lock()
+                locked = wait_for(lambda: self.console() is True)
+            if locked is True:
+                with self.gate:
+                    self.protect = False
+                    self.was_locked = True
+            if needs_lock:
+                if locked is not True:
+                    return False  # Keep the obligation when Aqua is not ready.
                 intent = "deferred" if intent == "handoff" else "supervised"
                 self.record(intent)
-                wait_for(lambda: self.console() is True)
             require(intent == "deferred", "supervised recovery required; see the nix-darwin README")
-            if self.console() is not True:
+            if locked is not True:
                 return False
 
             def usable_dell():
@@ -347,7 +358,8 @@ class AwayIdle:
                 self.was_locked = True  # Authentication need not deliver any observed HID value.
 
     def tick(self):
-        if not self.stopped and not self.tripped and self.restore():
+        if not self.stopped and not self.tripped:
+            can_handoff = self.restore()
             locked = self.console()
             with self.gate:
                 if locked is False and self.was_locked:
@@ -357,7 +369,7 @@ class AwayIdle:
                 self.protect = locked is False and not self.stopped and not self.tripped
                 epoch = self.last_input
             remaining = self.seconds - (time.monotonic() - epoch)
-            if self.protect and self.attempt != epoch and 0 < remaining <= 15:
+            if can_handoff and self.protect and self.attempt != epoch and 0 < remaining <= 15:
                 self.attempt = epoch
                 self.guard(epoch)
         if self.tripped:
