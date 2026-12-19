@@ -3,14 +3,24 @@
 import argparse
 import ctypes
 import logging
+import os
 import plistlib
+import runpy
+import signal
 import subprocess
 import sys
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from xml.parsers.expat import ExpatError
+
+EXTERNAL_TRANSPORTS = ("USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy")
+PHYSICAL_TRANSPORTS = (*EXTERNAL_TRANSPORTS, "FIFO", "SPI")
+KEYBOARD_MOUSE_USAGES = ((1, 2), (1, 6))
+AWAY_INPUT_USAGES = (*KEYBOARD_MOUSE_USAGES, (12, 1))  # Separate Consumer Control collections, e.g. media keys.
 
 ATTACHMENT_REASONS = {
     "external_displays": "external display attached",
@@ -31,10 +41,12 @@ class HardwareState:
     pending_startup_attachment: str | None = field(default=None, repr=False)
 
 
-def read_ioreg(*args):
+def read_ioreg(*args, timeout=5):
     try:
         output = subprocess.check_output(
-            ["/usr/sbin/ioreg", *args, "-d", "1", "-a"], stderr=subprocess.DEVNULL, timeout=5,
+            ["/usr/sbin/ioreg", *args, "-d", "1", "-a"],
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
         )
         # A successful class query may emit no plist at all when the class has no instances.
         return [] if not output and "-c" in args else plistlib.loads(output)
@@ -60,15 +72,18 @@ def parse_first_bool(entries, key: str) -> bool | None:
     return None
 
 
-def read_attachments(class_name: str, matches: Callable[[dict], bool]) -> frozenset[int] | None:
-    entries = read_ioreg("-r", "-c", class_name)
+def read_attachments(class_name: str, matches: Callable[[dict], bool | None], *, timeout=5) -> frozenset[int] | None:
+    entries = read_ioreg("-r", "-c", class_name, timeout=timeout)
     if not isinstance(entries, list):
         return None
     attached = set()
     for entry in entries:
         if not isinstance(entry, dict):
             return None
-        if matches(entry):
+        matched = matches(entry)
+        if matched is None:
+            return None
+        if matched:
             entry_id = entry.get("IORegistryEntryID")
             if type(entry_id) is not int:
                 return None
@@ -77,14 +92,18 @@ def read_attachments(class_name: str, matches: Callable[[dict], bool]) -> frozen
 
 
 def is_external_input(entry: dict) -> bool:
-    if entry.get("Built-In") or entry.get("Transport") not in ("USB", "Bluetooth", "Bluetooth Low Energy", "BluetoothLowEnergy"):
+    if entry.get("Built-In") or entry.get("Transport") not in EXTERNAL_TRANSPORTS:
         return False
-    # Generic Desktop usage 2 is a mouse and 6 is a keyboard; composite interfaces can list either in usage pairs.
-    if entry.get("PrimaryUsagePage") == 1 and entry.get("PrimaryUsage") in (2, 6):
+    return has_input_usage(entry)
+
+
+def has_input_usage(entry: dict, usages=KEYBOARD_MOUSE_USAGES) -> bool:
+    # Composite interfaces can list a matching collection in the usage pairs instead of the primary usage.
+    if (entry.get("PrimaryUsagePage"), entry.get("PrimaryUsage")) in usages:
         return True
     pairs = entry.get("DeviceUsagePairs")
     return isinstance(pairs, list) and any(
-        isinstance(pair, dict) and pair.get("DeviceUsagePage") == 1 and pair.get("DeviceUsage") in (2, 6)
+        isinstance(pair, dict) and (pair.get("DeviceUsagePage"), pair.get("DeviceUsage")) in usages
         for pair in pairs
     )
 
@@ -92,6 +111,22 @@ def is_external_input(entry: dict) -> bool:
 def is_external_switch(entry: dict) -> bool:
     route = entry.get("Route String")
     return type(route) is int and route > 0  # Route zero is the host controller.
+
+
+def read_active_console_lock() -> bool | None:
+    root = read_ioreg("-n", "Root", timeout=1)
+    users = root.get("IOConsoleUsers") if isinstance(root, dict) else None
+    if not isinstance(users, list) or not all(isinstance(user, dict) for user in users):
+        return None
+    active = [user for user in users if user.get("kCGSSessionOnConsoleKey") is True]
+    if len(active) != 1:
+        return None
+    user = active[0]
+    if user.get("kCGSSessionUserIDKey") != os.getuid() or user.get("kCGSessionLoginDoneKey") is not True:
+        return None
+    # The lock flag can be absent in an otherwise positively identified unlocked session.
+    locked = user.get("CGSSessionScreenIsLocked", False)
+    return locked if isinstance(locked, bool) else None
 
 
 def read_hardware_state() -> HardwareState:
@@ -103,6 +138,35 @@ def read_hardware_state() -> HardwareState:
         thunderbolt_docks=read_attachments("IOThunderboltSwitch", is_external_switch),
         screen_locked=parse_screen_locked(read_ioreg("-n", "Root")),
     )
+
+
+def read_away_hardware() -> HardwareState | None:
+    def display(entry):
+        location = entry.get("Location")
+        return location == "External" if location in ("External", "Embedded", "Internal") else None
+
+    def input_device(entry):
+        transport = entry.get("Transport")
+        # Fingerprint physical interfaces regardless of collection, including separate media keys.
+        if isinstance(transport, str):
+            return transport in PHYSICAL_TRANSPORTS
+        return None if has_input_usage(entry, AWAY_INPUT_USAGES) else False
+
+    for query, service, key in (
+        ("-k", "AppleClamshellState", "AppleClamshellState"),
+        ("-c", "AppleSmartBattery", "ExternalConnected"),
+    ):
+        if parse_first_bool(read_ioreg("-r", query, service, timeout=1), key) is not True:
+            return None
+    displays = read_attachments("DCPAVServiceProxy", display, timeout=1)
+    if not displays:
+        return None
+    inputs = read_attachments("IOHIDInterface", input_device, timeout=1)
+    # Unlike the headless attachment detector, equality can include the host switch too.
+    docks = read_attachments("IOThunderboltSwitch", lambda _: True, timeout=1)
+    if inputs is None or docks is None:
+        return None
+    return HardwareState(False, True, True, displays, inputs, docks)
 
 
 def evaluate_transition(prev: HardwareState | None, curr: HardwareState) -> tuple[HardwareState, str | None]:
@@ -142,13 +206,14 @@ def evaluate_transition(prev: HardwareState | None, curr: HardwareState) -> tupl
     return state, attachment_reason
 
 
-def lock_screen() -> None:
+def request_screen_lock() -> None:
     login = "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login"
+    bind(ctypes.CDLL(login), "SACLockScreenImmediate", None)()
+
+
+def lock_screen() -> None:
     try:
-        lock = ctypes.CDLL(login).SACLockScreenImmediate
-        lock.argtypes = ()
-        lock.restype = None
-        lock()
+        request_screen_lock()
     except (OSError, AttributeError, ctypes.ArgumentError) as exc:
         logging.warning("Screen lock unavailable (%s); putting the display to sleep", exc)
         try:
@@ -195,13 +260,23 @@ def bind(library, name, restype, *argtypes):
     return fn
 
 
-def run_physical_idle(idle: PhysicalIdle) -> None:
+def drive_hid(idle, run, mode, healthy=lambda: True) -> None:
+    while healthy():
+        idle.check_console()
+        if run(mode, 1.0, False) != 3:  # kCFRunLoopRunTimedOut
+            break
+    raise RuntimeError("HID run loop stopped")
+
+
+def run_physical_idle(idle, *, away=False) -> None:
     ptr, uint, index = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_long
     boolean, status = ctypes.c_ubyte, ctypes.c_int
     callback_type = ctypes.CFUNCTYPE(None, ptr, status, ptr, ptr)
+    monitoring = False
     try:
         hid = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
-        if bind(hid, "IOHIDCheckAccess", uint, uint)(1) != 0:  # kIOHIDRequestTypeListenEvent
+        check_access = bind(hid, "IOHIDCheckAccess", uint, uint)
+        if check_access(1) != 0:  # kIOHIDRequestTypeListenEvent
             raise RuntimeError(
                 f"Input Monitoring not allowed for {sys.executable}. Check System Settings > Privacy & Security, "
                 "then restart the LaunchAgent."
@@ -228,24 +303,29 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
 
         @callback_type
         def on_value(_context, result, _sender, value):
-            if result or not value:
+            element = None if result or not value else element_of(value)
+            if not element:
+                if away:
+                    idle.stop()
                 return
-            element = element_of(value)
             page = page_of(element)
-            # Check for a press, relative X/Y, or vertical/horizontal scrolling without reading key or button IDs.
-            relevant = page in (7, 9) or (
-                page in (1, 12) and relative(element)
+            # Away also counts consumer controls beyond horizontal scroll; no key or button IDs are read.
+            relevant = page in (7, 9) or (away and page == 12) or (
+                page in (1, 12)
+                and relative(element)
                 and (page, usage_of(element)) in ((1, 0x30), (1, 0x31), (1, 0x38), (12, 0x238))
             )
             if relevant and integer(value):
                 idle.input()
 
-        # Match physical mouse/keyboard collections only, not device-arrival events.
-        matching = plistlib.dumps([
-            {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
-            for usage in (2, 6)
-            for transport in ("USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI")
-        ])
+        # Match physical controls only, not device-arrival events.
+        matching = plistlib.dumps(
+            [
+                {"DeviceUsagePage": page, "DeviceUsage": usage, "Transport": transport}
+                for page, usage in (AWAY_INPUT_USAGES if away else KEYBOARD_MOUSE_USAGES)
+                for transport in PHYSICAL_TRANSPORTS
+            ]
+        )
         with ExitStack() as cleanup:
             data = data_create(None, matching, len(matching))
             if not data:
@@ -261,18 +341,72 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
             cleanup.callback(release, manager)
             match(manager, matches)
             register(manager, on_value, None)  # Keep the callback alive through the run loop.
+            if away:
+
+                @callback_type
+                def on_device(_context, result, _sender, device):
+                    # A hotplugged device can fail to open while other matches are still usable.
+                    if result or not device:
+                        idle.stop()
+
+                bind(hid, "IOHIDManagerRegisterDeviceMatchingCallback", None, ptr, callback_type, ptr)(
+                    manager, on_device, None
+                )
             schedule(manager, current_loop, mode)
             cleanup.callback(unschedule, manager, current_loop, mode)
             open_result = open_manager(manager, 0)  # Observe only; do not seize devices.
             if open_result:
                 raise RuntimeError(f"could not open physical HID devices ({uint(open_result).value:#010x})")
             cleanup.callback(close, manager, 0)
-            while True:
-                idle.check_console()  # Notice native lock/unlock even without any input values.
-                if run(mode, 1.0, False) != 3:  # kCFRunLoopRunTimedOut
-                    raise RuntimeError("HID run loop stopped")
+            monitoring = True
+            if away:
+                cleanup.callback(idle.shutdown)  # Stop the guard and lock before closing HID or joining the worker.
+                devices = bind(hid, "IOHIDManagerCopyDevices", ptr, ptr)
+                count = bind(cf, "CFSetGetCount", index, ptr)
+
+                def healthy():
+                    connected = devices(manager) if not idle.stopped and check_access(1) == 0 else None
+                    if not connected:
+                        return False
+                    try:
+                        return count(connected) > 0
+                    finally:
+                        release(connected)
+
+                drive_hid(idle, run, mode, healthy)
+            else:
+                drive_hid(idle, run, mode)
     except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
+        if away and monitoring:
+            raise
         logging.warning("Physical idle monitoring unavailable: %s", exc)
+
+
+def load_away():
+    # The LaunchAgent uses -I -S and never imports from the working directory.
+    return runpy.run_path(str(Path(__file__).with_name("tamper-lock-away.py")))
+
+
+def run_auto_away(seconds: int) -> None:
+    away = load_away()
+    previous = signal.getsignal(signal.SIGTERM)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            idle = away["AwayIdle"](
+                seconds, away["DisplayControl"](bind), Path.home() / "Library/Application Support/tamper-lock-pending",
+                hardware=read_away_hardware, console=read_active_console_lock, lock=request_screen_lock, worker=worker,
+            )
+            signal.signal(signal.SIGTERM, lambda *_: idle.stop())
+            idle.retry_lock()  # Before asking for Input Monitoring access.
+            if not idle.stopped:
+                run_physical_idle(idle, away=True)
+            if idle.lock_due or idle.failed:
+                raise RuntimeError("console lock or obligation update still outstanding")
+    except away["IO_ERRORS"] + (ValueError,) as exc:
+        logging.warning("Automatic-away monitoring or recovery failed; launchd will retry: %s", exc)
+        raise SystemExit(1) from None
+    finally:
+        signal.signal(signal.SIGTERM, previous)  # Keep interruption handling in place through the worker join.
 
 
 def main() -> None:
@@ -280,7 +414,10 @@ def main() -> None:
     parser.add_argument("--once", action="store_true", help="read and log state once without locking")
     parser.add_argument("--dry-run", action="store_true", help="log state and triggers without locking")
     parser.add_argument("--physical-idle-seconds", type=int, help="lock on physical input after this much idle time")
+    parser.add_argument("--auto-away", action="store_true", help="enable the guarded docked-M5 display handoff")
     args = parser.parse_args()
+    if args.auto_away and args.physical_idle_seconds is None:
+        parser.error("--auto-away requires --physical-idle-seconds")
     observe_only = args.once or args.dry_run
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -289,6 +426,8 @@ def main() -> None:
             parser.error("--physical-idle-seconds must be positive")
         if args.once:
             logging.info("Physical idle mode: screen_locked=%s", read_screen_locked())
+        elif args.auto_away and not observe_only:
+            run_auto_away(args.physical_idle_seconds)
         else:
             run_physical_idle(PhysicalIdle(args.physical_idle_seconds, dry_run=args.dry_run))
         return
