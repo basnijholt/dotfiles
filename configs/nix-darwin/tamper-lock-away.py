@@ -186,7 +186,7 @@ class AwayIdle:
         sync_directory(self.marker.parent)
         self.intent = intent
 
-    def retry_lock(self):
+    def retry_lock(self, *, return_epoch=None):
         locked = None
         try:
             locked = self.console()
@@ -195,6 +195,9 @@ class AwayIdle:
             if not (self.requested and locked):
                 self.lock()
                 self.requested = True
+                if return_epoch is not None and locked is False:
+                    self.returned = return_epoch  # Only an unlocked-to-locked observation can authorize restoration.
+                locked = None  # Do not retain the previous observation if the follow-up probe fails.
                 locked = self.console()
             if locked is True:
                 self.lock_due = self.requested = False
@@ -211,7 +214,7 @@ class AwayIdle:
                 self.returned = None
         return locked
 
-    def trip(self):
+    def trip(self, *, return_epoch=None):
         self.last_input = time.monotonic()
         if not self.lock_due:
             self.lock_due = True
@@ -222,15 +225,13 @@ class AwayIdle:
             except OSError as exc:
                 self.failed = self.stopped = True
                 LOGGER.warning("Cannot persist automatic-away lock obligation: %s", exc)
-        self.retry_lock()
+        self.retry_lock(return_epoch=return_epoch)
 
     def input(self):
         now, epoch = time.monotonic(), self.last_input
         self.last_input = now
         if now - epoch >= self.seconds and (not self.was_locked or self.intent == "display"):
-            self.trip()
-            if self.requested or not self.lock_due:
-                self.returned = epoch  # A native request was sent on return; confirmation may arrive later.
+            self.trip(return_epoch=epoch)
 
     def check_console(self):
         locked = self.retry_lock()

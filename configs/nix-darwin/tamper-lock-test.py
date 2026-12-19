@@ -663,6 +663,19 @@ class AwayTests(unittest.TestCase):
         self.assertEqual(self.marker.read_text(), "supervised")
         self.assertEqual(len(self.writes()), 2)
 
+    def test_saver_grace_already_positive_before_native_request_cannot_restore(self):
+        self.lock.side_effect = None  # Native request returns normally without changing the flag.
+
+        def resume(now):
+            if now == 601:
+                self.locked = True  # The saver flag was positive before physical return.
+                self.idle.input()
+
+        self.handoff(resume)
+        self.lock.assert_called_once_with()
+        self.assertEqual(self.writes(), [(self.virtual, "-connected=on"), (self.dell, "-connected=off")])
+        self.assertEqual(self.marker.read_text(), "supervised")
+
     def test_deadline_failure_persists_lock_only_until_positive_confirmation(self):
         def unplug(now):
             if now == 600:

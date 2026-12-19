@@ -56,7 +56,8 @@ The guard checks the dock in the last 15 seconds of the 600-second physical idle
 It verifies both desktops are active before disconnecting the Dell; a merely online, sleeping display is not usable.
 On physical return or loss of console certainty, the guard queues an immediate macOS lock without waiting for BetterDisplay and only sends it to your own active console.
 Dock changes trigger a lock once detected, but BetterDisplay calls can delay dock sampling.
-On normal return, the guard makes one attempt to restore the Dell after a successful native immediate lock request and a positive console lock observation, never on the saver flag alone.
+On normal return, the guard makes one attempt to restore the Dell only if it observes your console unlocked before a successful native immediate lock request and locked afterward.
+If the lock flag is already positive at return, the guard still requests the native lock but leaves display recovery to supervision because the flag can reflect the saver grace period.
 It verifies the Dell is usable before turning off `Headless` and that the Dell is the sole usable main display before clearing the obligation.
 The daily profile retains native idle, display sleep, and password grace; a display-idle assertion does not prove that macOS suppresses the native saver or supports closed-lid operation without the Dell.
 The guard cannot intercept every first frame or input and samples the hardware rather than intercepting every change.
