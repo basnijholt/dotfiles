@@ -6,6 +6,7 @@ import logging
 import os
 import plistlib
 import runpy
+import signal
 import subprocess
 import sys
 import time
@@ -17,6 +18,8 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 PHYSICAL_TRANSPORTS = ("USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI")
+KEYBOARD_MOUSE_USAGES = ((1, 2), (1, 6))
+AWAY_INPUT_USAGES = (*KEYBOARD_MOUSE_USAGES, (12, 1))  # Separate Consumer Control collections, e.g. media keys.
 
 LOGGER = logging.getLogger(__name__)
 
@@ -100,13 +103,13 @@ def is_external_input(entry: dict) -> bool:
     return has_input_usage(entry)
 
 
-def has_input_usage(entry: dict) -> bool:
-    # Generic Desktop usage 2 is a mouse and 6 is a keyboard; composite interfaces can list either in usage pairs.
-    if entry.get("PrimaryUsagePage") == 1 and entry.get("PrimaryUsage") in (2, 6):
+def has_input_usage(entry: dict, usages=KEYBOARD_MOUSE_USAGES) -> bool:
+    # Composite interfaces can list a matching collection in the usage pairs instead of the primary usage.
+    if (entry.get("PrimaryUsagePage"), entry.get("PrimaryUsage")) in usages:
         return True
     pairs = entry.get("DeviceUsagePairs")
     return isinstance(pairs, list) and any(
-        isinstance(pair, dict) and pair.get("DeviceUsagePage") == 1 and pair.get("DeviceUsage") in (2, 6)
+        isinstance(pair, dict) and (pair.get("DeviceUsagePage"), pair.get("DeviceUsage")) in usages
         for pair in pairs
     )
 
@@ -156,7 +159,7 @@ def read_away_hardware() -> HardwareState | None:
             or isinstance(entry.get("DeviceUsagePairs"), list)
         ):
             return None
-        if not has_input_usage(entry):
+        if not has_input_usage(entry, AWAY_INPUT_USAGES):
             return False
         return transport in PHYSICAL_TRANSPORTS if isinstance(transport, str) else None
 
@@ -339,8 +342,8 @@ def run_physical_idle(idle: PhysicalIdle, *, away=False) -> None:
                     idle.stop()
                 return
             page = page_of(element)
-            # Check for a press, relative X/Y, or vertical/horizontal scrolling without reading key or button IDs.
-            relevant = page in (7, 9) or (
+            # Consumer controls count only for away mode; no key or button IDs are read.
+            relevant = page in (7, 9) or (away and page == 12) or (
                 page in (1, 12)
                 and relative(element)
                 and (page, usage_of(element)) in ((1, 0x30), (1, 0x31), (1, 0x38), (12, 0x238))
@@ -348,11 +351,11 @@ def run_physical_idle(idle: PhysicalIdle, *, away=False) -> None:
             if relevant and integer(value):
                 idle.input()
 
-        # Match physical mouse/keyboard collections only, not device-arrival events.
+        # Match physical controls only, not device-arrival events.
         matching = plistlib.dumps(
             [
-                {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
-                for usage in (2, 6)
+                {"DeviceUsagePage": page, "DeviceUsage": usage, "Transport": transport}
+                for page, usage in (AWAY_INPUT_USAGES if away else KEYBOARD_MOUSE_USAGES)
                 for transport in PHYSICAL_TRANSPORTS
             ]
         )
@@ -417,15 +420,24 @@ def run_auto_away(seconds: int) -> None:
         console=read_active_console_lock,
         lock=request_screen_lock,
     )
+
+    def terminate(_signum, _frame):
+        # Cancel forward changes and request a lock before waiting for any worker I/O.
+        idle.stop()
+
+    previous = signal.signal(signal.SIGTERM, terminate)
     try:
         idle.restore()  # Do not even check Input Monitoring until durable intent has been resolved.
         try:
-            run_physical_idle(idle, away=True)
+            if not idle.stopped:
+                run_physical_idle(idle, away=True)
         finally:
             idle.finish()
     except away["IO_ERRORS"] + (ValueError,):
         LOGGER.warning("Automatic-away monitoring or recovery failed; launchd will retry")
         raise SystemExit(1) from None
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def main() -> None:

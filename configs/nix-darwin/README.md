@@ -65,11 +65,15 @@ After authentication confirm the Dell is main again with `Headless` off and the 
 A failed check means the feature is not suitable for unattended use on that setup.
 
 **Recovery:** `~/Library/Application Support/tamper-lock-pending` is recovery intent, not a preference; do not delete it to dismiss an error.
+A graceful agent stop cancels the handoff and requests an immediate lock if input protection was armed.
 With the opt-in still enabled, a restart attempts immediate lock and retries restoration before even checking Input Monitoring.
 If the agent cannot restore, check `~/Library/Logs/tamper-lock.log`, ensure BetterDisplay is available and the Dell can be reached, and let the agent retry while the console is locked.
 It will not reconnect the Dell without positive active-console lock confirmation or turn `Headless` off without a verified usable Dell.
-If manual recovery is necessary, stop the agent's retries, obtain and independently verify a real macOS lock (not a sleeping display or screen saver), then restore the Dell and verify it is usable before retiring `Headless`.
+It verifies the Dell is main before clearing recovery intent, explicitly selecting it if opening the lid left the built-in panel main.
+If a handoff command might still be in flight, the guard keeps recovery intent and waits for the transition before attempting to reverse it.
+If manual recovery is necessary, stop the agent's retries, obtain and independently verify a real macOS lock (not a sleeping display or screen saver), then restore the Dell as main and verify it is usable before retiring `Headless`.
 Leave the marker for the agent to reconcile on restart; disable the opt-in only after safe restoration, and authenticate normally rather than bypassing the lock.
+If a pending command never applied and the marker cannot be reconciled, retire the stale marker only after a supervised reboot rules out in-flight commands and you have independently confirmed the locked Dell-main layout with `Headless` off.
 `--once` and `--dry-run` never engage the handoff or recovery path.
 
 ## Dedicated headless Macs (M1 and M2)

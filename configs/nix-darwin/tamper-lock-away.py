@@ -14,11 +14,33 @@ APP = "/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay"
 DELL = "DELL U4025QW"
 VIRTUAL = "Headless"
 IO_ERRORS = (OSError, subprocess.SubprocessError, RuntimeError, AttributeError, C.ArgumentError)
+CONNECT_HEADLESS = VIRTUAL, True, "headless-on"
+DISCONNECT_DELL = DELL, False, "dell-off"
 
 
 def require(condition):
     if not condition:
         raise RuntimeError("away safety check failed")
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def wait_for_recovery(probe, *args):
+    for _ in range(8):
+        try:
+            result = probe(*args)
+            if result:
+                return result
+        except IO_ERRORS:
+            pass  # BetterDisplay and CoreGraphics may temporarily disagree during a transition.
+        time.sleep(0.25)
+    raise RuntimeError("recovery state unconfirmed")
 
 
 def bind(library, name, restype, *argtypes):
@@ -76,7 +98,7 @@ class DisplayControl:
         for feature in ("CGDisplayPixelsWide", "CGDisplayPixelsHigh"):
             size = bind(cg, feature, C.c_size_t, uint)
             require(all(size(display_id) > 0 for display_id in displays.values()))
-        return displays
+        return displays, next(name for name, display_id in displays.items() if display_id == main)
 
     def virtual_connected(self):
         result = command("get", "-objectType=virtualScreen", f"-name={VIRTUAL}", "-connected").strip()
@@ -85,13 +107,13 @@ class DisplayControl:
 
     def set_connected(self, name, on, permit):
         kind = "virtualScreen" if name == VIRTUAL else "display"
-        result = command(
-            "set",
-            f"-objectType={kind}",
-            f"-name={name}",
-            f"-connected={'on' if on else 'off'}",
-            permit=permit,
-        )
+        self.set_feature(kind, name, f"-connected={'on' if on else 'off'}", permit)
+
+    def set_dell_main(self, permit):
+        self.set_feature("display", DELL, "-main=on", permit)
+
+    def set_feature(self, kind, name, feature, permit):
+        result = command("set", f"-objectType={kind}", f"-name={name}", feature, permit=permit)
         require(b"Failed." not in result)  # A CLI failure need not be a nonzero exit status.
 
     def acquire(self):
@@ -176,7 +198,7 @@ class AwayIdle:
         # A CLI reply may precede the actual display transition. Only the two known layouts are admissible.
         for _ in range(6):
             self.check()
-            current = self.display.topology()
+            current, _ = self.display.topology()
             if current.keys() == new.keys() and all(
                 value is None or current[key] == value for key, value in new.items()
             ):
@@ -186,29 +208,58 @@ class AwayIdle:
             time.sleep(0.2)
         raise RuntimeError("display transition did not settle")
 
+    def settle_change(self, pending):
+        pending.rmdir()
+        sync_directory(self.marker)  # Make the observed completion durable before an inverse command.
+
+    def change_display(self, change, old, new):
+        name, on, entry = change
+        pending = self.marker / entry
+
+        def prepare():
+            # Journal just before dispatch, after checking that BetterDisplay is running.
+            self.permit_handoff()
+            pending.mkdir(mode=0o700)
+            sync_directory(self.marker)
+            try:
+                self.permit_handoff()
+            except RuntimeError:
+                self.settle_change(pending)  # No CLI invocation yet.
+                raise
+
+        self.display.set_connected(name, on, prepare)
+        current = self.wait_for(old, new)
+        if name == VIRTUAL:
+            require(self.display.virtual_connected())
+        self.settle_change(pending)
+        return current
+
     def handoff(self):
         normal = {DELL: self.dell}
-        require(self.display.topology() == normal and not self.display.virtual_connected())
+        require(self.display.topology() == (normal, DELL) and not self.display.virtual_connected())
         self.check()
         self.marker.mkdir(mode=0o700)
         self.armed = True
-        fd = os.open(self.marker.parent, os.O_RDONLY)
-        try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        sync_directory(self.marker.parent)
         self.check()
-        self.display.set_connected(VIRTUAL, True, self.permit_handoff)
-        both = self.wait_for(normal, {DELL: self.dell, VIRTUAL: None})
-        require(self.display.virtual_connected())
+        both = self.change_display(CONNECT_HEADLESS, normal, {DELL: self.dell, VIRTUAL: None})
         self.check()
-        self.display.set_connected(DELL, False, self.permit_handoff)
-        away = self.wait_for(both, {VIRTUAL: both[VIRTUAL]})
+        away = self.change_display(DISCONNECT_DELL, both, {VIRTUAL: both[VIRTUAL]})
         self.headless = away[VIRTUAL]
         LOGGER.info("Guarding virtual desktop")
 
     def require_locked(self):
         require(self.console() is True)
+
+    def change_visible(self, name, on):
+        active, _ = self.display.topology()
+        return (name in active) == on and (name != VIRTUAL or self.display.virtual_connected() == on)
+
+    def physical_main(self):
+        active, main = self.display.topology()
+        if DELL in active and VIRTUAL not in active and not self.display.virtual_connected():
+            return main
+        return None
 
     def restore(self):
         try:
@@ -217,24 +268,27 @@ class AwayIdle:
             return
         # No display sleep fallback: only an affirmative own active-console lock permits restoration.
         self.lock()
-        for _ in range(8):
-            if self.console() is True:
-                break
-            time.sleep(0.25)
-        else:
-            raise RuntimeError("console lock unconfirmed")
+        wait_for_recovery(lambda: self.console() is True)
+        pending = {path.name: path for path in self.marker.iterdir()}
+        for name, on, entry in (CONNECT_HEADLESS, DISCONNECT_DELL):
+            if entry in pending:
+                # The CLI may have returned (or timed out) before applying the handoff request.
+                # Never race it with an inverse command, even after an agent restart.
+                wait_for_recovery(self.change_visible, name, on)
+                self.settle_change(pending[entry])
         try:
-            current = self.display.topology()
+            current, _ = self.display.topology()
         except IO_ERRORS:
             current = {}
         if DELL not in current:
             self.display.set_connected(DELL, True, self.require_locked)
-            current = self.display.topology()
-        require(DELL in current)
+            wait_for_recovery(self.change_visible, DELL, True)
         if self.display.virtual_connected():
             self.display.set_connected(VIRTUAL, False, self.require_locked)
-        current = self.display.topology()
-        require(DELL in current and VIRTUAL not in current and not self.display.virtual_connected())
+        if wait_for_recovery(self.physical_main) != DELL:
+            # Opening the lid can keep the built-in panel main after Headless is retired.
+            self.display.set_dell_main(self.require_locked)
+            wait_for_recovery(lambda: self.physical_main() == DELL)
         self.marker.rmdir()
         self.locked, self.armed, self.tripped = True, False, False
         LOGGER.info("Restored physical display after console lock")
@@ -254,7 +308,7 @@ class AwayIdle:
         try:
             if self.armed:
                 self.check()
-                require(self.display.topology() == {VIRTUAL: self.headless})
+                require(self.display.topology() == ({VIRTUAL: self.headless}, VIRTUAL))
                 self.permit_handoff()
                 return
 
@@ -273,8 +327,8 @@ class AwayIdle:
                 self.attempt = epoch
                 state = self.hardware()
                 require(state is not None)
-                normal = self.display.topology()
-                require(normal.keys() == {DELL} and not self.display.virtual_connected())
+                normal, main = self.display.topology()
+                require(normal.keys() == {DELL} and main == DELL and not self.display.virtual_connected())
                 self.permit_handoff()
                 require(self.hardware() == state and time.monotonic() - epoch < self.seconds)
                 self.permit_handoff()
