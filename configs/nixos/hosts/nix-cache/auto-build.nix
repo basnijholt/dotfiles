@@ -112,7 +112,7 @@ in
 
       # Keep result-* and system profiles; only expire the dated symlinks.
       find ${rootsDir} -mindepth 1 -maxdepth 1 -type l -mmin +43200 -delete
-      # Unrooted remote-builder outputs can be collected too.
+      # Unrooted manually built or copied paths can be collected too.
       nix-store --gc
     '';
   };

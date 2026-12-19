@@ -81,7 +81,7 @@ Subsequent builds are fast since most packages are cached.
 
 The weekly `nix-cache-gc` timer expires dated auto-build roots older than 30 days and collects unrooted Nix store paths.
 The 30-day auto-build history starts at deployment and is not backfilled.
-The first GC run collects all unrooted paths, including older builds and remote-builder outputs not protected by the latest `result-*` links, system profiles, or other Nix roots.
+The first GC run collects all unrooted paths, including older builds and manually built or copied paths not protected by the latest `result-*` links, system profiles, or other Nix roots.
 This only evicts cache contents, so clients can fetch the missing paths elsewhere or rebuild them.
 The ncps cache in `/var/lib/ncps` still uses its own LRU policy.
 
@@ -92,6 +92,7 @@ To manually build a specific configuration:
 ```bash
 incus exec nix-cache -- bash -c '
   cd /var/lib/nix-auto-build/dotfiles/configs/nixos
-  nix build .#nixosConfigurations.pc.config.system.build.toplevel
+  nix build .#nixosConfigurations.pc.config.system.build.toplevel \
+    --out-link /var/lib/nix-auto-build/roots/manual-pc-$(date -u +%Y%m%d)
 '
 ```
