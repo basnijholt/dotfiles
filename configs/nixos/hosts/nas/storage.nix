@@ -6,6 +6,7 @@
 }:
 
 let
+  splitDocker = config.local.nasDockerStorageSplit;
   unlockEncryptedDatasets = pkgs.writeShellScriptBin "zfs-unlock-encrypted-datasets" ''
     set -euo pipefail
 
@@ -143,19 +144,21 @@ in
       };
       ssd = {
         useTemplate = [ "nas-default" ];
-        recursive = "zfs";
+        recursive = if splitDocker then true else "zfs";
       };
       # The tank mirror keeps history; three dailies give the NUC a common
       # replication base through one missed run.
       "ssd/incus/containers/dev-lxc" = {
         useTemplate = [ "nas-default" ];
-        autosnap = false; # taken by ssd's recursion
+        autosnap = splitDocker; # otherwise taken by ssd's ZFS recursion
         frequently = 0;
         hourly = 0;
         daily = 3;
         weekly = 0;
         monthly = 0;
       };
+    } // lib.optionalAttrs splitDocker {
+      "ssd/scratch" = { autosnap = false; autoprune = false; recursive = true; };
     };
   };
 

@@ -1,9 +1,9 @@
 # Rclone backup to Backblaze B2 with client-side encryption
 # The NAS starts it nightly (nas-b2-backup.timer) if the mirror it reads
-# is fully mounted. A manual start skips that check:
+# is fully mounted. A manual start skips the NAS checks:
 #   sudo systemctl start rclone-b2-backup
 # Check logs: journalctl -u rclone-b2-backup -f
-{ pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 {
   systemd.services.rclone-b2-backup = {
@@ -29,6 +29,15 @@
         --stats-one-line \
         --transfers 4 \
         --fast-list
+    '' + lib.optionalString config.services.dockerStorage.enable ''
+      mirror=/mnt/tank/backups/ssd/docker/volumes
+      read -r id source type vfs fs <<< "$(${pkgs.util-linux}/bin/findmnt --nocanonicalize -rn -M "$mirror" -o ID,SOURCE,FSTYPE,VFS-OPTIONS,FS-OPTIONS)"
+      db=$mirror/metadata.db
+      [[ ! -L "$mirror" && "$source $type" == "tank/backups/ssd/docker/volumes zfs" && ,$vfs,$fs, == *,ro,* &&
+         "$id" == "$(${pkgs.gawk}/bin/awk '$1 == "mnt_id:" { print $2 }' /proc/self/fdinfo/3 3<"$mirror")" &&
+         ! -L "$db" && -f "$db" && -s "$db" ]] || { echo "Missing safe Docker volume mirror: $mirror" >&2; exit 1; }
+      rclone sync "$mirror" b2-encrypted:/volumes --links --exclude '/backingFsBlockDev' \
+        --config /home/basnijholt/.config/rclone/rclone.conf --verbose --stats 1m --stats-one-line --transfers 4 --fast-list
     '';
     postStart = ''
       ${pkgs.coreutils}/bin/date +%s > /var/lib/rclone-b2-backup/last-success-epoch

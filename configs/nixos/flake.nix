@@ -409,10 +409,13 @@
         paul-wyse = (import ./hosts/paul-wyse/disko.nix) { inherit lib; };
       };
 
-      checks.${system}.nas-disko-safety = import ./hosts/nas/disko-safety-test.nix {
-        inherit pkgs;
-        nasDiskoDevice = self.diskoConfigurations.nas.disko.devices.disk.main.device;
-        nasDiskoScript = self.nixosConfigurations.nas.config.system.build.diskoScript;
+      checks.${system} = {
+        docker-storage = import ./optional/docker-storage-test.nix { inherit pkgs; };
+        nas-disko-safety = import ./hosts/nas/disko-safety-test.nix {
+          inherit pkgs;
+          nasDiskoDevice = self.diskoConfigurations.nas.disko.devices.disk.main.device;
+          nasDiskoScript = self.nixosConfigurations.nas.config.system.build.diskoScript;
+        };
       };
 
     };
