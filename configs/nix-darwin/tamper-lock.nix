@@ -1,7 +1,7 @@
 # Headless mode locks on lid open, AC disconnect, or attachment of a display, keyboard, mouse, or Thunderbolt dock.
 # Headless polling can miss attachments between polls, and reconnects may lock the session.
-# Physical-idle mode locks only on resumed physical input after the configured idle period.
-# Both are best effort: the first frame or input can get through.
+# Physical-idle mode locks on resumed input after the configured idle period; auto-away also guards a display handoff.
+# These are best effort: the first frame or input can get through.
 { config, lib, pkgs, ... }:
 
 let

@@ -70,7 +70,6 @@ def connected_displays(output):
 class DisplayControl:
     def __init__(self, binder):
         self.bind = binder
-        self.assertion = 0
 
     def topology(self):
         bind = self.bind
@@ -142,9 +141,7 @@ class DisplayControl:
             return number and read(number, 9, C.byref(level)) and level.value == 255  # kCFNumberIntType
 
     def release(self):
-        if self.assertion:
-            require(self.bind(self.io, "IOPMAssertionRelease", C.c_int, C.c_uint32)(self.assertion) == 0)
-            self.assertion = 0
+        require(self.bind(self.io, "IOPMAssertionRelease", C.c_int, C.c_uint32)(self.assertion) == 0)
 
 
 class AwayIdle:
@@ -250,12 +247,16 @@ class AwayIdle:
             try:
                 layout = scan.result()
                 if layout and not self.stopped:
-                    if locked is True and self.returned == self.attempt and self.intent == "supervised":
+                    normal_return = self.returned == self.attempt
+                    if normal_return and self.lock_due and locked is False:
+                        self.scan = scan  # Keep the verified result while the same console's lock is pending.
+                        return
+                    if normal_return and locked is True and self.intent == "supervised":
                         self.scan = self.worker.submit(self.restore, *layout)
                     else:
                         LOGGER.warning("Automatic-away layout needs supervised recovery: no uninterrupted locked return")
             except IO_ERRORS as exc:
-                if self.last_input == self.attempt and time.monotonic() >= self.attempt + self.seconds:
+                if self.at_deadline():
                     self.trip()
                 if self.intent in ("display", "supervised"):
                     LOGGER.warning("Automatic-away layout needs supervised recovery: %s", exc)
@@ -271,10 +272,12 @@ class AwayIdle:
     def stop(self):
         self.stopped = True
 
+    def at_deadline(self):
+        return self.last_input == self.attempt and time.monotonic() >= self.last_input + self.seconds
+
     def shutdown(self):
         self.stop()
-        at_deadline = self.last_input == self.attempt and time.monotonic() >= self.attempt + self.seconds
-        if self.intent == "display" or (self.scan is not None and at_deadline):
+        if self.intent == "display" or (self.scan is not None and self.at_deadline()):
             self.trip()
         elif self.lock_due:
             self.retry_lock()

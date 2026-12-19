@@ -152,10 +152,7 @@ class AttachmentTests(unittest.TestCase):
             "IOHIDInterface": [consumer],
             "IOThunderboltSwitch": [],
         }
-        with (
-            patch.object(tamper_lock, "read_active_console_lock", return_value=False),
-            patch.object(tamper_lock, "read_ioreg", side_effect=lambda *args, **kwargs: state[args[-1]]),
-        ):
+        with patch.object(tamper_lock, "read_ioreg", side_effect=lambda *args, **kwargs: state[args[-1]]):
             self.assertEqual(tamper_lock.read_away_hardware().external_inputs, {consumer["IORegistryEntryID"]})
 
     @staticmethod
@@ -496,6 +493,7 @@ class AwayTests(unittest.TestCase):
             self.assertEqual(self.writes(), [])
             self.assertFalse(self.marker.exists())
             self.tick(1184)
+            self.idle.check_console()  # The worker finishes before macOS publishes the lock flag.
             self.assertEqual(len(self.writes()), 2)
             self.assertEqual(self.marker.read_text(), "display")
             self.locked = True
@@ -513,6 +511,21 @@ class AwayTests(unittest.TestCase):
         self.assertEqual(self.displays, {self.dell: 5})
         self.assertFalse(self.marker.exists())
         self.assertFalse(self.assertion)
+
+    def test_console_loss_cancels_restore_while_lock_confirmation_is_pending(self):
+        self.lock.side_effect = None
+        self.handoff(lambda now: self.idle.input() if now == 601 else None)
+        self.assertEqual(self.marker.read_text(), "display")
+        self.locked = None
+        self.idle.check_console()
+        requests = self.lock.call_count
+
+        self.locked = True
+        self.idle.check_console()
+        self.idle.check_console()
+        self.assertEqual(self.lock.call_count, requests + 1)
+        self.assertEqual(self.marker.read_text(), "supervised")
+        self.assertEqual(len(self.writes()), 2)
 
     def test_associated_or_unreadable_virtual_screen_never_dispatches(self):
         cli = self.away["DisplayControl"](tamper_lock.bind)
@@ -768,9 +781,6 @@ class HIDTests(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             self.run_monitor()
 
-    def emit(self, page, usage=None, relative=False, amount=1, *, result=0):
-        emit_hid(self.api, page, usage, relative, amount, result=result)
-
     def test_no_input_monitoring_access_never_opens_manager(self):
         self.api.IOHIDCheckAccess.return_value = 1
         with self.assertLogs(level="WARNING") as log:
@@ -828,11 +838,11 @@ class HIDTests(unittest.TestCase):
                 (7, None, False, 0),
                 (9, None, False, 0),
             ):
-                self.emit(*event)
-            self.emit(7, result=1)
+                emit_hid(self.api, *event)
+            emit_hid(self.api, 7, result=1)
             self.lock.assert_not_called()
             self.clock.return_value = 1600
-            self.emit(7)
+            emit_hid(self.api, 7)
 
         self.observe(activity)
         self.lock.assert_called_once_with()
@@ -846,7 +856,7 @@ class HIDTests(unittest.TestCase):
 
                 def resume(page=page, axis=axis):
                     self.clock.return_value = 1600
-                    self.emit(page, axis, relative=axis is not None, amount=1 if axis is None else -1)
+                    emit_hid(self.api, page, axis, relative=axis is not None, amount=1 if axis is None else -1)
 
                 self.observe(resume)
                 self.lock.assert_called_once_with()

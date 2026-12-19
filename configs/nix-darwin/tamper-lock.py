@@ -309,7 +309,7 @@ def run_physical_idle(idle, *, away=False) -> None:
                     idle.stop()
                 return
             page = page_of(element)
-            # Consumer controls count only for away mode; no key or button IDs are read.
+            # Away also counts consumer controls beyond horizontal scroll; no key or button IDs are read.
             relevant = page in (7, 9) or (away and page == 12) or (
                 page in (1, 12)
                 and relative(element)

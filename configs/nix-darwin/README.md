@@ -54,7 +54,8 @@ A working handoff with this prerequisite has **not** been verified on hardware.
 
 The guard checks the dock in the last 15 seconds of the 600-second physical idle interval and holds a process-owned display-idle sleep assertion during the handoff.
 It verifies both desktops are active before disconnecting the Dell; a merely online, sleeping display is not usable.
-Physical return, hardware changes, or uncertainty during a guarded handoff request an immediate macOS lock on your own active console, without waiting for BetterDisplay.
+On physical return or loss of console certainty, the guard queues an immediate macOS lock without waiting for BetterDisplay and only sends it to your own active console.
+Dock changes trigger a lock once detected, but BetterDisplay calls can delay dock sampling.
 On normal return, the guard makes one attempt to restore the Dell after a successful native immediate lock request and a positive console lock observation, never on the saver flag alone.
 It verifies the Dell is usable before turning off `Headless` and that the Dell is the sole usable main display before clearing the obligation.
 The daily profile retains native idle, display sleep, and password grace; a display-idle assertion does not prove that macOS suppresses the native saver or supports closed-lid operation without the Dell.
