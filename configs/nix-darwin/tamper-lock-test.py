@@ -527,6 +527,44 @@ class AwayTests(unittest.TestCase):
         self.assertEqual(self.marker.read_text(), "supervised")
         self.assertEqual(len(self.writes()), 2)
 
+    def test_hid_teardown_stops_and_locks_before_closing_the_manager(self):
+        api = fake_hid(self)
+        api.CFSetGetCount.return_value = 1
+        guarding, release_worker = Event(), Event()
+
+        def pause(now):
+            if now == 601:
+                guarding.set()
+                self.assertTrue(release_worker.wait(4))
+
+        def run(*_args):
+            self.assertTrue(guarding.wait(4))
+            self.assertEqual(self.displays, {self.virtual: 6})
+            self.lock.assert_not_called()
+            return 1  # The run loop stops while the worker is still guarding the virtual display.
+
+        def close(*_args):
+            self.assertTrue(self.idle.stopped)
+            self.lock.assert_called_once_with()
+            self.assertEqual(self.marker.read_text(), "supervised")
+
+        api.CFRunLoopRunInMode.side_effect = run
+        api.IOHIDManagerClose.side_effect = close
+        self.on_pause = pause
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            self.idle = self.new_guard(worker)
+            self.clock.return_value = 585
+            try:
+                with self.assertRaisesRegex(RuntimeError, "HID run loop stopped"):
+                    tamper_lock.run_physical_idle(self.idle, away=True)
+            finally:
+                self.idle.stop()
+                release_worker.set()
+        api.IOHIDManagerClose.assert_called_once()
+        self.lock.assert_called_once_with()
+        self.assertFalse(self.assertion)
+        self.assertEqual(len(self.writes()), 2)
+
     def test_associated_or_unreadable_virtual_screen_never_dispatches(self):
         cli = self.away["DisplayControl"](tamper_lock.bind)
         self.display.independent.side_effect = cli.independent

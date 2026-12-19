@@ -360,6 +360,7 @@ def run_physical_idle(idle, *, away=False) -> None:
             cleanup.callback(close, manager, 0)
             monitoring = True
             if away:
+                cleanup.callback(idle.shutdown)  # Stop the guard and lock before closing HID or joining the worker.
                 devices = bind(hid, "IOHIDManagerCopyDevices", ptr, ptr)
                 count = bind(cf, "CFSetGetCount", index, ptr)
 
@@ -388,27 +389,24 @@ def load_away():
 
 def run_auto_away(seconds: int) -> None:
     away = load_away()
+    previous = signal.getsignal(signal.SIGTERM)
     try:
         with ThreadPoolExecutor(max_workers=1) as worker:
             idle = away["AwayIdle"](
                 seconds, away["DisplayControl"](bind), Path.home() / "Library/Application Support/tamper-lock-pending",
                 hardware=read_away_hardware, console=read_active_console_lock, lock=request_screen_lock, worker=worker,
             )
-            previous = signal.signal(signal.SIGTERM, lambda *_: idle.stop())
-            try:
-                idle.retry_lock()  # Before asking for Input Monitoring access.
-                if not idle.stopped:
-                    run_physical_idle(idle, away=True)
-            finally:
-                try:
-                    idle.shutdown()  # Lock before joining a possibly busy display worker.
-                finally:
-                    signal.signal(signal.SIGTERM, previous)
+            signal.signal(signal.SIGTERM, lambda *_: idle.stop())
+            idle.retry_lock()  # Before asking for Input Monitoring access.
+            if not idle.stopped:
+                run_physical_idle(idle, away=True)
             if idle.lock_due or idle.failed:
                 raise RuntimeError("console lock or obligation update still outstanding")
     except away["IO_ERRORS"] + (ValueError,) as exc:
         logging.warning("Automatic-away monitoring or recovery failed; launchd will retry: %s", exc)
         raise SystemExit(1) from None
+    finally:
+        signal.signal(signal.SIGTERM, previous)  # Keep interruption handling in place through the worker join.
 
 
 def main() -> None:
