@@ -1,16 +1,33 @@
 # Automatic nix build service for caching
 { config, pkgs, ... }:
 
+let
+  stateDir = "/var/lib/nix-auto-build";
+  rootsDir = "${stateDir}/roots";
+  lockFile = "${stateDir}/build-gc.lock";
+in
 {
   # --- Auto-Build Service ---
   systemd.services.nix-auto-build = {
     description = "Build and cache NixOS configurations";
-    path = with pkgs; [ git nix openssh jq uv python3 ];
+    # Let an in-flight build finish without blocking a comin switch.
+    restartIfChanged = false;
+    path = with pkgs; [
+      git
+      config.nix.package
+      openssh
+      jq
+      uv
+      python3
+      util-linux
+    ];
     script = ''
       set -euo pipefail
       export NIX_REMOTE=daemon
+      exec 9>${lockFile}
+      flock 9
 
-      DOTFILES="/var/lib/nix-auto-build/dotfiles"
+      DOTFILES="${stateDir}/dotfiles"
 
       # Clone or update dotfiles
       if [ ! -d "$DOTFILES" ]; then
@@ -28,7 +45,7 @@
 
       # Update overrides (e.g. llama-cpp)
       # We assume the script is robust and uses 'uv' for dependencies
-      export XDG_CACHE_HOME="/var/lib/nix-auto-build/.cache"
+      export XDG_CACHE_HOME="${stateDir}/.cache"
       if [ -f "scripts/update_overrides.py" ]; then
         echo "Running update_overrides.py..."
         uv run scripts/update_overrides.py || echo "Warning: Update overrides failed"
@@ -40,12 +57,15 @@
       # Build all host configurations (--cores 1 to limit memory usage)
       for host in pc nuc hp; do
         echo "Building $host..."
+        result="${stateDir}/result-$host"
         if nix build .#nixosConfigurations.$host.config.system.build.toplevel \
-          --out-link "/var/lib/nix-auto-build/result-$host" \
+          --out-link "$result" \
           --print-out-paths \
           --cores 1 \
           --max-jobs 1; then
-            echo "$COMMIT_ID" > "/var/lib/nix-auto-build/$host.rev"
+            # Register an independent root before the next build replaces result-$host.
+            nix-store --realise "$result" --add-root "${rootsDir}/$host-$(date -u +%Y%m%d)"
+            echo "$COMMIT_ID" > "${stateDir}/$host.rev"
         else
             echo "Warning: $host build failed, continuing..."
         fi
@@ -71,8 +91,42 @@
     };
   };
 
-  # Ensure build directory exists
+  systemd.services.nix-cache-gc = {
+    description = "Expire old build roots and collect the Nix cache store";
+    # Let GC finish, or finish waiting for the build lock, during a switch.
+    restartIfChanged = false;
+    path = [
+      pkgs.findutils
+      config.nix.package
+      pkgs.util-linux
+    ];
+    environment.NIX_REMOTE = "daemon";
+    serviceConfig = {
+      Type = "oneshot";
+      TimeoutStartSec = "infinity";
+    };
+    script = ''
+      set -euo pipefail
+      exec 9>${lockFile}
+      flock 9
+
+      # Keep result-* and system profiles; only expire the dated symlinks.
+      find ${rootsDir} -mindepth 1 -maxdepth 1 -type l -mmin +43200 -delete
+      # Unrooted manually built or copied paths can be collected too.
+      nix-store --gc
+    '';
+  };
+
+  systemd.timers.nix-cache-gc = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "weekly";
+      Persistent = true;
+    };
+  };
+
   systemd.tmpfiles.rules = [
-    "d /var/lib/nix-auto-build 0755 root root -"
+    "d ${stateDir} 0755 root root -"
+    "d ${rootsDir} 0755 root root -"
   ];
 }

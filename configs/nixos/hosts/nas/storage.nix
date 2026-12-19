@@ -106,6 +106,18 @@ in
       weekly = 0;
       monthly = 0;
     };
+    # The atomic zfs snapshot -r on ssd still takes snapshots of these children.
+    # Prune those autosnaps as soon as the existing replication lock allows it.
+    templates.nas-disposable = {
+      autosnap = false;
+      autoprune = true;
+      frequently = 0;
+      hourly = 0;
+      daily = 0;
+      weekly = 0;
+      monthly = 0;
+      yearly = 0;
+    };
     datasets = {
       tank = {
         useTemplate = [ "nas-default" ];
@@ -145,16 +157,13 @@ in
         useTemplate = [ "nas-default" ];
         recursive = "zfs";
       };
-      # The tank mirror keeps history; three dailies give the NUC a common
-      # replication base through one missed run.
       "ssd/incus/containers/dev-lxc" = {
-        useTemplate = [ "nas-default" ];
-        autosnap = false; # taken by ssd's recursion
-        frequently = 0;
-        hourly = 0;
-        daily = 3;
-        weekly = 0;
-        monthly = 0;
+        useTemplate = [ "nas-disposable" ];
+        recursive = true;
+      };
+      "ssd/incus/containers/nix-cache" = {
+        useTemplate = [ "nas-disposable" ];
+        recursive = true;
       };
     };
   };
