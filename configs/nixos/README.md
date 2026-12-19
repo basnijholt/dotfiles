@@ -99,9 +99,10 @@ See [hosts/nix-cache/README.md](./hosts/nix-cache/README.md) for instructions on
 
 See [hosts/paul-wyse/README.md](./hosts/paul-wyse/README.md) for installation and setup instructions.
 
-## PC and MindRoom scratch
+## MindRoom guest scratch
 
-See [SCRATCH.md](SCRATCH.md) for offline provisioning, archive verification, and recovery.
+The bare `pc` enables scratch for the MindRoom guest only; the host `/tmp` is unchanged.
+See [SCRATCH.md](SCRATCH.md) for the offline guest cutover, archive verification, and recovery.
 
 ## Primary NAS (nas)
 
