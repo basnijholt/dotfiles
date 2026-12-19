@@ -10,6 +10,7 @@ Commands for reinstalling or repeating the migration belong in `CUTOVER.md`.
 - Follow-up PR: https://github.com/basnijholt/dotfiles/pull/62
 - Backup monitoring / comin follow-up PR: https://github.com/basnijholt/dotfiles/pull/63
 - Post-PR follow-ups: B2 success marker, `ncps` Cachix proxy fix, B2 running-state watchdog guard, and a narrow SSD replication skip for the rebuildable `nix-cache` Incus dataset.
+- The config keeps zero local autosnapshots for the `dev-lxc` and `nix-cache` Incus datasets and excludes them from both SSD mirrors.
 - Monitoring dashboard: Grafana scrapes the NAS Prometheus exporters; host Netdata stays localhost-only.
 - Base branch: `main`
 - Host name in Nix: `nas`
@@ -124,15 +125,14 @@ The data pools are imported by name and are not described by disko.
 - [x] Add `OnFailure=` alert hooks to the declared NAS replication units.
 - [x] Exclude `tank/backups` from NAS-local Sanoid snapshots so replicated backup targets are not refreshed by local autosnapshots.
 - [x] Add an hourly snapshot-freshness watchdog for the local SSD mirror, inbound host pushes, and Hetzner website pull target.
-- [ ] Let the currently running `ssd -> nuc` catch-up finish, or intentionally restart it after deploying the new exclude if skipping the current `nix-cache` transfer matters.
-- [ ] Inspect source/target snapshots after the `ssd -> nuc` catch-up finishes.
+- [ ] After deploying the disposable-container policy, clear their old local snapshots and decide whether to remove the stale `dev-lxc` datasets on both mirrors.
 - [x] Reconcile the failed Hetzner website replication target; the stale NAS target was renamed aside and a fresh pull completed.
 - [x] Reconcile the Backblaze B2 rclone job in config so it skips when rclone config is absent and syncs from the stable local SSD mirror instead of live Docker paths.
 - [x] Deploy the Backblaze B2 rclone change to the Incus container that owns the job, then inspect the next run.
 - [x] Add failure alerting or a freshness check for the authoritative Backblaze B2 job once its owner container and backup method are decided.
 - [x] Confirm the authoritative Backblaze B2 job completed once and wrote a persistent success marker.
 - [x] Confirm the NAS B2 watchdog reports the B2 success marker as fresh.
-- [x] Keep `.ix-virt` backed up for Incus restore fidelity, but skip only the rebuildable `ssd/.ix-virt/containers/nix-cache` dataset in future SSD Syncoid jobs.
+- [x] Keep `ssd/incus` backed up for Incus restores, except for the disposable `dev-lxc` and `nix-cache` container trees.
 - [x] Add a prune-only Sanoid policy on `tank/backups` so replicated `autosnap_` snapshots are aged out on the targets instead of accumulating forever.
 - [x] Trim `tank/backups/hetzner` with syncoid `--delete-target-snapshots`: hetzner's snapshots are `zfs-auto-snap_*` named (zfs.autoSnapshot, not sanoid), so the prune policy never matches them and 700+ had accumulated. The first run after deploy will delete the ~670 target snapshots that no longer exist on the source.
 - [x] Alert when Sanoid itself fails and when the source pools stop receiving fresh autosnapshots (syncoid sync snaps would otherwise keep the watchdog green).
