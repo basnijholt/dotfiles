@@ -64,20 +64,18 @@ Verify a key or mouse return requires authentication before the restored Dell sh
 After authentication confirm the Dell is main again with `Headless` off and the idle interval starts fresh.
 A failed check means the feature is not suitable for unattended use on that setup.
 
-**Recovery:** `~/Library/Application Support/tamper-lock-pending` is recovery intent, not a preference; do not delete it to dismiss an error.
-A graceful agent stop cancels the handoff and requests an immediate lock if input protection was armed.
-With the opt-in still enabled, a restart attempts recovery before checking Input Monitoring and requests an immediate lock if none was confirmed for the interrupted handoff.
-If the Dell or BetterDisplay is unavailable after a confirmed lock, the agent keeps recovery intent but does not repeatedly relock you after you authenticate.
-If Input Monitoring is available, the physical-idle guard continues to lock on input after 600 seconds of inactivity, but new handoffs remain disabled until recovery completes.
-To resume recovery, redock or restore BetterDisplay access, then lock the console normally so the agent can request and verify a fresh immediate lock before making display changes.
-Check `~/Library/Logs/tamper-lock.log` if it still cannot restore.
-It will not reconnect the Dell without positive active-console lock confirmation or turn `Headless` off without a verified usable Dell.
-It verifies the Dell is main before clearing recovery intent, explicitly selecting it if opening the lid left the built-in panel main.
-If a handoff command might still be in flight, the guard keeps recovery intent and waits for the transition before attempting to reverse it.
-Once the guard verifies a reboot since the command was journaled, it reconciles the actual locked display layout instead of waiting for the old command.
-If manual recovery is necessary, stop the agent's retries, obtain and independently verify a real macOS lock (not a sleeping display or screen saver), then restore the Dell as main and verify it is usable before retiring `Headless`.
-Leave the marker for the agent to reconcile on restart; disable the opt-in only after safe restoration, and authenticate normally rather than bypassing the lock.
-If a pending command never applied and the marker cannot be reconciled, retire the stale marker only after a supervised reboot rules out in-flight commands and you have independently confirmed the locked Dell-main layout with `Headless` off.
+**Recovery:** `~/Library/Application Support/tamper-lock-pending` records recovery intent, not a preference; do not delete it to dismiss an error.
+Once the idle deadline is reached, a return or interruption requests an immediate native lock.
+A restart with the opt-in enabled tries to recover before checking Input Monitoring.
+The guard makes display changes only after confirming a lock on your active console, verifies that the Dell is usable before turning off `Headless`, and verifies the Dell is main before clearing intent.
+If the Dell or BetterDisplay is unavailable, authenticate normally; the guard leaves the intent in place without rearming the idle lock or repeatedly relocking you.
+Restore the dock or BetterDisplay and lock the console normally to retry, restarting the LaunchAgent while locked if it exited for lack of Input Monitoring.
+Check `~/Library/Logs/tamper-lock.log` for the reason if recovery is deferred.
+If a BetterDisplay write may have been dispatched but its effect was not confirmed, the guard does not reverse or replay it and the log asks for supervised recovery.
+For supervised recovery, stop the LaunchAgent and reboot under supervision to rule out delayed display changes.
+Use a separate way to reach the Mac and independently confirm a genuine macOS lock (not a sleeping display or screen saver) before changing the displays.
+Restore and verify the usable Dell as main before turning off `Headless`, then verify the final layout is still locked with the Dell main and `Headless` off.
+Only after those checks may you retire the marker and restart the agent or disable the opt-in.
 `--once` and `--dry-run` never engage the handoff or recovery path.
 
 ## Dedicated headless Macs (M1 and M2)

@@ -2,18 +2,13 @@
 # Headless polling can miss attachments between polls, and reconnects may lock the session.
 # Physical-idle mode locks only on resumed physical input after the configured idle period.
 # Both are best effort: the first frame or input can get through.
-{
-  config,
-  lib,
-  pkgs,
-  ...
-}:
+{ config, lib, pkgs, ... }:
 
 let
   cfg = config.local.tamperLock;
   homeDir = "/Users/${config.system.primaryUser}";
   logDir = "${homeDir}/Library/Logs/tamper-lock";
-  awayGuard = pkgs.runCommandNoCC "tamper-lock-auto-away" { } ''
+  awayGuard = pkgs.runCommand "tamper-lock-auto-away" { } ''
     mkdir -p "$out"
     cp ${./tamper-lock.py} "$out/tamper-lock.py"
     cp ${./tamper-lock-away.py} "$out/tamper-lock-away.py"
@@ -34,11 +29,7 @@ in
       {
         assertion =
           !cfg.autoAway
-          || (
-            config.networking.hostName == "basnijholt-macbook-pro-m5"
-            && !cfg.enable
-            && cfg.physicalIdleSeconds == 600
-          );
+          || (config.networking.hostName == "basnijholt-macbook-pro-m5" && !cfg.enable && cfg.physicalIdleSeconds == 600);
         message = "local.tamperLock.autoAway is only for the daily M5 with 600-second physical idle monitoring.";
       }
     ];

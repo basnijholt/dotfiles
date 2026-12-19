@@ -22,8 +22,6 @@ PHYSICAL_TRANSPORTS = (*EXTERNAL_TRANSPORTS, "FIFO", "SPI")
 KEYBOARD_MOUSE_USAGES = ((1, 2), (1, 6))
 AWAY_INPUT_USAGES = (*KEYBOARD_MOUSE_USAGES, (12, 1))  # Separate Consumer Control collections, e.g. media keys.
 
-LOGGER = logging.getLogger(__name__)
-
 ATTACHMENT_REASONS = {
     "external_displays": "external display attached",
     "external_inputs": "external keyboard or mouse attached",
@@ -120,15 +118,15 @@ def read_active_console_lock() -> bool | None:
     users = root.get("IOConsoleUsers") if isinstance(root, dict) else None
     if not isinstance(users, list) or not all(isinstance(user, dict) for user in users):
         return None
-    active = [user for user in users if user.get("kCGSSessionOnConsoleKey") in (True, 1)]
+    active = [user for user in users if user.get("kCGSSessionOnConsoleKey") is True]
     if len(active) != 1:
         return None
     user = active[0]
-    if user.get("kCGSSessionUserIDKey") != os.getuid() or user.get("kCGSSessionLoginDoneKey") not in (True, 1):
+    if user.get("kCGSSessionUserIDKey") != os.getuid() or user.get("kCGSessionLoginDoneKey") is not True:
         return None
     # The lock flag can be absent in an otherwise positively identified unlocked session.
     locked = user.get("CGSSessionScreenIsLocked", False)
-    return bool(locked) if type(locked) in (bool, int) and locked in (0, 1) else None
+    return locked if isinstance(locked, bool) else None
 
 
 def read_hardware_state() -> HardwareState:
@@ -138,7 +136,7 @@ def read_hardware_state() -> HardwareState:
         external_displays=read_attachments("DCPAVServiceProxy", lambda entry: entry.get("Location") == "External"),
         external_inputs=read_attachments("IOHIDInterface", is_external_input),
         thunderbolt_docks=read_attachments("IOThunderboltSwitch", is_external_switch),
-        screen_locked=read_screen_locked(),
+        screen_locked=parse_screen_locked(read_ioreg("-n", "Root")),
     )
 
 
@@ -182,13 +180,8 @@ def read_away_hardware() -> HardwareState | None:
 
 
 def evaluate_transition(prev: HardwareState | None, curr: HardwareState) -> tuple[HardwareState, str | None]:
-    state = (
-        curr
-        if prev is None
-        else replace(
-            prev,
-            **{key: value for key, value in vars(curr).items() if value is not None},
-        )
+    state = curr if prev is None else replace(
+        prev, **{key: value for key, value in vars(curr).items() if value is not None},
     )
     attachment_reason = state.pending_attachment
     startup_reason = state.pending_startup_attachment
@@ -232,11 +225,11 @@ def lock_screen() -> None:
     try:
         request_screen_lock()
     except (OSError, AttributeError, ctypes.ArgumentError) as exc:
-        LOGGER.warning("Screen lock unavailable (%s); putting the display to sleep", exc)
+        logging.warning("Screen lock unavailable (%s); putting the display to sleep", exc)
         try:
             subprocess.run(["/usr/bin/pmset", "displaysleepnow"], check=True, timeout=5)
         except (OSError, subprocess.SubprocessError) as exc:
-            LOGGER.error("Could not put the display to sleep: %s", exc)
+            logging.error("Could not put the display to sleep: %s", exc)
 
 
 def read_screen_locked() -> bool | None:
@@ -265,7 +258,7 @@ class PhysicalIdle:
         elapsed = now - self.last_input
         self.last_input = now  # Consume the idle interval before checking or locking.
         if elapsed >= self.seconds and self.check_console():
-            LOGGER.info("%s: physical input resumed after idle", "Would lock" if self.dry_run else "Locking")
+            logging.info("%s: physical input resumed after idle", "Would lock" if self.dry_run else "Locking")
             if not self.dry_run:
                 lock_screen()
 
@@ -277,24 +270,28 @@ def bind(library, name, restype, *argtypes):
     return fn
 
 
-def drive_away(idle, run, mode, healthy) -> None:
-    # Never queue more than one scan, and keep driving CFRunLoop while the scan is blocked in I/O.
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        scan = None
-        try:
-            while not idle.stopped and healthy():
-                if scan is None or scan.done():
-                    if scan is not None:
-                        scan.result()
-                    scan = worker.submit(idle.tick)
-                if run(mode, 1.0, False) != 3:  # kCFRunLoopRunTimedOut
-                    break
-            raise RuntimeError("HID monitoring stopped")
-        finally:
+def drive_hid(idle, run, mode, worker=None, healthy=None) -> None:
+    scan = None
+    try:
+        while True:
+            if worker is None:
+                idle.check_console()
+            elif idle.stopped or not healthy():
+                break
+            elif scan is None or scan.done():
+                if scan is not None:
+                    scan.result()
+                scan = worker.submit(idle.tick)
+            if run(mode, 1.0, False) != 3:  # kCFRunLoopRunTimedOut
+                break
+        raise RuntimeError("HID monitoring stopped" if worker else "HID run loop stopped")
+    finally:
+        if worker:
             idle.stop()
 
 
-def run_physical_idle(idle: PhysicalIdle, *, away=False) -> None:
+def run_physical_idle(idle: PhysicalIdle, *, worker=None) -> None:
+    away = worker is not None
     ptr, uint, index = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_long
     boolean, status = ctypes.c_ubyte, ctypes.c_int
     callback_type = ctypes.CFUNCTYPE(None, ptr, status, ptr, ptr)
@@ -396,16 +393,13 @@ def run_physical_idle(idle: PhysicalIdle, *, away=False) -> None:
                     finally:
                         release(connected)
 
-                drive_away(idle, run, mode, healthy)
-                return
-            while True:
-                idle.check_console()  # Notice native lock/unlock even without any input values.
-                if run(mode, 1.0, False) != 3:  # kCFRunLoopRunTimedOut
-                    raise RuntimeError("HID run loop stopped")
+                drive_hid(idle, run, mode, worker, healthy)
+            else:
+                drive_hid(idle, run, mode)
     except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
         if away and idle.stopped:
             raise
-        LOGGER.warning("Physical idle monitoring unavailable: %s", exc)
+        logging.warning("Physical idle monitoring unavailable: %s", exc)
 
 
 def load_away():
@@ -424,23 +418,18 @@ def run_auto_away(seconds: int) -> None:
         lock=request_screen_lock,
     )
 
-    def terminate(_signum, _frame):
-        # Cancel forward changes and request a lock before waiting for any worker I/O.
-        idle.stop()
-
-    previous = signal.signal(signal.SIGTERM, terminate)
+    previous = signal.signal(signal.SIGTERM, lambda *_: idle.stop())
     try:
-        idle.restore()  # Try recovery first, independently of Input Monitoring.
-        try:
-            if not idle.stopped:
-                run_physical_idle(idle, away=True)
-            # If HID monitoring was unavailable, still retry deferred recovery once the console locks.
-            while not idle.stopped and not idle.restore():
-                time.sleep(5)
-        finally:
-            idle.finish()
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            try:
+                worker.submit(idle.finish).result()  # Before asking for Input Monitoring access.
+                if not idle.stopped:
+                    run_physical_idle(idle, worker=worker)
+            finally:
+                idle.stop()
+                worker.submit(idle.finish).result()
     except away["IO_ERRORS"] + (ValueError,):
-        LOGGER.warning("Automatic-away monitoring or recovery failed; launchd will retry")
+        logging.warning("Automatic-away monitoring or recovery failed; launchd will retry")
         raise SystemExit(1) from None
     finally:
         signal.signal(signal.SIGTERM, previous)
@@ -462,7 +451,7 @@ def main() -> None:
         if args.physical_idle_seconds <= 0:
             parser.error("--physical-idle-seconds must be positive")
         if args.once:
-            LOGGER.info("Physical idle mode: screen_locked=%s", read_screen_locked())
+            logging.info("Physical idle mode: screen_locked=%s", read_screen_locked())
         elif args.auto_away and not observe_only:
             run_auto_away(args.physical_idle_seconds)
         else:
@@ -478,9 +467,9 @@ def main() -> None:
             for key in ATTACHMENT_REASONS:
                 devices = getattr(curr, key)
                 counts[key] = None if devices is None else len(devices)
-            LOGGER.info("%s attachment_counts=%s", curr, counts)
+            logging.info("%s attachment_counts=%s", curr, counts)
         if reason:
-            LOGGER.info("%s: %s", "Would lock" if observe_only else "Locking", reason)
+            logging.info("%s: %s", "Would lock" if observe_only else "Locking", reason)
             if not observe_only:
                 lock_screen()
         if args.once:

@@ -7,7 +7,9 @@ import os
 import subprocess
 import time
 from contextlib import ExitStack
-from uuid import UUID
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import RLock
 
 LOGGER = logging.getLogger(__name__)
 
@@ -15,17 +17,15 @@ APP = "/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay"
 DELL = "DELL U4025QW"
 VIRTUAL = "Headless"
 IO_ERRORS = (OSError, subprocess.SubprocessError, RuntimeError, AttributeError, C.ArgumentError)
-CONNECT_HEADLESS = VIRTUAL, True, "headless-on"
-DISCONNECT_DELL = DELL, False, "dell-off"
 
 
-class CommandNotApplied(RuntimeError):
+class CLINotLaunched(RuntimeError):
     pass
 
 
-def require(condition):
+def require(condition, reason="away safety check failed"):
     if not condition:
-        raise RuntimeError("away safety check failed")
+        raise RuntimeError(reason)
 
 
 def sync_directory(path):
@@ -36,26 +36,15 @@ def sync_directory(path):
         os.close(fd)
 
 
-def read_boot_session():
-    try:
-        output = subprocess.check_output(
-            ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], stderr=subprocess.DEVNULL, timeout=1
-        )
-        return UUID(output.decode("ascii").strip())
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-
-
-def wait_for_recovery(probe, *args):
-    for _ in range(8):
+def wait_for(probe, on_error=lambda: None):
+    for _ in range(6):
         try:
-            result = probe(*args)
-            if result:
+            if result := probe():
                 return result
         except IO_ERRORS:
-            pass  # BetterDisplay and CoreGraphics may temporarily disagree during a transition.
-        time.sleep(0.25)
-    raise RuntimeError("recovery state unconfirmed")
+            on_error()  # BetterDisplay and CoreGraphics may briefly disagree during a transition.
+        time.sleep(0.2)
+    raise RuntimeError("expected console or display state not observed")
 
 
 def bind(library, name, restype, *argtypes):
@@ -71,74 +60,54 @@ def command(*args, permit=lambda: None):
     try:
         return subprocess.check_output([APP, *args], **options)
     except (FileNotFoundError, PermissionError) as exc:
-        raise CommandNotApplied("could not launch BetterDisplay CLI") from exc
-    except subprocess.CalledProcessError as exc:
-        if exc.returncode > 0:
-            raise CommandNotApplied("BetterDisplay CLI rejected the command") from exc
-        raise  # Signal termination and timeouts do not establish whether a write was accepted.
+        raise CLINotLaunched("could not launch BetterDisplay CLI") from exc
 
 
 def connected_displays(output):
+    active = {}
     try:
-        flags = {}
         for row in json.loads(output)["results"]:
-            feature, value, target = row["feature"], row["value"], row["target"]
-            require(row["status"] == "succeeded" and row["operation"] == "get")
-            require(feature in ("connected", "main") and type(value) is bool)
-            key = target["name"], target["displayID"], target["UUID"]
-            values = flags.setdefault(key, {})
-            require(feature not in values)
-            values[feature] = value
-        active, mains = {}, []
-        for (name, display_id, uuid), values in flags.items():
-            if not values["connected"]:
-                require(not values.get("main"))
-                continue
-            require(isinstance(name, str) and bool(uuid) and type(display_id) is int and display_id > 0)
-            require(name not in active and display_id not in active.values())
-            active[name] = display_id
-            if values["main"]:
-                mains.append(display_id)
-        require(len(mains) == 1)
-        return active, mains[0]
+            require((row["operation"], row["feature"], row["status"]) == ("get", "connected", "succeeded"))
+            require(type(row["value"]) is bool)
+            if row["value"]:
+                target = row["target"]
+                name, display_id = target["name"], target["displayID"]
+                require(isinstance(name, str) and type(display_id) is int and display_id > 0)
+                require(name not in active and display_id not in active.values())
+                active[name] = display_id
     except (KeyError, TypeError, ValueError) as exc:
         raise RuntimeError("unknown display topology") from exc
+    return active
 
 
 class DisplayControl:
     assertion = 0
 
     def topology(self):
-        displays, main = connected_displays(command("get", "-objectType=display", "-connected", "-main", "-json"))
+        displays = connected_displays(command("get", "-objectType=display", "-connected", "-json"))
         cg = C.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
         uint, ptr = C.c_uint32, C.POINTER(C.c_uint32)
         # A connected display record is not necessarily an active, usable desktop (e.g. mirroring).
         ids, count = (uint * 32)(), uint()
         require(bind(cg, "CGGetActiveDisplayList", C.c_int, uint, ptr, ptr)(len(ids), ids, C.byref(count)) == 0)
         require(count.value < len(ids) and set(ids[: count.value]) == set(displays.values()))
-        require(bind(cg, "CGMainDisplayID", uint)() == main)
+        main = bind(cg, "CGMainDisplayID", uint)()
+        require(main in displays.values())
         for feature in ("CGDisplayPixelsWide", "CGDisplayPixelsHigh"):
             size = bind(cg, feature, C.c_size_t, uint)
             require(all(size(display_id) > 0 for display_id in displays.values()))
         return displays, next(name for name, display_id in displays.items() if display_id == main)
 
-    def virtual_connected(self):
-        result = command("get", "-objectType=virtualScreen", f"-name={VIRTUAL}", "-connected").strip()
-        require(result in (b"on", b"off"))
-        return result == b"on"
-
-    def set_connected(self, name, on, permit):
+    def connected(self, name):
         kind = "virtualScreen" if name == VIRTUAL else "display"
-        self.set_feature(kind, name, f"-connected={'on' if on else 'off'}", permit)
+        output = command("get", f"-objectType={kind}", f"-name={name}", "-connected").strip()
+        require(output in (b"on", b"off"), f"cannot determine whether {name} is connected")
+        return output == b"on"
 
-    def set_dell_main(self, permit):
-        self.set_feature("display", DELL, "-main=on", permit)
-
-    def set_feature(self, kind, name, feature, permit):
-        result = command("set", f"-objectType={kind}", f"-name={name}", feature, permit=permit)
-        if result.strip() == b"Failed.":
-            raise CommandNotApplied("BetterDisplay CLI rejected the write")
-        require(b"Failed." not in result)  # A mixed reply does not establish whether the write applied.
+    def set(self, name, feature, permit):
+        kind = "virtualScreen" if name == VIRTUAL else "display"
+        output = command("set", f"-objectType={kind}", f"-name={name}", feature, permit=permit)
+        require(b"Failed." not in output, f"BetterDisplay did not confirm {name} {feature}")
 
     def acquire(self):
         self.io = C.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
@@ -179,227 +148,217 @@ class DisplayControl:
 
 
 class AwayIdle:
-    def __init__(self, seconds, display, marker, *, hardware, console, lock, boot_session=read_boot_session):
+    def __init__(self, seconds, display, marker, *, hardware, console, lock):
         self.seconds, self.display, self.marker = seconds, display, marker
         self.hardware, self.console, self.lock = hardware, console, lock
-        self.boot_session = boot_session
-        self.last_input, self.attempt = time.monotonic(), None
-        self.locked = self.baseline = self.dell = self.headless = None
-        self.armed = self.tripped = self.stopped = False
+        # Only these signals are shared with HID and SIGTERM; never hold the gate across probes or CLI calls.
+        self.gate = RLock()
+        self.last_input = time.monotonic()
+        self.protect = self.tripped = self.stopped = False
+        self.attempt = self.notice = None
+        self.was_locked = False
 
     def input(self):
-        previous, self.last_input = self.last_input, time.monotonic()
-        if self.armed:
-            self.trip()
-        elif not self.stopped and self.last_input - previous >= self.seconds and self.locked is False:
-            self.request_lock()
-
-    def request_lock(self):
-        try:
-            self.lock()
-        except IO_ERRORS:
-            LOGGER.warning("Immediate automatic-away lock request failed")
+        with self.gate:
+            now = time.monotonic()
+            if self.protect and now - self.last_input >= self.seconds:
+                self.trip()
+            self.last_input = now
 
     def trip(self):
-        if self.armed and not self.tripped:
-            self.tripped = True
-            LOGGER.info("Locking: guarded display handoff ended")
-            self.request_lock()
+        with self.gate:
+            if not self.tripped:
+                self.tripped, self.protect = True, False
+                try:
+                    self.lock()
+                except IO_ERRORS:
+                    LOGGER.warning("Immediate automatic-away lock request failed")
 
     def stop(self):
-        self.stopped = True
-        self.trip()
+        with self.gate:
+            self.stopped = True
+            if self.protect and time.monotonic() - self.last_input >= self.seconds:
+                self.trip()
 
-    def permit_handoff(self):
-        require(not self.tripped and not self.stopped and self.last_input == self.attempt)
+    def record(self, intent):
+        # Replace one file atomically, flushing both the contents and the directory entry before dispatch.
+        if intent is None:
+            self.marker.unlink()
+        else:
+            with NamedTemporaryFile(dir=self.marker.parent, delete=False) as tmp:
+                try:
+                    tmp.write(intent.encode("ascii"))
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                    os.replace(tmp.name, self.marker)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
+        sync_directory(self.marker.parent)
 
-    def deadline_reached(self):
-        return (
-            self.baseline is not None
-            and not self.stopped
-            and self.last_input == self.attempt
-            and time.monotonic() - self.attempt >= self.seconds
-        )
-
-    def check(self):
-        self.permit_handoff()
-        # DCP, HID and Thunderbolt entries are physical probes, never replaced by a new sample mid-handoff.
-        require(self.hardware() == self.baseline and self.display.held())
-        self.permit_handoff()
-
-    def wait_for(self, old, new):
-        # A CLI reply may precede the actual display transition. Only the two known layouts are admissible.
-        for _ in range(6):
-            self.check()
-            current, _ = self.display.topology()
-            if current.keys() == new.keys() and all(
-                value is None or current[key] == value for key, value in new.items()
-            ):
-                self.check()
-                return current
-            require(current == old)
-            time.sleep(0.2)
-        raise RuntimeError("display transition did not settle")
-
-    def settle_change(self, pending):
-        pending.rmdir()
-        sync_directory(self.marker)  # Make removal durable before any inverse command.
-
-    def change_display(self, change, old, new):
-        name, on, entry = change
-        boot = self.boot_session()
-        require(boot is not None)
-        # Encode the boot session in the entry name so it is recorded atomically, before dispatch.
-        pending = self.marker / f"{entry}.{boot}"
+    def change(self, name, feature, observed, *, check=None, permit=None):
+        intent, pending = ("handoff", "pending") if check else ("deferred", "supervised")
+        permit = permit or self.require_locked
 
         def prepare():
-            # Journal just before dispatch, after checking that BetterDisplay is running.
-            self.permit_handoff()
-            pending.mkdir(mode=0o700)
+            permit()
+            self.record(pending)
             try:
-                sync_directory(self.marker)
-                self.permit_handoff()
-            except (OSError, RuntimeError):
-                # The CLI cannot be invoked until prepare returns successfully.
-                self.settle_change(pending)
+                permit()
+            except IO_ERRORS:  # Never dispatched.
+                self.record(intent)
                 raise
 
         try:
-            self.display.set_connected(name, on, prepare)
-        except CommandNotApplied:
-            self.trip()
-            self.settle_change(pending)  # There is no outstanding write, independent of the layout.
+            self.display.set(name, feature, prepare)
+        except CLINotLaunched:
+            self.record(intent)
             raise
-        current = self.wait_for(old, new)
-        if name == VIRTUAL:
-            require(self.display.virtual_connected())
-        self.settle_change(pending)
-        return current
 
-    def handoff(self):
-        normal = {DELL: self.dell}
-        require(self.display.topology() == (normal, DELL) and not self.display.virtual_connected())
-        self.check()
-        self.marker.mkdir(mode=0o700)
-        sync_directory(self.marker.parent)
-        self.check()
-        both = self.change_display(CONNECT_HEADLESS, normal, {DELL: self.dell, VIRTUAL: None})
-        self.check()
-        away = self.change_display(DISCONNECT_DELL, both, {VIRTUAL: both[VIRTUAL]})
-        self.headless = away[VIRTUAL]
-        LOGGER.info("Guarding virtual desktop")
+        def probe():
+            if check:
+                try:
+                    check()
+                except IO_ERRORS:
+                    self.trip()  # Still observe any write already dispatched before attempting recovery.
+            return observed()
+
+        result = wait_for(probe, self.trip if check else lambda: None)
+        self.record(intent)  # A successful CLI reply alone doesn't prove the transition.
+        return result
+
+    def guard(self, epoch):
+        # One worker keeps the baseline and layouts local for the entire handoff.
+        deadline = epoch + self.seconds
+
+        def permit():
+            require(not self.stopped and not self.tripped and self.last_input == epoch, "handoff cancelled")
+
+        def check():
+            permit()
+            require(self.hardware() == baseline and self.display.held(), "dock, console or assertion changed")
+            permit()
+
+        try:
+            baseline = self.hardware()
+            normal, main = self.display.topology()
+            require(baseline is not None and normal.keys() == {DELL} and main == DELL)
+            require(not self.display.connected(VIRTUAL) and time.monotonic() < deadline)
+            permit()
+            self.display.acquire()
+            while (remaining := deadline - time.monotonic()) > 0:
+                check()
+                time.sleep(min(1, remaining))
+            check()
+            require(self.display.topology() == (normal, DELL) and not self.display.connected(VIRTUAL))
+            self.record("handoff")
+
+            def both():
+                active, _ = self.display.topology()
+                if active == normal:
+                    return None
+                require(active.keys() == {DELL, VIRTUAL} and active[DELL] == normal[DELL])
+                return active if self.display.connected(VIRTUAL) else None
+
+            displays = self.change(VIRTUAL, "-connected=on", both, check=check, permit=permit)
+            only_virtual = ({VIRTUAL: displays[VIRTUAL]}, VIRTUAL)
+
+            def virtual_only():
+                layout = self.display.topology()
+                if layout == only_virtual:
+                    return True
+                require(layout[0] == displays)
+                return False
+
+            def can_disconnect():
+                require(self.display.topology()[0] == displays, "virtual desktop no longer usable")
+                permit()
+
+            check()
+            self.change(DELL, "-connected=off", virtual_only, check=check, permit=can_disconnect)
+            LOGGER.info("Guarding virtual desktop")
+            while True:
+                check()
+                require(self.display.topology() == only_virtual)
+                time.sleep(1)
+        except IO_ERRORS as exc:
+            with self.gate:
+                if self.last_input == epoch and time.monotonic() >= deadline:
+                    self.trip()
+            LOGGER.debug("Automatic-away preflight or handoff ended: %s", exc)
+        finally:
+            self.display.release()
 
     def require_locked(self):
-        require(self.console() is True)
+        require(self.console() is True, "own active console lock not confirmed")
 
-    def change_visible(self, name, on):
-        active, _ = self.display.topology()
-        return (name in active) == on and (name != VIRTUAL or self.display.virtual_connected() == on)
-
-    def physical_main(self):
-        active, main = self.display.topology()
-        if DELL in active and VIRTUAL not in active and not self.display.virtual_connected():
-            return main
-        return None
-
-    def restore(self) -> bool:
+    def restore(self):
         try:
-            self.marker.stat()
+            intent = self.marker.read_text(encoding="ascii")
         except FileNotFoundError:
             return True
-        confirmed = self.marker / "lock-confirmed"
-        # A durable receipt prevents launchd from relocking an authenticated user on every failed retry.
-        if confirmed.is_dir() and self.console() is not True:
-            return False
-        # No display sleep fallback: only an affirmative own active-console lock permits restoration.
-        self.lock()
-        wait_for_recovery(lambda: self.console() is True)
-        confirmed.mkdir(mode=0o700, exist_ok=True)
-        sync_directory(self.marker)
-        changes = {entry: (name, on) for name, on, entry in (CONNECT_HEADLESS, DISCONNECT_DELL)}
-        for pending in self.marker.iterdir():
-            if pending == confirmed:
-                continue
-            entry, _, saved_boot = pending.name.partition(".")
-            require(entry in changes)
-            try:
-                recorded = UUID(saved_boot)
-            except ValueError:
-                recorded = None
-            current_boot = self.boot_session() if recorded is not None else None
-            if current_boot is None or current_boot == recorded:
-                # An agent restart alone does not rule out a delayed write.
-                wait_for_recovery(self.change_visible, *changes[entry])
-            self.settle_change(pending)
-        try:
-            current, _ = self.display.topology()
-        except IO_ERRORS:
-            current = {}
-        if DELL not in current:
-            self.display.set_connected(DELL, True, self.require_locked)
-            wait_for_recovery(self.change_visible, DELL, True)
-        if self.display.virtual_connected():
-            self.display.set_connected(VIRTUAL, False, self.require_locked)
-        if wait_for_recovery(self.physical_main) != DELL:
-            # Opening the lid can keep the built-in panel main after Headless is retired.
-            self.display.set_dell_main(self.require_locked)
-            wait_for_recovery(lambda: self.physical_main() == DELL)
-        confirmed.rmdir()
-        self.marker.rmdir()
-        self.locked = True
-        LOGGER.info("Restored physical display after console lock")
-        return True
+        except (UnicodeError, IsADirectoryError):
+            intent = "unknown"
 
-    def cancel(self):
-        self.baseline = None
-        self.display.release()
+        self.protect = False
+        try:
+            if intent in ("handoff", "pending"):
+                self.trip()  # No duplicate request if the HID callback already tripped the guard.
+                intent = "deferred" if intent == "handoff" else "supervised"
+                self.record(intent)
+                wait_for(lambda: self.console() is True)
+            require(intent == "deferred", "supervised recovery required; see the nix-darwin README")
+            if self.console() is not True:
+                return False
+
+            def usable_dell():
+                return DELL in self.display.topology()[0]
+
+            def virtual_off():
+                return VIRTUAL not in self.display.topology()[0] and not self.display.connected(VIRTUAL)
+
+            def locked_dell():
+                require(usable_dell(), "Dell not usable")
+                self.require_locked()
+
+            if not self.display.connected(DELL):
+                self.change(DELL, "-connected=on", usable_dell)
+            if not virtual_off():
+                self.change(VIRTUAL, "-connected=off", virtual_off, permit=locked_dell)
+            if self.display.topology()[1] != DELL:
+                self.change(DELL, "-main=on", lambda: self.display.topology()[1] == DELL, permit=locked_dell)
+            require(self.display.topology()[1] == DELL and virtual_off())
+            self.record(None)
+            LOGGER.info("Restored physical display after console lock")
+            return True
+        except IO_ERRORS as exc:
+            message = str(exc)
+            if self.notice != message:
+                LOGGER.warning("Automatic-away recovery: %s", message)
+                self.notice = message
+            return False
 
     def finish(self):
-        self.trip()
         try:
-            self.cancel()
+            self.restore()
         finally:
-            if self.restore() and self.armed:
-                self.locked, self.armed, self.tripped = True, False, False
+            with self.gate:
+                self.tripped = self.protect = False
+                self.last_input = time.monotonic()
+                self.was_locked = True  # Authentication need not deliver any observed HID value.
 
     def tick(self):
-        can_preflight = not self.armed and self.baseline is None and self.restore()
-        try:
-            if self.armed:
-                self.check()
-                require(self.display.topology() == ({VIRTUAL: self.headless}, VIRTUAL))
-                self.permit_handoff()
-                return
-
-            if self.baseline is not None:
-                self.armed = self.deadline_reached()  # Protect the deadline before making any more probes.
-                self.check()
-                if self.armed:
-                    self.handoff()
-                return
-
+        if not self.stopped and not self.tripped and self.restore():
             locked = self.console()
-            if locked is False and self.locked is True:
-                self.last_input = time.monotonic()
-            if locked is not None or self.locked is not True:
-                self.locked = locked
-            epoch = self.last_input
+            with self.gate:
+                if locked is False and self.was_locked:
+                    self.last_input = time.monotonic()
+                if locked is not None:
+                    self.was_locked = locked
+                self.protect = locked is False and not self.stopped and not self.tripped
+                epoch = self.last_input
             remaining = self.seconds - (time.monotonic() - epoch)
-            if can_preflight and locked is False and self.attempt != epoch and 0 < remaining <= 15 and not self.stopped:
+            if self.protect and self.attempt != epoch and 0 < remaining <= 15:
                 self.attempt = epoch
-                state = self.hardware()
-                require(state is not None)
-                normal, main = self.display.topology()
-                require(normal.keys() == {DELL} and main == DELL and not self.display.virtual_connected())
-                self.permit_handoff()
-                require(self.hardware() == state and time.monotonic() - epoch < self.seconds)
-                self.permit_handoff()
-                self.display.acquire()
-                self.baseline, self.dell = state, normal[DELL]
-                self.check()
-        except IO_ERRORS:
-            if self.armed or self.deadline_reached():  # A probe begun before the deadline can fail after it.
-                self.armed = True
-                self.finish()
-            else:
-                self.cancel()
+                self.guard(epoch)
+        if self.tripped:
+            self.finish()
