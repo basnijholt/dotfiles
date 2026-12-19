@@ -42,48 +42,37 @@ After fixing access, restart the LaunchAgent because it does not retry after a c
 
 ### Optional guarded display handoff
 
-`local.tamperLock.autoAway` is **off by default** and can only be set to `true` in the daily `basnijholt-macbook-pro-m5` profile in [`flake.nix`](flake.nix), not the headless profile.
+`local.tamperLock.autoAway` is **off by default** and is only for the daily `basnijholt-macbook-pro-m5` profile in [`flake.nix`](flake.nix), not the headless profile.
 Do not enable it unattended; activation and hardware acceptance need separate approval.
-It needs the existing Input Monitoring grant for the versioned Nix Python, a closed lid on AC, and your own active and unlocked Aqua console.
-Start with `DELL U4025QW` as the sole active, main display and an existing `Headless` virtual screen definition switched off and configured for an independent desktop, not mirroring.
-BetterDisplay must already be running with CLI integration enabled and a compatible Pro license (CLI reads observed on 5.4.1).
-Existing associations must allow independent connect/disconnect; the guard does not edit them or change any privacy or power preferences.
-The daily profile keeps the native 600-second idle timer, 10-minute display sleep, and 300-second password grace.
+It needs the existing Input Monitoring grant, a closed lid on AC, and your own active and unlocked Aqua console.
+Start with `DELL U4025QW` as the sole usable main display and `Headless` defined in BetterDisplay as an independent desktop, switched off and not mirroring.
+BetterDisplay must already be running with CLI integration and a compatible Pro license.
+The read-only BetterDisplay command `get -objectType=virtualScreen -name=Headless -associated '-targetName=DELL U4025QW'` must return `off`.
+An association, failed read, or unexpected answer blocks the handoff before any display write; the guard does not edit associations, privacy, or power settings.
+In a supervised trial, BetterDisplay 5.4.1 disconnected `Headless` shortly after it appeared because the associated Dell was connected; the handoff did not succeed.
+A working handoff with this prerequisite has **not** been verified on hardware.
 
-In the last 15 seconds before the deadline the guard checks the dock and console and takes a process-owned display-idle sleep assertion, which it drops on cancellation, lock, or process exit.
-At 600 seconds of observed physical HID inactivity it verifies a usable `Headless` desktop before disconnecting the Dell so it can go to standby.
-A return, hardware identity change (including removals), probe uncertainty, or failed handoff requests an immediate native lock if your active console can be identified.
-If standby changes the KVM or DCP registry identities, the guard locks rather than treating the new identities as normal.
-The guard cannot intercept every first frame or input, and hardware is sampled rather than continuously intercepted.
+The guard checks the dock in the last 15 seconds of the 600-second physical idle interval and holds a process-owned display-idle sleep assertion during the handoff.
+It verifies both desktops are active before disconnecting the Dell; a merely online, sleeping display is not usable.
+Physical return, hardware changes, or uncertainty during a guarded handoff request an immediate macOS lock on your own active console, without waiting for BetterDisplay.
+On normal return, the guard makes one attempt to restore the Dell after a successful native immediate lock request and a positive console lock observation, never on the saver flag alone.
+It verifies the Dell is usable before turning off `Headless` and that the Dell is the sole usable main display before clearing the obligation.
+The daily profile retains native idle, display sleep, and password grace; a display-idle assertion does not prove that macOS suppresses the native saver or supports closed-lid operation without the Dell.
+The guard cannot intercept every first frame or input and samples the hardware rather than intercepting every change.
 
-**Supervised acceptance:** Use the real dock, monitor, and KVM, have a separate way to reach the Mac, and keep someone present who can authenticate and restore displays.
-First verify that physical activity during preflight leaves the Dell on and the virtual screen off.
-Then leave all physical inputs alone for **more than 900 seconds** (600-second native idle plus 300-second password grace) while testing the automation GUI remotely: verify actual Dell standby, stable KVM devices, and a usable, unlocked sole virtual desktop even past the native deadline and grace.
-A display-idle assertion is not proof that macOS suppresses its native screen saver or that closed-lid operation continues without the Dell.
-Verify a key or mouse return requires authentication before the restored Dell shows the session, including during the native password grace.
-Test representative lid, AC, KVM and interrupted-agent cases separately.
-After authentication confirm the Dell is main again with `Headless` off and the idle interval starts fresh.
-A failed check means the feature is not suitable for unattended use on that setup.
+**Supervised acceptance:** Keep a separate way to reach the Mac and someone present who can authenticate and restore displays.
+Verify preflight cancellation, then test actual Dell standby, stable KVM devices, and a usable unlocked virtual desktop for more than 900 seconds (600 seconds idle plus 300 seconds native password grace).
+Verify a physical return requires authentication before the restored Dell shows the session, including during the grace period, and check lid, power, dock, and interrupted-agent cases separately.
+A failed check means this setup is not suitable for unattended use.
 
-**Recovery:** `~/Library/Application Support/tamper-lock-pending` records recovery intent, not a preference; do not delete it to dismiss an error.
-Once the idle deadline is reached, a return or interruption requests an immediate native lock.
-A restart with the opt-in enabled tries to recover before checking Input Monitoring.
-A lock flag alone can reflect the native password grace, so recovery requires a native immediate lock request to return successfully on your active console and then a positive lock flag.
-Those checks do not prove macOS presented a password challenge; verify authentication during supervised acceptance.
-The guard verifies that the Dell is usable before turning off `Headless` and verifies the Dell is main before clearing display recovery intent.
-A failed pre-handoff lock can leave a lock-only intent, which never authorizes display changes.
-The guard keeps a lock obligation until those checks succeed, using launchd to retry if Input Monitoring is unavailable.
-If the Dell or BetterDisplay is unavailable after a confirmed lock, authenticate normally; the intent blocks new handoffs without forcing another recovery lock.
-The ordinary physical-idle lock still applies on return after a fresh 600-second interval.
-Restore the dock or BetterDisplay and lock the console normally to retry, restarting the LaunchAgent while locked if it exited for lack of Input Monitoring.
-On deferred recovery, the guard renews the immediate lock before a display write, not while waiting for an unavailable Dell or an authenticated user.
-Check `~/Library/Logs/tamper-lock.log` for the reason if recovery is deferred.
-If a BetterDisplay write may have been dispatched but its effect was not confirmed, the guard does not reverse or replay it and the log asks for supervised recovery.
-For supervised recovery, stop the LaunchAgent and reboot under supervision to rule out delayed display changes.
-Use a separate way to reach the Mac and independently confirm a genuine macOS lock (not a sleeping display or screen saver) before changing the displays.
-Restore and verify the usable Dell as main before turning off `Headless`, then verify the final layout is still locked with the Dell main and `Headless` off.
-Only after those checks may you retire the marker and restart the agent or disable the opt-in.
-`--once` and `--dry-run` never engage the handoff or recovery path.
+**Recovery:** `~/Library/Application Support/tamper-lock-pending` is a durable obligation, not a preference.
+With the opt-in enabled, launchd retries an owed lock before Input Monitoring is checked, even if Aqua ownership is unknown or HID access is denied.
+A restart never replays display writes; exceptional or interrupted display changes require supervised recovery, even if the CLI later becomes available.
+After a confirmed lock, the marker blocks further handoffs without repeating the recovery lock; ordinary physical-idle locking still applies after a fresh interval.
+Stop the agent and reboot under supervision to rule out delayed display changes, then independently confirm a genuine macOS lock before manually restoring the displays.
+With a separate way to reach the Mac, make the usable Dell main before turning off `Headless` and verify the final locked layout has only the Dell as main.
+Only then retire the marker and restart the agent or disable the opt-in.
+Check `~/Library/Logs/tamper-lock.log` for the reason; `--once` and `--dry-run` do not engage the handoff or recovery path.
 
 ## Dedicated headless Macs (M1 and M2)
 

@@ -147,34 +147,24 @@ def read_away_hardware() -> HardwareState | None:
 
     def input_device(entry):
         transport = entry.get("Transport")
-        if transport in PHYSICAL_TRANSPORTS and not (
-            type(entry.get("PrimaryUsagePage")) is int
-            and type(entry.get("PrimaryUsage")) is int
-            or isinstance(entry.get("DeviceUsagePairs"), list)
-        ):
-            return None
-        if not has_input_usage(entry, AWAY_INPUT_USAGES):
-            return False
-        return transport in PHYSICAL_TRANSPORTS if isinstance(transport, str) else None
+        # Fingerprint physical interfaces regardless of collection, including separate media keys.
+        if isinstance(transport, str):
+            return transport in PHYSICAL_TRANSPORTS
+        return None if has_input_usage(entry, AWAY_INPUT_USAGES) else False
 
-    if read_active_console_lock() is not False:
-        return None
-    if parse_first_bool(read_ioreg("-r", "-k", "AppleClamshellState", timeout=1), "AppleClamshellState") is not True:
-        return None
-    if parse_first_bool(read_ioreg("-r", "-c", "AppleSmartBattery", timeout=1), "ExternalConnected") is not True:
-        return None
+    for query, service, key in (
+        ("-k", "AppleClamshellState", "AppleClamshellState"),
+        ("-c", "AppleSmartBattery", "ExternalConnected"),
+    ):
+        if parse_first_bool(read_ioreg("-r", query, service, timeout=1), key) is not True:
+            return None
     displays = read_attachments("DCPAVServiceProxy", display, timeout=1)
     if not displays:
         return None
     inputs = read_attachments("IOHIDInterface", input_device, timeout=1)
-    if inputs is None:
-        return None
-    docks = read_attachments(
-        "IOThunderboltSwitch",
-        lambda e: is_external_switch(e) if type(e.get("Route String")) is int else None,
-        timeout=1,
-    )
-    if docks is None:
+    # Unlike the headless attachment detector, equality can include the host switch too.
+    docks = read_attachments("IOThunderboltSwitch", lambda _: True, timeout=1)
+    if inputs is None or docks is None:
         return None
     return HardwareState(False, True, True, displays, inputs, docks)
 
@@ -270,33 +260,19 @@ def bind(library, name, restype, *argtypes):
     return fn
 
 
-def drive_hid(idle, run, mode, worker=None, healthy=None) -> None:
-    scan = None
-    try:
-        while True:
-            if worker is None:
-                idle.check_console()
-            elif idle.stopped or not healthy():
-                break
-            elif scan is None or scan.done():
-                if scan is not None:
-                    scan.result()
-                scan = worker.submit(idle.tick)
-            if worker is not None:
-                idle.retry_lock()
-            if run(mode, 1.0, False) != 3:  # kCFRunLoopRunTimedOut
-                break
-        raise RuntimeError("HID monitoring stopped" if worker else "HID run loop stopped")
-    finally:
-        if worker:
-            idle.stop()
+def drive_hid(idle, run, mode, healthy=lambda: True) -> None:
+    while healthy():
+        idle.check_console()
+        if run(mode, 1.0, False) != 3:  # kCFRunLoopRunTimedOut
+            break
+    raise RuntimeError("HID run loop stopped")
 
 
-def run_physical_idle(idle: PhysicalIdle, *, worker=None) -> None:
-    away = worker is not None
+def run_physical_idle(idle, *, away=False) -> None:
     ptr, uint, index = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_long
     boolean, status = ctypes.c_ubyte, ctypes.c_int
     callback_type = ctypes.CFUNCTYPE(None, ptr, status, ptr, ptr)
+    monitoring = False
     try:
         hid = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
         check_access = bind(hid, "IOHIDCheckAccess", uint, uint)
@@ -382,12 +358,13 @@ def run_physical_idle(idle: PhysicalIdle, *, worker=None) -> None:
             if open_result:
                 raise RuntimeError(f"could not open physical HID devices ({uint(open_result).value:#010x})")
             cleanup.callback(close, manager, 0)
+            monitoring = True
             if away:
                 devices = bind(hid, "IOHIDManagerCopyDevices", ptr, ptr)
                 count = bind(cf, "CFSetGetCount", index, ptr)
 
                 def healthy():
-                    connected = devices(manager) if check_access(1) == 0 else None
+                    connected = devices(manager) if not idle.stopped and check_access(1) == 0 else None
                     if not connected:
                         return False
                     try:
@@ -395,11 +372,11 @@ def run_physical_idle(idle: PhysicalIdle, *, worker=None) -> None:
                     finally:
                         release(connected)
 
-                drive_hid(idle, run, mode, worker, healthy)
+                drive_hid(idle, run, mode, healthy)
             else:
                 drive_hid(idle, run, mode)
     except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
-        if away and idle.stopped:
+        if away and monitoring:
             raise
         logging.warning("Physical idle monitoring unavailable: %s", exc)
 
@@ -411,33 +388,27 @@ def load_away():
 
 def run_auto_away(seconds: int) -> None:
     away = load_away()
-    idle = away["AwayIdle"](
-        seconds,
-        away["DisplayControl"](),
-        Path.home() / "Library/Application Support/tamper-lock-pending",
-        hardware=read_away_hardware,
-        console=read_active_console_lock,
-        lock=request_screen_lock,
-    )
-
-    previous = signal.signal(signal.SIGTERM, lambda *_: idle.stop())
     try:
         with ThreadPoolExecutor(max_workers=1) as worker:
+            idle = away["AwayIdle"](
+                seconds, away["DisplayControl"](bind), Path.home() / "Library/Application Support/tamper-lock-pending",
+                hardware=read_away_hardware, console=read_active_console_lock, lock=request_screen_lock, worker=worker,
+            )
+            previous = signal.signal(signal.SIGTERM, lambda *_: idle.stop())
             try:
-                worker.submit(idle.finish).result()  # Before asking for Input Monitoring access.
+                idle.retry_lock()  # Before asking for Input Monitoring access.
                 if not idle.stopped:
-                    run_physical_idle(idle, worker=worker)
+                    run_physical_idle(idle, away=True)
             finally:
-                idle.stop()
-                worker.submit(idle.finish).result()
-            if worker.submit(idle.lock_owed).result():
-                logging.warning("Automatic-away console lock still owed; launchd will retry")
-                raise SystemExit(1)
-    except away["IO_ERRORS"] + (ValueError,):
-        logging.warning("Automatic-away monitoring or recovery failed; launchd will retry")
+                try:
+                    idle.shutdown()  # Lock before joining a possibly busy display worker.
+                finally:
+                    signal.signal(signal.SIGTERM, previous)
+            if idle.lock_due or idle.failed:
+                raise RuntimeError("console lock or obligation update still outstanding")
+    except away["IO_ERRORS"] + (ValueError,) as exc:
+        logging.warning("Automatic-away monitoring or recovery failed; launchd will retry: %s", exc)
         raise SystemExit(1) from None
-    finally:
-        signal.signal(signal.SIGTERM, previous)
 
 
 def main() -> None:

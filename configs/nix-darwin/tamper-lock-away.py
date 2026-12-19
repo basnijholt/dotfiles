@@ -1,4 +1,4 @@
-"""Opt-in BetterDisplay handoff; all blocking probes run off the HID loop."""
+"""Opt-in BetterDisplay handoff; display and dock probes stay off the HID loop."""
 
 import ctypes as C
 import json
@@ -6,24 +6,17 @@ import logging
 import os
 import subprocess
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from threading import RLock
+from threading import Lock
 
 LOGGER = logging.getLogger(__name__)
 
 APP = "/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay"
 DELL = "DELL U4025QW"
 VIRTUAL = "Headless"
-# A single intent separates an owed lock from layout recovery or supervised recovery.
-AFTER_LOCK = {"lock": None, "handoff": "deferred", "pending": "supervised"}
-OWE_LOCK = {intent: owed for owed, intent in AFTER_LOCK.items()}
 IO_ERRORS = (OSError, subprocess.SubprocessError, RuntimeError, AttributeError, C.ArgumentError)
-
-
-class CLINotLaunched(RuntimeError):
-    pass
 
 
 def require(condition, reason="away safety check failed"):
@@ -39,31 +32,22 @@ def sync_directory(path):
         os.close(fd)
 
 
-def wait_for(probe, on_error=lambda: None):
+def wait_for(probe):
     for _ in range(6):
         try:
             if result := probe():
                 return result
         except IO_ERRORS:
-            on_error()  # BetterDisplay and CoreGraphics may briefly disagree during a transition.
+            pass  # BetterDisplay and CoreGraphics may briefly disagree during a transition.
         time.sleep(0.2)
-    raise RuntimeError("expected console or display state not observed")
-
-
-def bind(library, name, restype, *argtypes):
-    fn = getattr(library, name)
-    fn.restype, fn.argtypes = restype, argtypes
-    return fn
+    raise RuntimeError("expected display state not observed")
 
 
 def command(*args, permit=lambda: None):
     options = {"timeout": 2, "stderr": subprocess.DEVNULL, "stdin": subprocess.DEVNULL}
     subprocess.check_output(["/usr/bin/pgrep", "-qx", "-u", str(os.getuid()), "BetterDisplay"], **options)
     permit()
-    try:
-        return subprocess.check_output([APP, *args], **options)
-    except (FileNotFoundError, PermissionError) as exc:
-        raise CLINotLaunched("could not launch BetterDisplay CLI") from exc
+    return subprocess.check_output([APP, *args], **options)
 
 
 def connected_displays(output):
@@ -84,9 +68,12 @@ def connected_displays(output):
 
 
 class DisplayControl:
-    assertion = 0
+    def __init__(self, binder):
+        self.bind = binder
+        self.assertion = 0
 
     def topology(self):
+        bind = self.bind
         displays = connected_displays(command("get", "-objectType=display", "-connected", "-json"))
         cg = C.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
         uint, ptr = C.c_uint32, C.POINTER(C.c_uint32)
@@ -96,6 +83,8 @@ class DisplayControl:
         require(count.value < len(ids) and set(ids[: count.value]) == set(displays.values()))
         main = bind(cg, "CGMainDisplayID", uint)()
         require(main in displays.values())
+        asleep = bind(cg, "CGDisplayIsAsleep", C.c_uint32, uint)
+        require(not any(asleep(display_id) for display_id in displays.values()), "display asleep")
         for feature in ("CGDisplayPixelsWide", "CGDisplayPixelsHigh"):
             size = bind(cg, feature, C.c_size_t, uint)
             require(all(size(display_id) > 0 for display_id in displays.values()))
@@ -107,12 +96,18 @@ class DisplayControl:
         require(output in (b"on", b"off"), f"cannot determine whether {name} is connected")
         return output == b"on"
 
+    def independent(self):
+        return command(
+            "get", "-objectType=virtualScreen", f"-name={VIRTUAL}", "-associated", f"-targetName={DELL}",
+        ).strip() == b"off"
+
     def set(self, name, feature, permit):
         kind = "virtualScreen" if name == VIRTUAL else "display"
         output = command("set", f"-objectType={kind}", f"-name={name}", feature, permit=permit)
         require(b"Failed." not in output, f"BetterDisplay did not confirm {name} {feature}")
 
     def acquire(self):
+        bind = self.bind
         self.io = C.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
         self.cf = C.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
         ptr, uint = C.c_void_p, C.c_uint32
@@ -126,12 +121,14 @@ class DisplayControl:
 
     def string(self, text, cleanup):
         ptr = C.c_void_p
-        value = bind(self.cf, "CFStringCreateWithCString", ptr, ptr, C.c_char_p, C.c_uint32)(None, text, 0x08000100)
+        create = self.bind(self.cf, "CFStringCreateWithCString", ptr, ptr, C.c_char_p, C.c_uint32)
+        value = create(None, text, 0x08000100)
         require(value)
-        cleanup.callback(bind(self.cf, "CFRelease", None, ptr), value)
+        cleanup.callback(self.bind(self.cf, "CFRelease", None, ptr), value)
         return value
 
     def held(self):
+        bind = self.bind
         ptr, uint = C.c_void_p, C.c_uint32
         with ExitStack() as cleanup:
             properties = bind(self.io, "IOPMAssertionCopyProperties", ptr, uint)(self.assertion)
@@ -146,54 +143,40 @@ class DisplayControl:
 
     def release(self):
         if self.assertion:
-            require(bind(self.io, "IOPMAssertionRelease", C.c_int, C.c_uint32)(self.assertion) == 0)
+            require(self.bind(self.io, "IOPMAssertionRelease", C.c_int, C.c_uint32)(self.assertion) == 0)
             self.assertion = 0
 
 
 class AwayIdle:
-    def __init__(self, seconds, display, marker, *, hardware, console, lock):
+    """The HID driver owns lock requests; the worker never waits for the driver."""
+
+    def __init__(self, seconds, display, marker, *, hardware, console, lock, worker):
         self.seconds, self.display, self.marker = seconds, display, marker
-        self.hardware, self.console, self.lock = hardware, console, lock
-        # The trip path checks ownership without waiting on the display worker.
-        self.gate = RLock()
+        self.hardware, self.console, self.lock, self.worker = hardware, console, lock, worker
         self.last_input = time.monotonic()
-        self.protect = self.tripped = self.requested = self.stopped = False
-        self.attempt = self.notice = None
-        self.was_locked = False
-
-    def input(self):
-        with self.gate:
-            now = time.monotonic()
-            if self.protect and now - self.last_input >= self.seconds:
-                self.trip()
-            self.last_input = now
-
-    def trip(self):
-        with self.gate:
-            if not self.tripped:
-                self.tripped, self.protect = True, False
-                self.retry_lock()
-
-    def retry_lock(self):
-        with self.gate:
-            if self.tripped and not self.requested:
-                try:
-                    if self.console() is not None:
-                        self.lock()
-                        self.requested = True  # A native return is not yet a lock confirmation.
-                except IO_ERRORS:
-                    LOGGER.warning("Immediate automatic-away lock request failed")
-
-    def stop(self):
-        with self.gate:
-            self.stopped = True
-            if self.protect and time.monotonic() - self.last_input >= self.seconds:
-                self.trip()
+        self.attempt = self.returned = self.scan = None
+        self.stopped = self.failed = self.was_locked = self.requested = False
+        # Serialize obligation updates, never a CLI call or console probe.
+        self.gate = Lock()
+        try:
+            intent = marker.read_text(encoding="ascii")
+        except FileNotFoundError:
+            intent = None
+        except (UnicodeError, IsADirectoryError):
+            intent = "supervised"
+        if intent in ("pending", "handoff"):  # An older guard could owe a lock with either value.
+            intent = "display"
+        elif intent is not None and intent not in ("lock", "display"):
+            intent = "supervised"
+        self.intent = intent
+        # A live display guard owes a lock on interruption, not while it is healthy.
+        self.lock_due = intent in ("lock", "display")
+        if intent and not self.lock_due:
+            LOGGER.warning("Automatic-away layout needs supervised recovery; see the nix-darwin README")
 
     def record(self, intent):
-        # Replace one file atomically, flushing both the contents and the directory entry before dispatch.
         if intent is None:
-            self.marker.unlink()
+            self.marker.unlink(missing_ok=True)
         else:
             with NamedTemporaryFile(dir=self.marker.parent, delete=False) as tmp:
                 try:
@@ -204,205 +187,191 @@ class AwayIdle:
                 finally:
                     Path(tmp.name).unlink(missing_ok=True)
         sync_directory(self.marker.parent)
+        self.intent = intent
 
-    def change(self, name, feature, observed, *, permit, check=None):
-        intent, pending = ("handoff", "pending") if check else ("deferred", "supervised")
+    def retry_lock(self):
+        locked = None
+        try:
+            locked = self.console()
+            if not self.lock_due or locked is None:
+                return locked
+            if not (self.requested and locked):
+                self.lock()
+                self.requested = True
+                locked = self.console()
+            if locked is True:
+                self.lock_due = self.requested = False
+                self.was_locked = True
+                with self.gate:
+                    self.record(None if self.intent in (None, "lock") else "supervised")
+        except IO_ERRORS as exc:
+            LOGGER.warning("Automatic-away lock or obligation update failed: %s", exc)
+            if not self.lock_due:  # A confirmed lock whose durable update failed must not authorize writes.
+                self.failed = self.stopped = True
+        finally:
+            if locked is None:  # Re-establish proof rather than carry a request across console loss.
+                self.requested = False
+                self.returned = None
+        return locked
 
-        def prepare():
-            permit()
-            self.record(pending)
+    def trip(self):
+        self.last_input = time.monotonic()
+        if not self.lock_due:
+            self.lock_due = True
             try:
-                permit()
-            except IO_ERRORS:  # Never dispatched.
-                self.record(intent)
+                with self.gate:
+                    if self.intent != "display":
+                        self.record("lock" if self.intent is None else "display")
+            except OSError as exc:
+                self.failed = self.stopped = True
+                LOGGER.warning("Cannot persist automatic-away lock obligation: %s", exc)
+        self.retry_lock()
+
+    def input(self):
+        now, epoch = time.monotonic(), self.last_input
+        self.last_input = now
+        if now - epoch >= self.seconds and (not self.was_locked or self.intent == "display"):
+            self.trip()
+            if self.requested or not self.lock_due:
+                self.returned = epoch  # A native request was sent on return; confirmation may arrive later.
+
+    def check_console(self):
+        locked = self.retry_lock()
+        if self.intent == "display" and not self.lock_due and locked is not False:
+            self.trip()  # Do not wait for a blocked display worker to observe loss of the console.
+        if not self.lock_due and locked is not None:
+            if self.was_locked and not locked:
+                self.returned = None
+                self.last_input = time.monotonic()  # Authentication may not deliver a HID value.
+            self.was_locked = locked
+
+        if self.scan is not None and self.scan.done():
+            scan, self.scan = self.scan, None
+            try:
+                layout = scan.result()
+                if layout and not self.stopped:
+                    if locked is True and self.returned == self.attempt and self.intent == "supervised":
+                        self.scan = self.worker.submit(self.restore, *layout)
+                    else:
+                        LOGGER.warning("Automatic-away layout needs supervised recovery: no uninterrupted locked return")
+            except IO_ERRORS as exc:
+                if self.last_input == self.attempt and time.monotonic() >= self.attempt + self.seconds:
+                    self.trip()
+                if self.intent in ("display", "supervised"):
+                    LOGGER.warning("Automatic-away layout needs supervised recovery: %s", exc)
+                else:
+                    LOGGER.info("Automatic-away preflight ended: %s", exc)
+        if self.stopped or locked is not False or self.intent is not None or self.lock_due or self.scan is not None:
+            return
+        epoch = self.last_input
+        if self.attempt != epoch and 0 < epoch + self.seconds - time.monotonic() <= 15:
+            self.attempt = epoch
+            self.scan = self.worker.submit(self.guard, epoch)
+
+    def stop(self):
+        self.stopped = True
+
+    def shutdown(self):
+        self.stop()
+        at_deadline = self.last_input == self.attempt and time.monotonic() >= self.attempt + self.seconds
+        if self.intent == "display" or (self.scan is not None and at_deadline):
+            self.trip()
+        elif self.lock_due:
+            self.retry_lock()
+
+    @contextmanager
+    def asserted(self):
+        self.display.acquire()
+        try:
+            yield
+        finally:
+            try:
+                self.display.release()
+            except IO_ERRORS:
+                self.failed = self.stopped = True  # Exit to drop any process-owned assertion.
                 raise
 
-        try:
-            self.display.set(name, feature, prepare)
-        except CLINotLaunched:
-            self.record(intent)
-            raise
-
-        def probe():
-            if check:
-                try:
-                    check()
-                except IO_ERRORS:
-                    self.trip()  # Still observe any write already dispatched before attempting recovery.
-            return observed()
-
-        result = wait_for(probe, self.trip if check else lambda: None)
-        self.record(intent)  # A successful CLI reply alone doesn't prove the transition.
-        return result
-
     def guard(self, epoch):
-        # One worker keeps the baseline and layouts local for the entire handoff.
+        display = self.display
         deadline = epoch + self.seconds
+        baseline = self.hardware()
+        normal, main = display.topology()
+        require(self.console() is False and baseline is not None and normal.keys() == {DELL} and main == DELL,
+                "Dell not sole usable display on own unlocked console")
+        require(not display.connected(VIRTUAL) and display.independent(), "Headless must be off and unassociated")
 
-        def permit():
-            require(not self.stopped and not self.tripped and self.last_input == epoch, "handoff cancelled")
+        def live():
+            return not self.stopped and self.last_input == epoch
 
-        def check():
-            permit()
-            require(self.hardware() == baseline and self.display.held(), "dock, console or assertion changed")
-            permit()
-
-        try:
-            baseline = self.hardware()
-            normal, main = self.display.topology()
-            require(baseline is not None and normal.keys() == {DELL} and main == DELL)
-            require(not self.display.connected(VIRTUAL) and time.monotonic() < deadline)
-            permit()
-            self.display.acquire()
-            while (remaining := deadline - time.monotonic()) > 0:
-                check()
-                time.sleep(min(1, remaining))
-            check()
-            require(self.display.topology() == (normal, DELL) and not self.display.connected(VIRTUAL))
-            self.record("handoff")
-
-            def both():
-                active, _ = self.display.topology()
-                if active == normal:
-                    return None
-                require(active.keys() == {DELL, VIRTUAL} and active[DELL] == normal[DELL])
-                return active if self.display.connected(VIRTUAL) else None
-
-            displays = self.change(VIRTUAL, "-connected=on", both, check=check, permit=permit)
-            only_virtual = ({VIRTUAL: displays[VIRTUAL]}, VIRTUAL)
-
-            def virtual_only():
-                layout = self.display.topology()
-                if layout == only_virtual:
-                    return True
-                require(layout[0] == displays)
+        def guarded(layout=lambda: True):
+            if not live():
                 return False
+            safe = self.hardware() == baseline and display.held() and layout() and self.console() is False
+            if not live():
+                return False  # The HID driver may just have locked the console.
+            require(safe, "dock, console, layout or assertion changed")
+            return True
 
-            def can_disconnect():
-                require(self.display.topology()[0] == displays, "virtual desktop no longer usable")
-                permit()
+        def start_write():
+            require(guarded(lambda: display.topology() == (normal, DELL) and not display.connected(VIRTUAL)
+                            and display.independent()), "handoff cancelled")
+            with self.gate:
+                require(live() and self.intent is None, "handoff cancelled")
+                self.record("display")  # A crash from this point leaves a lock, never authority to replay.
+            require(live(), "handoff cancelled")
 
-            check()
-            self.change(DELL, "-connected=off", virtual_only, check=check, permit=can_disconnect)
+        def both():
+            active, _ = display.topology()
+            return active if active.keys() == {DELL, VIRTUAL} and active[DELL] == normal[DELL] else None
+
+        require(live() and time.monotonic() < deadline, "preflight ran out of idle time")
+        with self.asserted():
+            while (remaining := deadline - time.monotonic()) > 0 and guarded():
+                time.sleep(min(1, remaining))
+            require(guarded(), "handoff cancelled")
+            display.set(VIRTUAL, "-connected=on", start_write)
+            extended = wait_for(both)
+            only_virtual = ({VIRTUAL: extended[VIRTUAL]}, VIRTUAL)
+
+            def disconnect_dell():
+                require(guarded(lambda: display.independent() and both() == extended and display.connected(VIRTUAL)),
+                        "handoff cancelled")
+
+            require(guarded(), "handoff cancelled")
+            display.set(DELL, "-connected=off", disconnect_dell)
+            wait_for(lambda: display.topology() == only_virtual)
+            require(guarded(), "handoff cancelled before virtual layout confirmed")
             LOGGER.info("Guarding virtual desktop")
-            while True:
-                check()
-                require(self.display.topology() == only_virtual)
+            while guarded(lambda: display.topology() == only_virtual):
                 time.sleep(1)
-        except IO_ERRORS as exc:
-            with self.gate:
-                if self.last_input == epoch and time.monotonic() >= deadline:
-                    self.trip()
-            LOGGER.debug("Automatic-away preflight or handoff ended: %s", exc)
-        finally:
-            self.display.release()
+            return baseline, only_virtual
 
-    def require_locked(self):
-        require(self.console() is True, "own active console lock not confirmed")
+    def restore(self, baseline, only_virtual):
+        display = self.display
 
-    def read_intent(self):
-        try:
-            return self.marker.read_text(encoding="ascii")
-        except FileNotFoundError:
-            return None
-        except (UnicodeError, IsADirectoryError):
-            return "unknown"
+        def locked(layout):
+            require(self.hardware() == baseline and display.held() and layout() and self.console() is True,
+                    "locked dock, layout or assertion not confirmed")
+            require(not self.stopped and self.returned == self.attempt, "restoration interrupted")
 
-    def lock_owed(self):
-        return self.read_intent() in AFTER_LOCK
+        def both():
+            active, _ = display.topology()
+            return active.keys() == {DELL, VIRTUAL} and active[VIRTUAL] == only_virtual[0][VIRTUAL]
 
-    def restore(self, *, requested=False):
-        intent = self.read_intent()
-        if intent is None:
-            return True
-        try:
-            confirmed = False
-            if intent in AFTER_LOCK:
-                with self.gate:
-                    self.protect = False
-                if self.console() is None:
-                    return False  # Keep the obligation when our active session is unknown.
-                if not requested:
-                    self.lock()
-                wait_for(lambda: self.console() is True)
-                confirmed = self.was_locked = True
-                intent = AFTER_LOCK[intent]
-                self.record(intent)
-                if intent is None:
-                    return True  # Lock-only obligation; never touch displays.
-            require(intent == "deferred", "supervised recovery required; see the nix-darwin README")
-            if not confirmed and self.console() is not True:
-                return False  # Do not force a recovery lock on an authenticated user.
-            with self.gate:
-                self.protect = False
-                self.was_locked = True
+        def sole_dell():
+            active, main = display.topology()
+            return active.keys() == {DELL} and main == DELL and not display.connected(VIRTUAL)
 
-            def before_write():
-                nonlocal confirmed
-                self.require_locked()
-                if not confirmed:
-                    # A later positive flag may only be the saver grace; request an immediate lock again.
-                    self.lock()
-                    wait_for(lambda: self.console() is True)
-                    confirmed = True
+        def virtual_only():
+            return display.independent() and not display.connected(DELL) and display.topology() == only_virtual
 
-            def usable_dell():
-                return DELL in self.display.topology()[0]
-
-            def virtual_off():
-                return VIRTUAL not in self.display.topology()[0] and not self.display.connected(VIRTUAL)
-
-            def locked_dell():
-                require(usable_dell(), "Dell not usable")
-                before_write()
-
-            if not self.display.connected(DELL):
-                self.change(DELL, "-connected=on", usable_dell, permit=before_write)
-            if not virtual_off():
-                self.change(VIRTUAL, "-connected=off", virtual_off, permit=locked_dell)
-            if self.display.topology()[1] != DELL:
-                self.change(DELL, "-main=on", lambda: self.display.topology()[1] == DELL, permit=locked_dell)
-            require(self.display.topology()[1] == DELL and virtual_off())
+        with self.asserted():
+            display.set(DELL, "-connected=on", lambda: locked(virtual_only))
+            wait_for(both)
+            display.set(VIRTUAL, "-connected=off", lambda: locked(both))
+            wait_for(sole_dell)
+            locked(sole_dell)
+        with self.gate:
+            require(not self.stopped and self.returned == self.attempt and not self.lock_due, "restoration interrupted")
             self.record(None)
-            LOGGER.info("Restored physical display after console lock")
-            return True
-        except IO_ERRORS as exc:
-            message = str(exc)
-            if self.notice != message:
-                LOGGER.warning("Automatic-away recovery: %s", message)
-                self.notice = message
-            return False
-
-    def finish(self):
-        with self.gate:
-            self.protect = False
-            tripped = self.tripped
-        if tripped:
-            intent = self.read_intent()
-            if intent in OWE_LOCK:
-                self.record(OWE_LOCK[intent])
-        with self.gate:
-            requested = self.requested
-            self.tripped = self.requested = False  # The worker owns the durable obligation now.
-        self.restore(requested=requested)
-        with self.gate:
-            self.last_input = time.monotonic()
-            self.was_locked = True  # Authentication need not deliver any observed HID value.
-
-    def tick(self):
-        if not self.stopped and not self.tripped:
-            can_handoff = self.restore()
-            locked = self.console()
-            with self.gate:
-                if locked is False and self.was_locked:
-                    self.last_input = time.monotonic()
-                if locked is not None:
-                    self.was_locked = locked
-                self.protect = locked is False and not self.stopped and not self.tripped
-                epoch = self.last_input
-            remaining = self.seconds - (time.monotonic() - epoch)
-            if can_handoff and self.protect and self.attempt != epoch and 0 < remaining <= 15:
-                self.attempt = epoch
-                self.guard(epoch)
-        if self.tripped:
-            self.finish()
+        LOGGER.info("Restored physical display after console lock")
