@@ -40,6 +40,38 @@ The grant applies to all scripts run by that interpreter, not just the guard.
 The executable path can change when the Nix Python package is updated, so check the new path if the warning returns.
 After fixing access, restart the LaunchAgent because it does not retry after a clean exit.
 
+### Optional guarded display handoff
+
+`local.tamperLock.autoAway` is **off by default** and can only be set to `true` in the daily `basnijholt-macbook-pro-m5` profile in [`flake.nix`](flake.nix), not the headless profile.
+Do not enable it unattended; activation and hardware acceptance need separate approval.
+It needs the existing Input Monitoring grant for the versioned Nix Python, a closed lid on AC, and your own active and unlocked Aqua console.
+Start with `DELL U4025QW` as the sole active, main display and an existing `Headless` virtual screen definition switched off and configured for an independent desktop, not mirroring.
+BetterDisplay must already be running with CLI integration enabled and a compatible Pro license (CLI reads observed on 5.4.1).
+Existing associations must allow independent connect/disconnect; the guard does not edit them or change any privacy or power preferences.
+The daily profile keeps the native 600-second idle timer, 10-minute display sleep, and 300-second password grace.
+
+In the last 15 seconds before the deadline the guard checks the dock and console and takes a process-owned display-idle sleep assertion, which it drops on cancellation, lock, or process exit.
+At 600 seconds of observed physical HID inactivity it verifies a usable `Headless` desktop before disconnecting the Dell so it can go to standby.
+A return, hardware identity change (including removals), probe uncertainty, or failed handoff requests an immediate native lock.
+If standby changes the KVM or DCP registry identities, the guard locks rather than treating the new identities as normal.
+The guard cannot intercept every first frame or input, and hardware is sampled rather than continuously intercepted.
+
+**Supervised acceptance:** Use the real dock, monitor, and KVM, have a separate way to reach the Mac, and keep someone present who can authenticate and restore displays.
+First verify that physical activity during preflight leaves the Dell on and the virtual screen off.
+Then leave all physical inputs alone for **more than 900 seconds** (600-second native idle plus 300-second password grace) while testing the automation GUI remotely: verify actual Dell standby, stable KVM devices, and a usable, unlocked sole virtual desktop even past the native deadline and grace.
+A display-idle assertion is not proof that macOS suppresses its native screen saver or that closed-lid operation continues without the Dell.
+Verify a key or mouse return requires authentication before the restored Dell shows the session; also test representative lid, AC, KVM and interrupted-agent cases separately.
+After authentication confirm the Dell is main again with `Headless` off and the idle interval starts fresh.
+A failed check means the feature is not suitable for unattended use on that setup.
+
+**Recovery:** `~/Library/Application Support/tamper-lock-pending` is recovery intent, not a preference; do not delete it to dismiss an error.
+With the opt-in still enabled, a restart attempts immediate lock and retries restoration before even checking Input Monitoring.
+If the agent cannot restore, check `~/Library/Logs/tamper-lock.log`, ensure BetterDisplay is available and the Dell can be reached, and let the agent retry while the console is locked.
+It will not reconnect the Dell without positive active-console lock confirmation or turn `Headless` off without a verified usable Dell.
+If manual recovery is necessary, stop the agent's retries, obtain and independently verify a real macOS lock (not a sleeping display or screen saver), then restore the Dell and verify it is usable before retiring `Headless`.
+Leave the marker for the agent to reconcile on restart; disable the opt-in only after safe restoration, and authenticate normally rather than bypassing the lock.
+`--once` and `--dry-run` never engage the handoff or recovery path.
+
 ## Dedicated headless Macs (M1 and M2)
 
 The M1 and M2 share the lean Homebrew configuration in [`headless-dev.nix`](headless-dev.nix).

@@ -1,11 +1,15 @@
 import importlib.util
+import json
 import plistlib
 import subprocess
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from threading import Event
+from typing import ClassVar
+from unittest.mock import Mock, patch
 
 SPEC = importlib.util.spec_from_file_location("tamper_lock", Path(__file__).with_name("tamper-lock.py"))
 assert SPEC and SPEC.loader
@@ -30,6 +34,22 @@ class PlistTests(unittest.TestCase):
         self.assertIs(tamper_lock.parse_screen_locked({}), True)
         self.assertIsNone(tamper_lock.parse_screen_locked(None))
 
+    def test_away_console_lock_requires_our_active_logged_in_session(self):
+        console = {"kCGSSessionOnConsoleKey": 1, "kCGSSessionUserIDKey": 501, "kCGSSessionLoginDoneKey": True}
+        with patch.object(tamper_lock.os, "getuid", return_value=501), patch.object(tamper_lock, "read_ioreg") as ioreg:
+            for entries, expected in (
+                ([console], False),
+                ([dict(console, CGSSessionScreenIsLocked=True)], True),
+                ([dict(console, kCGSSessionOnConsoleKey=False, CGSSessionScreenIsLocked=True)], None),
+                ([dict(console, kCGSSessionUserIDKey=502, CGSSessionScreenIsLocked=True)], None),
+                ([dict(console, kCGSSessionLoginDoneKey=False, CGSSessionScreenIsLocked=True)], None),
+                ([dict(console, CGSSessionScreenIsLocked="yes")], None),
+                ([console, console], None),
+                ([], None),
+            ):
+                ioreg.return_value = {"IOConsoleUsers": entries}
+                self.assertIs(tamper_lock.read_active_console_lock(), expected)
+
     def test_clamshell_and_battery(self):
         for key in ("AppleClamshellState", "ExternalConnected"):
             for value, expected in ((True, True), (False, False), ("false", None)):
@@ -44,7 +64,8 @@ class PlistTests(unittest.TestCase):
         output.return_value = plistlib.dumps(entries)
         self.assertEqual(tamper_lock.read_ioreg("-r", "-k", "AppleClamshellState"), entries)
         self.assertEqual(
-            output.call_args.args[0], ["/usr/sbin/ioreg", "-r", "-k", "AppleClamshellState", "-d", "1", "-a"],
+            output.call_args.args[0],
+            ["/usr/sbin/ioreg", "-r", "-k", "AppleClamshellState", "-d", "1", "-a"],
         )
         self.assertEqual(output.call_args.kwargs["timeout"], 5)
 
@@ -95,8 +116,8 @@ class TransitionTests(unittest.TestCase):
 
 
 class AttachmentTests(unittest.TestCase):
-    display = {"Location": "External", "IORegistryEntryID": 101}
-    keyboard = {"Transport": "USB", "PrimaryUsagePage": 1, "PrimaryUsage": 6, "IORegistryEntryID": 102}
+    display: ClassVar = {"Location": "External", "IORegistryEntryID": 101}
+    keyboard: ClassVar = {"Transport": "USB", "PrimaryUsagePage": 1, "PrimaryUsage": 6, "IORegistryEntryID": 102}
     evaluate = staticmethod(tamper_lock.evaluate_transition)
 
     @staticmethod
@@ -121,8 +142,11 @@ class AttachmentTests(unittest.TestCase):
         empty = self.sample()
         mouse = dict(self.keyboard, Transport="Bluetooth", PrimaryUsage=2)
         composite = {
-            "Transport": "Bluetooth Low Energy", "PrimaryUsagePage": 12, "PrimaryUsage": 1,
-            "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 6}], "IORegistryEntryID": 103,
+            "Transport": "Bluetooth Low Energy",
+            "PrimaryUsagePage": 12,
+            "PrimaryUsage": 1,
+            "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 6}],
+            "IORegistryEntryID": 103,
         }
         for probe, device, reason in (
             ("DCPAVServiceProxy", self.display, "external display attached"),
@@ -335,6 +359,281 @@ class PhysicalIdleTests(unittest.TestCase):
         self.lock.assert_not_called()
 
 
+class AwayTests(unittest.TestCase):
+    dell = "DELL U4025QW"
+    virtual = "Headless"
+
+    def setUp(self):
+        self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=0))
+        self.marker = Path(self.enterContext(tempfile.TemporaryDirectory())) / "pending"
+        self.state = tamper_lock.HardwareState(
+            screen_locked=False,
+            lid_closed=True,
+            ac_connected=True,
+            external_displays=frozenset({1}),
+            external_inputs=frozenset({2}),
+            thunderbolt_docks=frozenset({3}),
+        )
+        self.locked = False
+        self.displays = {self.dell: 5}
+        self.assertion = False
+        self.display = Mock()
+        self.display.topology.side_effect = lambda: self.displays.copy()
+        self.display.virtual_connected.side_effect = lambda: self.virtual in self.displays
+        self.display.acquire.side_effect = lambda: setattr(self, "assertion", True)
+        self.display.held.side_effect = lambda: self.assertion
+        self.display.release.side_effect = lambda: setattr(self, "assertion", False)
+        self.display.set_connected.side_effect = self.connect
+        self.lock = Mock(side_effect=lambda: setattr(self, "locked", True))
+        self.idle = self.new_guard()
+
+    def new_guard(self):
+        away = tamper_lock.load_away()
+        return away["AwayIdle"](
+            600,
+            self.display,
+            self.marker,
+            hardware=lambda: self.state,
+            console=lambda: self.locked,
+            lock=self.lock,
+        )
+
+    def connect(self, name, on, permit):
+        permit()
+        self.assertTrue(self.marker.is_dir())
+        if (name, on) in ((self.dell, True), (self.virtual, False)):
+            self.assertIs(self.locked, True)
+        if on:
+            self.displays[name] = 5 if name == self.dell else 6
+        else:
+            del self.displays[name]
+
+    def tick(self, when):
+        self.clock.return_value = when
+        self.idle.tick()
+
+    def mutations(self):
+        return [call.args[:2] for call in self.display.set_connected.call_args_list]
+
+    def handoff(self):
+        self.tick(585)
+        self.tick(600)
+        self.assertEqual(self.mutations(), [(self.virtual, True), (self.dell, False)])
+        self.assertEqual(self.displays, {self.virtual: 6})
+        self.assertTrue(self.assertion)
+        self.assertTrue(self.marker.is_dir())
+        self.lock.assert_not_called()
+
+    def test_handoff_return_and_reset_after_authentication(self):
+        self.tick(584)
+        self.assertFalse(self.assertion)
+        self.tick(585)
+        self.assertTrue(self.assertion)
+        self.tick(599)
+        self.assertEqual(self.mutations(), [])
+        self.tick(600)
+        self.assertEqual(self.displays, {self.virtual: 6})
+        self.tick(960)
+        self.lock.assert_not_called()
+        self.idle.input()
+        self.lock.assert_called_once_with()
+        self.tick(961)
+        self.assertEqual(
+            self.mutations(),
+            [
+                (self.virtual, True),
+                (self.dell, False),
+                (self.dell, True),
+                (self.virtual, False),
+            ],
+        )
+        self.assertEqual(self.displays, {self.dell: 5})
+        self.assertFalse(self.assertion)
+        self.assertFalse(self.marker.exists())
+        self.locked = False
+        self.tick(1700)
+        self.assertFalse(self.assertion)
+        self.tick(2285)
+        self.assertTrue(self.assertion)
+
+    def test_activity_cancels_preflight_without_locking_or_mutating(self):
+        self.tick(585)
+        self.idle.input()
+        self.tick(600)
+        self.assertFalse(self.assertion)
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.mutations(), [])
+        self.lock.assert_not_called()
+
+    def test_input_during_virtual_connect_locks_before_command_returns(self):
+        entered, proceed = Event(), Event()
+
+        def connect(name, on, permit):
+            self.connect(name, on, permit)
+            if name == self.virtual and on:
+                entered.set()
+                self.assertTrue(proceed.wait(2))
+
+        def run_loop(*_args):
+            try:
+                self.assertTrue(entered.wait(2))
+                self.idle.input()
+                self.lock.assert_called_once_with()
+            finally:
+                proceed.set()
+            return 1  # Stop this fake run loop after the first value.
+
+        self.display.set_connected.side_effect = connect
+        self.tick(585)
+        self.clock.return_value = 600
+        with self.assertRaisesRegex(RuntimeError, "HID monitoring stopped"):
+            tamper_lock.drive_away(self.idle, run_loop, None, lambda: True)
+        self.assertEqual(self.mutations(), [(self.virtual, True), (self.virtual, False)])
+        self.assertEqual(self.displays, {self.dell: 5})
+        self.assertFalse(self.marker.exists())
+
+    def test_probe_change_locks_instead_of_rebaselining_after_dell_disconnect(self):
+        def connect(name, on, permit):
+            self.connect(name, on, permit)
+            if name == self.dell and not on:
+                self.state = replace(self.state, external_displays=frozenset())
+
+        self.display.set_connected.side_effect = connect
+        self.tick(585)
+        self.tick(600)
+        self.assertEqual(
+            self.mutations(),
+            [
+                (self.virtual, True),
+                (self.dell, False),
+                (self.dell, True),
+                (self.virtual, False),
+            ],
+        )
+        self.assertTrue(self.locked)
+        self.assertFalse(self.assertion)
+
+    def test_away_fails_closed_on_symmetric_changes_and_loss_of_assurance(self):
+        baseline = self.state
+        for change in (
+            {"external_inputs": frozenset()},
+            {"external_inputs": frozenset({9})},
+            {"thunderbolt_docks": frozenset({3, 9})},
+            {"ac_connected": False},
+            {"lid_closed": False},
+            {"external_displays": None},
+            {},  # lost assertion without a hardware change
+        ):
+            with self.subTest(fields=list(change)):
+                self.state, self.locked = baseline, False
+                self.clock.return_value = 0
+                self.idle = self.new_guard()
+                self.display.reset_mock()
+                self.lock.reset_mock()
+                self.handoff()
+                self.state = replace(baseline, **change) if change else baseline
+                self.assertion = bool(change)
+                self.tick(601)
+                self.assertTrue(self.locked)
+                self.assertFalse(self.assertion)
+                self.assertFalse(self.marker.exists())
+                self.assertEqual(self.displays, {self.dell: 5})
+
+    def test_recovery_does_not_restore_on_unconfirmed_lock_or_retire_virtual_without_dell(self):
+        self.marker.mkdir()
+        self.displays = {self.virtual: 6}
+        self.lock.side_effect = None
+        self.clock.return_value = 600
+        for self.locked in (False, None):
+            with patch.object(tamper_lock.time, "sleep"), self.assertRaises(RuntimeError):
+                self.idle.restore()
+            self.assertEqual(self.mutations(), [])
+            self.assertTrue(self.marker.is_dir())
+
+        self.lock.side_effect = lambda: setattr(self, "locked", True)
+        self.display.set_connected.side_effect = lambda _name, _on, permit: permit()
+        with self.assertRaises(RuntimeError):
+            self.idle.restore()
+        self.assertEqual(self.mutations(), [(self.dell, True)])
+        self.assertTrue(self.marker.is_dir())
+        self.display.set_connected.side_effect = self.connect
+        self.new_guard().restore()
+        self.assertEqual(self.displays, {self.dell: 5})
+        self.assertFalse(self.marker.exists())
+
+    def test_pending_intent_recovers_before_hid_permission_check(self):
+        self.marker = self.marker.parent / "Library/Application Support/tamper-lock-pending"
+        self.marker.mkdir(parents=True)
+        self.displays = {self.virtual: 6}
+        away = tamper_lock.load_away()
+        away["DisplayControl"] = lambda: self.display
+
+        def deny(_kind):
+            self.assertFalse(self.marker.exists())
+            self.assertEqual(self.displays, {self.dell: 5})
+            return 1
+
+        with (
+            patch.object(tamper_lock, "load_away", return_value=away),
+            patch.object(Path, "home", return_value=self.marker.parents[2]),
+            patch.object(tamper_lock, "read_active_console_lock", side_effect=lambda: self.locked),
+            patch.object(tamper_lock, "request_screen_lock", self.lock),
+            patch.object(tamper_lock.ctypes, "CDLL") as cdll,
+            self.assertLogs(level="WARNING") as logs,
+        ):
+            cdll.return_value.IOHIDCheckAccess.side_effect = deny
+            tamper_lock.run_auto_away(600)
+        cdll.return_value.IOHIDCheckAccess.assert_called_once_with(1)
+        self.assertIn("Input Monitoring", logs.output[-1])
+
+    def test_observation_modes_never_load_handoff_or_touch_intent(self):
+        for flag in ("--once", "--dry-run"):
+            with (
+                patch.object(sys, "argv", ["tamper-lock.py", "--physical-idle-seconds", "600", "--auto-away", flag]),
+                patch.object(tamper_lock, "load_away") as load,
+                patch.object(tamper_lock, "read_screen_locked", return_value=False),
+                patch.object(tamper_lock, "run_physical_idle") as monitor,
+            ):
+                tamper_lock.main()
+            load.assert_not_called()
+            if flag == "--dry-run":
+                self.assertTrue(monitor.call_args.args[0].dry_run)
+            else:
+                monitor.assert_not_called()
+
+
+class BetterDisplayTests(unittest.TestCase):
+    def test_observed_structured_topology_rejects_failed_and_ambiguous_results(self):
+        parse = tamper_lock.load_away()["connected_displays"]
+        target = {"name": "DELL U4025QW", "displayID": 3, "UUID": "fake", "tagID": 1, "kind": "display"}
+        connected = {"feature": "connected", "operation": "get", "status": "succeeded", "target": target, "value": True}
+        main = dict(connected, feature="main")
+        self.assertEqual(parse(json.dumps({"results": [connected, main]})), ({target["name"]: 3}, 3))
+        for rows in ([connected], [connected, main, main], [connected, dict(main, status="failed")]):
+            with self.assertRaises(RuntimeError):
+                parse(json.dumps({"results": rows}))
+
+    @patch("subprocess.check_output")
+    def test_cli_distinguishes_virtual_definition_and_display_and_checks_running(self, output):
+        away = tamper_lock.load_away()
+        display = away["DisplayControl"]()
+        output.side_effect = [b"", b"off", b"", b"Succeeded.", b"", b"Failed."]
+        self.assertFalse(display.virtual_connected())
+        display.set_connected("Headless", True, lambda: None)
+        with self.assertRaises(RuntimeError):
+            display.set_connected("DELL U4025QW", False, lambda: None)
+        running, app = output.call_args_list[::2], output.call_args_list[1::2]
+        self.assertTrue(all(call.args[0][0] == "/usr/bin/pgrep" for call in running))
+        self.assertEqual(
+            [call.args[0] for call in app],
+            [
+                [away["APP"], "get", "-objectType=virtualScreen", "-name=Headless", "-connected"],
+                [away["APP"], "set", "-objectType=virtualScreen", "-name=Headless", "-connected=on"],
+                [away["APP"], "set", "-objectType=display", "-name=DELL U4025QW", "-connected=off"],
+            ],
+        )
+
+
 class HIDTests(unittest.TestCase):
     def setUp(self):
         self.api = self.enterContext(patch.object(tamper_lock.ctypes, "CDLL")).return_value
@@ -388,23 +687,38 @@ class HIDTests(unittest.TestCase):
         api = self.api
         api.IOHIDManagerOpen.assert_called_once_with(api.IOHIDManagerCreate.return_value, 0)
         api.IOHIDManagerSetDeviceMatchingMultiple.assert_called_once_with(
-            api.IOHIDManagerCreate.return_value, api.CFPropertyListCreateWithData.return_value,
+            api.IOHIDManagerCreate.return_value,
+            api.CFPropertyListCreateWithData.return_value,
         )
         matches = plistlib.loads(api.CFDataCreate.call_args.args[1])
-        self.assertCountEqual(matches, [
-            {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
-            for usage in (2, 6) for transport in (
-                "USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI",
-            )
-        ])
+        self.assertCountEqual(
+            matches,
+            [
+                {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
+                for usage in (2, 6)
+                for transport in (
+                    "USB",
+                    "Bluetooth",
+                    "BluetoothLowEnergy",
+                    "Bluetooth Low Energy",
+                    "FIFO",
+                    "SPI",
+                )
+            ],
+        )
 
     def test_incidental_input_does_not_reset_idle(self):
         def activity():
             self.clock.return_value = 1599
             for event in (
-                (1, 0x30, False, 40), (1, 0x32, True, 40), (12, None, False, 1),
-                (12, 0x01, True, 1), (0xFF00, None, False, 1), (1, 0x31, True, 0),
-                (7, None, False, 0), (9, None, False, 0),
+                (1, 0x30, False, 40),
+                (1, 0x32, True, 40),
+                (12, None, False, 1),
+                (12, 0x01, True, 1),
+                (0xFF00, None, False, 1),
+                (1, 0x31, True, 0),
+                (7, None, False, 0),
+                (9, None, False, 0),
             ):
                 self.emit(*event)
             self.emit(7, result=1)
@@ -422,7 +736,7 @@ class HIDTests(unittest.TestCase):
                 self.lock.reset_mock()
                 self.api.IOHIDElementGetUsage.reset_mock()
 
-                def resume():
+                def resume(page=page, axis=axis):
                     self.clock.return_value = 1600
                     self.emit(page, axis, relative=axis is not None, amount=1 if axis is None else -1)
 
