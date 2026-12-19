@@ -7,6 +7,7 @@ import os
 import subprocess
 import time
 from contextlib import ExitStack
+from uuid import UUID
 
 LOGGER = logging.getLogger(__name__)
 
@@ -37,6 +38,16 @@ def sync_directory(path):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def read_boot_session():
+    try:
+        output = subprocess.check_output(
+            ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], stderr=subprocess.DEVNULL, timeout=1
+        )
+        return UUID(output.decode("ascii").strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
 
 
 def wait_for_recovery(probe, *args):
@@ -172,9 +183,10 @@ class DisplayControl:
 
 
 class AwayIdle:
-    def __init__(self, seconds, display, marker, *, hardware, console, lock):
+    def __init__(self, seconds, display, marker, *, hardware, console, lock, boot_session=read_boot_session):
         self.seconds, self.display, self.marker = seconds, display, marker
         self.hardware, self.console, self.lock = hardware, console, lock
+        self.boot_session = boot_session
         self.last_input, self.attempt = time.monotonic(), None
         self.locked = self.baseline = self.dell = self.headless = None
         self.armed = self.tripped = self.stopped = False
@@ -239,7 +251,10 @@ class AwayIdle:
 
     def change_display(self, change, old, new):
         name, on, entry = change
-        pending = self.marker / entry
+        boot = self.boot_session()
+        require(boot is not None)
+        # Encode the boot session in the entry name so it is recorded atomically, before dispatch.
+        pending = self.marker / f"{entry}.{boot}"
 
         def prepare():
             # Journal just before dispatch, after checking that BetterDisplay is running.
@@ -255,14 +270,9 @@ class AwayIdle:
 
         try:
             self.display.set_connected(name, on, prepare)
-        except CommandNotStarted:
-            self.settle_change(pending)
-            raise
-        except CommandRejected:
+        except (CommandNotStarted, CommandRejected):
             self.trip()
-            active, _ = self.display.topology()
-            if active == old and self.display.virtual_connected() == (VIRTUAL in old):
-                self.settle_change(pending)
+            self.settle_change(pending)  # Neither case has an outstanding write, independent of the layout.
             raise
         current = self.wait_for(old, new)
         if name == VIRTUAL:
@@ -310,13 +320,21 @@ class AwayIdle:
         wait_for_recovery(lambda: self.console() is True)
         confirmed.mkdir(mode=0o700, exist_ok=True)
         sync_directory(self.marker)
-        pending = {path.name: path for path in self.marker.iterdir()}
-        for name, on, entry in (CONNECT_HEADLESS, DISCONNECT_DELL):
-            if entry in pending:
-                # The CLI may have returned (or timed out) before applying the handoff request.
-                # Never race it with an inverse command, even after an agent restart.
-                wait_for_recovery(self.change_visible, name, on)
-                self.settle_change(pending[entry])
+        changes = {entry: (name, on) for name, on, entry in (CONNECT_HEADLESS, DISCONNECT_DELL)}
+        for pending in self.marker.iterdir():
+            if pending == confirmed:
+                continue
+            entry, _, saved_boot = pending.name.partition(".")
+            require(entry in changes)
+            try:
+                recorded = UUID(saved_boot)
+            except ValueError:
+                recorded = None
+            current_boot = self.boot_session() if recorded is not None else None
+            if current_boot is None or current_boot == recorded:
+                # An agent restart alone does not rule out a delayed write.
+                wait_for_recovery(self.change_visible, *changes[entry])
+            self.settle_change(pending)
         try:
             current, _ = self.display.topology()
         except IO_ERRORS:
@@ -349,6 +367,7 @@ class AwayIdle:
                 self.locked, self.armed, self.tripped = True, False, False
 
     def tick(self):
+        can_preflight = not self.armed and self.baseline is None and self.restore()
         try:
             if self.armed:
                 self.check()
@@ -370,7 +389,7 @@ class AwayIdle:
                 self.locked = locked
             epoch = self.last_input
             remaining = self.seconds - (time.monotonic() - epoch)
-            if locked is False and self.attempt != epoch and 0 < remaining <= 15 and not self.stopped:
+            if can_preflight and locked is False and self.attempt != epoch and 0 < remaining <= 15 and not self.stopped:
                 self.attempt = epoch
                 state = self.hardware()
                 require(state is not None)

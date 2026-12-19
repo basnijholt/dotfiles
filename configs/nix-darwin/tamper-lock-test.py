@@ -11,6 +11,7 @@ from pathlib import Path
 from threading import Event
 from typing import ClassVar
 from unittest.mock import Mock, patch
+from uuid import UUID
 
 SPEC = importlib.util.spec_from_file_location("tamper_lock", Path(__file__).with_name("tamper-lock.py"))
 assert SPEC and SPEC.loader
@@ -400,6 +401,7 @@ class AwayTests(unittest.TestCase):
     def setUp(self):
         self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=0))
         self.marker = Path(self.enterContext(tempfile.TemporaryDirectory())) / "pending"
+        self.boot = UUID(int=1)
         self.state = tamper_lock.HardwareState(
             screen_locked=False,
             lid_closed=True,
@@ -435,6 +437,7 @@ class AwayTests(unittest.TestCase):
             hardware=lambda: self.state,
             console=lambda: self.locked,
             lock=self.lock,
+            boot_session=lambda: self.boot,
         )
 
     def connect(self, name, on, permit):
@@ -657,6 +660,23 @@ class AwayTests(unittest.TestCase):
                 self.assertEqual(self.displays, {self.dell: 5})
                 self.assertFalse(self.marker.exists())
 
+    def test_ambiguous_pending_command_reconciles_only_after_a_verified_reboot(self):
+        self.marker.mkdir()
+        pending = self.marker / f"dell-off.{self.boot}"
+        pending.mkdir()  # The process died after journaling, before dispatch.
+        for boot in (self.boot, None):
+            self.boot = boot
+            with patch.object(tamper_lock.time, "sleep"), self.assertRaises(RuntimeError):
+                self.new_guard().restore()
+            self.assertTrue(pending.is_dir())
+            self.assertEqual(self.mutations(), [])
+
+        self.boot = UUID(int=2)
+        self.new_guard().restore()
+        self.assertTrue(self.locked)
+        self.assertEqual(self.mutations(), [])
+        self.assertFalse(self.marker.exists())
+
     def test_definitive_cli_failure_restores_without_locking_on_restart(self):
         away = tamper_lock.load_away()
         self.enterContext(patch.object(tamper_lock, "load_away", return_value=away))
@@ -670,16 +690,22 @@ class AwayTests(unittest.TestCase):
                 self.displays = {self.dell: 5}
                 self.idle = self.new_guard()
 
+                def topology():
+                    if list(self.marker.glob("headless-on*")):
+                        raise RuntimeError("layout is temporarily unobservable after rejection")
+                    return self.topology()
+
                 def reply(argv, *, failure=failure, **_kwargs):
                     if argv[0] == "/usr/bin/pgrep":
                         return b""
                     self.assertEqual(argv[1], "set")
-                    self.assertTrue((self.marker / "headless-on").is_dir())
+                    self.assertTrue(list(self.marker.glob("headless-on*")))
                     if isinstance(failure, Exception):
                         raise failure
                     return failure
 
                 self.display.set_connected.side_effect = cli.set_connected
+                self.display.topology.side_effect = topology
                 self.tick(585)
                 with patch("subprocess.check_output", side_effect=reply), patch.object(tamper_lock.time, "sleep"):
                     self.tick(600)
@@ -704,7 +730,7 @@ class AwayTests(unittest.TestCase):
                 self.display.reset_mock()
 
                 def fsync(_fd, entry=entry):
-                    if (self.marker / entry).is_dir():
+                    if list(self.marker.glob(f"{entry}*")):
                         raise OSError("fake journal sync failure before CLI invocation")
 
                 self.tick(585)
@@ -863,6 +889,37 @@ class AwayTests(unittest.TestCase):
         restarted = self.new_guard()
         away = tamper_lock.load_away()
         away["AwayIdle"] = lambda *_args, **_kwargs: restarted
+        api = fake_hid(self)
+
+        def monitor(idle, *_args):
+            self.assertTrue(self.marker.exists())
+            self.assertFalse(self.locked)
+            self.clock.return_value = 601 + 585
+            idle.tick()
+            self.assertFalse(self.assertion)
+            self.lock.assert_not_called()
+            self.display.set_connected.assert_not_called()
+            self.clock.return_value = 601 + 600
+            emit_hid(api, 7)
+            self.lock.assert_called_once_with()
+            self.locked = False
+            idle.stop()
+
+        with (
+            patch.object(tamper_lock, "load_away", return_value=away),
+            patch.object(tamper_lock, "drive_away", side_effect=monitor) as hid,
+            patch.object(tamper_lock.time, "sleep", side_effect=AssertionError("HID must not wait for recovery")),
+        ):
+            tamper_lock.run_auto_away(600)
+        hid.assert_called_once()
+        self.assertTrue(self.marker.exists())
+        self.lock.reset_mock()
+        restarted = self.new_guard()
+
+        def deny(_kind):
+            self.assertTrue(self.marker.exists())
+            self.lock.assert_not_called()
+            return 1
 
         def redock(_delay):
             self.assertFalse(self.locked)
@@ -870,17 +927,14 @@ class AwayTests(unittest.TestCase):
             self.display.set_connected.side_effect = self.connect
             self.locked = True  # The user redocks and locks normally.
 
-        def monitor(*_args, **_kwargs):
-            self.assertFalse(self.marker.exists())
-
+        api.IOHIDCheckAccess.side_effect = deny
         with (
             patch.object(tamper_lock, "load_away", return_value=away),
-            patch.object(tamper_lock, "run_physical_idle", side_effect=monitor) as hid,
             patch.object(tamper_lock.time, "sleep", side_effect=redock) as wait,
+            self.assertLogs(level="WARNING"),
         ):
             tamper_lock.run_auto_away(600)
         wait.assert_called_once()
-        hid.assert_called_once()
         self.lock.assert_called_once_with()
         self.assertEqual(self.displays, {self.dell: 5, "Built-in": 7})
         self.assertFalse(self.marker.exists())
@@ -970,6 +1024,16 @@ class AwayTests(unittest.TestCase):
 
 
 class BetterDisplayTests(unittest.TestCase):
+    @patch("subprocess.check_output")
+    def test_boot_session_requires_a_kernel_uuid(self, output):
+        read = tamper_lock.load_away()["read_boot_session"]
+        boot = UUID(int=1)
+        output.side_effect = [f"{boot}\n".encode(), b"unknown", subprocess.TimeoutExpired("fake", 1)]
+        self.assertEqual(read(), boot)
+        self.assertIsNone(read())
+        self.assertIsNone(read())
+        self.assertEqual(output.call_args.args[0], ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"])
+
     def test_observed_structured_topology_rejects_failed_and_ambiguous_results(self):
         parse = tamper_lock.load_away()["connected_displays"]
         target = {"name": "DELL U4025QW", "displayID": 3, "UUID": "fake", "tagID": 1, "kind": "display"}

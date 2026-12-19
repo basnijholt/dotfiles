@@ -66,13 +66,15 @@ A failed check means the feature is not suitable for unattended use on that setu
 
 **Recovery:** `~/Library/Application Support/tamper-lock-pending` is recovery intent, not a preference; do not delete it to dismiss an error.
 A graceful agent stop cancels the handoff and requests an immediate lock if input protection was armed.
-With the opt-in still enabled, a restart recovers before checking Input Monitoring and requests an immediate lock if none was confirmed for the interrupted handoff.
+With the opt-in still enabled, a restart attempts recovery before checking Input Monitoring and requests an immediate lock if none was confirmed for the interrupted handoff.
 If the Dell or BetterDisplay is unavailable after a confirmed lock, the agent keeps recovery intent but does not repeatedly relock you after you authenticate.
+If Input Monitoring is available, the physical-idle guard continues to lock on input after 600 seconds of inactivity, but new handoffs remain disabled until recovery completes.
 To resume recovery, redock or restore BetterDisplay access, then lock the console normally so the agent can request and verify a fresh immediate lock before making display changes.
 Check `~/Library/Logs/tamper-lock.log` if it still cannot restore.
 It will not reconnect the Dell without positive active-console lock confirmation or turn `Headless` off without a verified usable Dell.
 It verifies the Dell is main before clearing recovery intent, explicitly selecting it if opening the lid left the built-in panel main.
 If a handoff command might still be in flight, the guard keeps recovery intent and waits for the transition before attempting to reverse it.
+Once the guard verifies a reboot since the command was journaled, it reconciles the actual locked display layout instead of waiting for the old command.
 If manual recovery is necessary, stop the agent's retries, obtain and independently verify a real macOS lock (not a sleeping display or screen saver), then restore the Dell as main and verify it is usable before retiring `Headless`.
 Leave the marker for the agent to reconcile on restart; disable the opt-in only after safe restoration, and authenticate normally rather than bypassing the lock.
 If a pending command never applied and the marker cannot be reconciled, retire the stale marker only after a supervised reboot rules out in-flight commands and you have independently confirmed the locked Dell-main layout with `Headless` off.

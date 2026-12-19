@@ -438,12 +438,13 @@ def run_auto_away(seconds: int) -> None:
 
     previous = signal.signal(signal.SIGTERM, terminate)
     try:
-        # Do not check Input Monitoring or resume handoffs while recovery is pending.
-        while not idle.stopped and not idle.restore():
-            time.sleep(5)  # A previously protected console can be used normally until locked again.
+        idle.restore()  # Try recovery first, independently of Input Monitoring.
         try:
             if not idle.stopped:
                 run_physical_idle(idle, away=True)
+            # If HID monitoring was unavailable, still retry deferred recovery once the console locks.
+            while not idle.stopped and not idle.restore():
+                time.sleep(5)
         finally:
             idle.finish()
     except away["IO_ERRORS"] + (ValueError,):
