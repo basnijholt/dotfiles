@@ -10,6 +10,8 @@ in
   # --- Auto-Build Service ---
   systemd.services.nix-auto-build = {
     description = "Build and cache NixOS configurations";
+    # Let an in-flight build finish without blocking a comin switch.
+    restartIfChanged = false;
     path = with pkgs; [
       git
       config.nix.package
@@ -91,6 +93,8 @@ in
 
   systemd.services.nix-cache-gc = {
     description = "Expire old build roots and collect the Nix cache store";
+    # Let GC finish, or finish waiting for the build lock, during a switch.
+    restartIfChanged = false;
     path = [
       pkgs.findutils
       config.nix.package

@@ -125,7 +125,8 @@ The data pools are imported by name and are not described by disko.
 - [x] Add `OnFailure=` alert hooks to the declared NAS replication units.
 - [x] Exclude `tank/backups` from NAS-local Sanoid snapshots so replicated backup targets are not refreshed by local autosnapshots.
 - [x] Add an hourly snapshot-freshness watchdog for the local SSD mirror, inbound host pushes, and Hetzner website pull target.
-- [ ] After deploying the disposable-container policy, clear their old local snapshots and decide whether to remove the stale `dev-lxc` datasets on both mirrors.
+- [ ] After deploying the disposable-container policy, verify that the encryption migration snapshots `ssd/incus/containers/nix-cache@enc-seed` and `ssd/incus/containers/nix-cache@enc-final` and any `ssd/incus/containers/dev-lxc@syncoid_nas_*` snapshots are no longer needed, then remove them separately because Sanoid will not prune them.
+- [ ] Decide whether to remove the stale `dev-lxc` datasets on both mirrors.
 - [x] Reconcile the failed Hetzner website replication target; the stale NAS target was renamed aside and a fresh pull completed.
 - [x] Reconcile the Backblaze B2 rclone job in config so it skips when rclone config is absent and syncs from the stable local SSD mirror instead of live Docker paths.
 - [x] Deploy the Backblaze B2 rclone change to the Incus container that owns the job, then inspect the next run.

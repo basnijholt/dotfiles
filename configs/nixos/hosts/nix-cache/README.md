@@ -80,8 +80,9 @@ Subsequent builds are fast since most packages are cached.
 ### Store Retention
 
 The weekly `nix-cache-gc` timer expires dated auto-build roots older than 30 days and collects unrooted Nix store paths.
-The latest `result-*` links and system profiles continue to pin their paths regardless of age.
-Unrooted remote-builder outputs may be collected at the next run.
+The 30-day auto-build history starts at deployment and is not backfilled.
+The first GC run collects all unrooted paths, including older builds and remote-builder outputs not protected by the latest `result-*` links, system profiles, or other Nix roots.
+This only evicts cache contents, so clients can fetch the missing paths elsewhere or rebuild them.
 The ncps cache in `/var/lib/ncps` still uses its own LRU policy.
 
 ### Manual Builds
