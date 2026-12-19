@@ -593,24 +593,92 @@ class AwayTests(unittest.TestCase):
         self.assertEqual(self.lock.call_count, 2)
         self.assertEqual(len(self.writes()), 2)
 
-        self.docked, self.locked = True, True  # Redock and lock manually.
+        self.lock.reset_mock()
+        self.locked = True  # The native saver can report locked during the password grace.
         self.tick(1303)
-        self.assertEqual(self.lock.call_count, 2)
+        self.tick(1304)
+        self.lock.assert_not_called()  # No usable Dell yet; no recovery request spam.
+
+        self.docked = True
+        confirmed = self.lock.side_effect
+        self.lock.side_effect = OSError("native immediate lock unavailable")
+        self.tick(1305)
+        self.assertEqual(self.displays, {self.virtual: 6, "Built-in": 7})
+        self.assertEqual(self.marker.read_text(), "deferred")
+        self.lock.side_effect = confirmed
+        self.tick(1306)
         self.assertEqual(self.displays, {self.dell: 5, "Built-in": 7})
         self.assertEqual(self.main, self.dell)
         self.assertFalse(self.marker.exists())
 
-    def test_uncertain_deadline_probe_locks_before_any_write(self):
+    def test_failed_deadline_lock_survives_restart_without_hid_or_display_writes(self):
+        self.marker = self.marker.parent / "Library/Application Support/tamper-lock-pending"
+        self.marker.parent.mkdir(parents=True)
+        self.idle = self.new_guard()
+
         def fail(now):
             if now == 600:
                 self.hardware = None
 
         self.on_pause = fail
+        confirmed = self.lock.side_effect
+        self.lock.side_effect = OSError("native immediate lock unavailable")
         self.tick(585)
-        self.lock.assert_called_once_with()
+        self.assertTrue(self.idle.lock_owed())
         self.assertFalse(self.assertion)
         self.assertEqual(self.writes(), [])
+
+        self.lock.reset_mock(side_effect=True)
+        self.lock.side_effect = confirmed
+        self.locked = None
+        self.away["DisplayControl"] = lambda: self.display
+        with (
+            patch.object(tamper_lock, "load_away", return_value=self.away),
+            patch.object(Path, "home", return_value=self.marker.parents[2]),
+            patch.object(tamper_lock, "read_active_console_lock", side_effect=lambda **_: self.locked),
+            patch.object(tamper_lock, "request_screen_lock", self.lock),
+            patch.object(tamper_lock.ctypes, "CDLL") as cdll,
+            self.assertLogs(level="WARNING"),
+        ):
+            cdll.return_value.IOHIDCheckAccess.return_value = 1
+            with self.assertRaises(SystemExit):
+                tamper_lock.run_auto_away(600)
+            self.lock.assert_not_called()  # No native request against an unidentified console.
+            self.locked = False
+            tamper_lock.run_auto_away(600)
+        self.assertIs(self.locked, True)
         self.assertFalse(self.marker.exists())
+        self.assertEqual(self.writes(), [])
+
+    def test_saver_flag_does_not_discharge_an_interrupted_handoff(self):
+        self.marker.write_text("handoff")
+        self.displays = {self.virtual: 6}
+        self.locked = True  # Same bit as genuine lock, but can still be in the 300-second grace.
+        confirmed = self.lock.side_effect
+        self.lock.side_effect = OSError("native immediate lock unavailable")
+        self.idle.finish()
+        self.assertTrue(self.idle.lock_owed())
+        self.assertEqual(self.writes(), [])
+
+        self.lock.side_effect = lambda: setattr(self, "locked", False)
+        self.new_guard().finish()  # A successful return with no subsequent positive flag is not enough either.
+        self.assertTrue(self.idle.lock_owed())
+        self.assertEqual(self.writes(), [])
+
+        self.lock.side_effect = confirmed
+        self.new_guard().finish()
+        self.assertEqual(self.displays, {self.dell: 5})
+        self.assertFalse(self.marker.exists())
+
+    def test_return_does_not_issue_a_native_request_to_an_unknown_console(self):
+        self.tick(0)  # Arm the ordinary idle guard on our known active console.
+        self.clock.return_value = 600
+        self.locked = None
+        self.idle.input()
+        self.idle.tick()
+        self.lock.assert_not_called()
+        self.assertTrue(self.idle.lock_owed())
+        self.assertEqual(self.writes(), [])
 
     def test_nonzero_after_dispatch_is_supervised_even_if_write_applied(self):
         cli = self.away["DisplayControl"]()

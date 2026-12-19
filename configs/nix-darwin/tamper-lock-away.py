@@ -16,7 +16,9 @@ LOGGER = logging.getLogger(__name__)
 APP = "/Applications/BetterDisplay.app/Contents/MacOS/BetterDisplay"
 DELL = "DELL U4025QW"
 VIRTUAL = "Headless"
-LOCK_OWED = ("handoff", "pending")
+# A single intent separates an owed lock from layout recovery or supervised recovery.
+AFTER_LOCK = {"lock": None, "handoff": "deferred", "pending": "supervised"}
+OWE_LOCK = {intent: owed for owed, intent in AFTER_LOCK.items()}
 IO_ERRORS = (OSError, subprocess.SubprocessError, RuntimeError, AttributeError, C.ArgumentError)
 
 
@@ -149,13 +151,14 @@ class DisplayControl:
 
 
 class AwayIdle:
-    def __init__(self, seconds, display, marker, *, hardware, console, lock):
+    def __init__(self, seconds, display, marker, *, hardware, console, lock, fast_console=None):
         self.seconds, self.display, self.marker = seconds, display, marker
         self.hardware, self.console, self.lock = hardware, console, lock
-        # Only these signals are shared with HID and SIGTERM; never hold the gate across probes or CLI calls.
+        self.fast_console = fast_console or console
+        # The trip path can do a short ownership check but never waits on display or hardware I/O.
         self.gate = RLock()
         self.last_input = time.monotonic()
-        self.protect = self.tripped = self.stopped = False
+        self.protect = self.tripped = self.requested = self.stopped = False
         self.attempt = self.notice = None
         self.was_locked = False
 
@@ -171,7 +174,9 @@ class AwayIdle:
             if not self.tripped:
                 self.tripped, self.protect = True, False
                 try:
-                    self.lock()
+                    if self.fast_console() is not None:
+                        self.lock()
+                        self.requested = True  # A native return is not yet a lock confirmation.
                 except IO_ERRORS:
                     LOGGER.warning("Immediate automatic-away lock request failed")
 
@@ -196,9 +201,8 @@ class AwayIdle:
                     Path(tmp.name).unlink(missing_ok=True)
         sync_directory(self.marker.parent)
 
-    def change(self, name, feature, observed, *, check=None, permit=None):
+    def change(self, name, feature, observed, *, permit, check=None):
         intent, pending = ("handoff", "pending") if check else ("deferred", "supervised")
-        permit = permit or self.require_locked
 
         def prepare():
             permit()
@@ -301,33 +305,42 @@ class AwayIdle:
             return "unknown"
 
     def lock_owed(self):
-        return self.read_intent() in LOCK_OWED
+        return self.read_intent() in AFTER_LOCK
 
-    def restore(self):
+    def restore(self, *, requested=False):
         intent = self.read_intent()
         if intent is None:
             return True
         try:
-            needs_lock = intent in LOCK_OWED
-            locked = self.console()
-            if needs_lock and locked is False:
+            confirmed = False
+            if intent in AFTER_LOCK:
                 with self.gate:
                     self.protect = False
-                    if not self.tripped:  # HID may already have requested this lock.
-                        self.lock()
-                locked = wait_for(lambda: self.console() is True)
-            if locked is True:
-                with self.gate:
-                    self.protect = False
-                    self.was_locked = True
-            if needs_lock:
-                if locked is not True:
-                    return False  # Keep the obligation when Aqua is not ready.
-                intent = "deferred" if intent == "handoff" else "supervised"
+                if self.console() is None:
+                    return False  # Keep the obligation when our active session is unknown.
+                if not requested:
+                    self.lock()
+                wait_for(lambda: self.console() is True)
+                confirmed = self.was_locked = True
+                intent = AFTER_LOCK[intent]
                 self.record(intent)
+                if intent is None:
+                    return True  # Lock-only obligation; never touch displays.
             require(intent == "deferred", "supervised recovery required; see the nix-darwin README")
-            if locked is not True:
-                return False
+            if not confirmed and self.console() is not True:
+                return False  # Do not force a recovery lock on an authenticated user.
+            with self.gate:
+                self.protect = False
+                self.was_locked = True
+
+            def before_write():
+                nonlocal confirmed
+                self.require_locked()
+                if not confirmed:
+                    # A later positive flag may only be the saver grace; request an immediate lock again.
+                    self.lock()
+                    wait_for(lambda: self.console() is True)
+                    confirmed = True
 
             def usable_dell():
                 return DELL in self.display.topology()[0]
@@ -337,10 +350,10 @@ class AwayIdle:
 
             def locked_dell():
                 require(usable_dell(), "Dell not usable")
-                self.require_locked()
+                before_write()
 
             if not self.display.connected(DELL):
-                self.change(DELL, "-connected=on", usable_dell)
+                self.change(DELL, "-connected=on", usable_dell, permit=before_write)
             if not virtual_off():
                 self.change(VIRTUAL, "-connected=off", virtual_off, permit=locked_dell)
             if self.display.topology()[1] != DELL:
@@ -357,13 +370,18 @@ class AwayIdle:
             return False
 
     def finish(self):
-        try:
-            self.restore()
-        finally:
-            with self.gate:
-                self.tripped = self.protect = False
-                self.last_input = time.monotonic()
-                self.was_locked = True  # Authentication need not deliver any observed HID value.
+        with self.gate:
+            self.protect = False
+            tripped, requested = self.tripped, self.requested
+        if tripped:
+            intent = self.read_intent()
+            if intent in OWE_LOCK:
+                self.record(OWE_LOCK[intent])
+        self.restore(requested=requested)
+        with self.gate:
+            self.tripped = self.requested = False
+            self.last_input = time.monotonic()
+            self.was_locked = True  # Authentication need not deliver any observed HID value.
 
     def tick(self):
         if not self.stopped and not self.tripped:

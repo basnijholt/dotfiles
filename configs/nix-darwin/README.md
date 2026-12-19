@@ -52,7 +52,7 @@ The daily profile keeps the native 600-second idle timer, 10-minute display slee
 
 In the last 15 seconds before the deadline the guard checks the dock and console and takes a process-owned display-idle sleep assertion, which it drops on cancellation, lock, or process exit.
 At 600 seconds of observed physical HID inactivity it verifies a usable `Headless` desktop before disconnecting the Dell so it can go to standby.
-A return, hardware identity change (including removals), probe uncertainty, or failed handoff requests an immediate native lock.
+A return, hardware identity change (including removals), probe uncertainty, or failed handoff requests an immediate native lock if your active console can be identified.
 If standby changes the KVM or DCP registry identities, the guard locks rather than treating the new identities as normal.
 The guard cannot intercept every first frame or input, and hardware is sampled rather than continuously intercepted.
 
@@ -60,18 +60,23 @@ The guard cannot intercept every first frame or input, and hardware is sampled r
 First verify that physical activity during preflight leaves the Dell on and the virtual screen off.
 Then leave all physical inputs alone for **more than 900 seconds** (600-second native idle plus 300-second password grace) while testing the automation GUI remotely: verify actual Dell standby, stable KVM devices, and a usable, unlocked sole virtual desktop even past the native deadline and grace.
 A display-idle assertion is not proof that macOS suppresses its native screen saver or that closed-lid operation continues without the Dell.
-Verify a key or mouse return requires authentication before the restored Dell shows the session; also test representative lid, AC, KVM and interrupted-agent cases separately.
+Verify a key or mouse return requires authentication before the restored Dell shows the session, including during the native password grace.
+Test representative lid, AC, KVM and interrupted-agent cases separately.
 After authentication confirm the Dell is main again with `Headless` off and the idle interval starts fresh.
 A failed check means the feature is not suitable for unattended use on that setup.
 
 **Recovery:** `~/Library/Application Support/tamper-lock-pending` records recovery intent, not a preference; do not delete it to dismiss an error.
 Once the idle deadline is reached, a return or interruption requests an immediate native lock.
 A restart with the opt-in enabled tries to recover before checking Input Monitoring.
-The guard makes display changes only after confirming a lock on your active console, verifies that the Dell is usable before turning off `Headless`, and verifies the Dell is main before clearing intent.
-Until it observes a genuine lock, the guard keeps the obligation and retries when your active Aqua console is ready, using launchd to retry if Input Monitoring is unavailable.
+A lock flag alone can reflect the native password grace, so recovery requires a native immediate lock request to return successfully on your active console and then a positive lock flag.
+Those checks do not prove macOS presented a password challenge; verify authentication during supervised acceptance.
+The guard verifies that the Dell is usable before turning off `Headless` and verifies the Dell is main before clearing display recovery intent.
+A failed pre-handoff lock can leave a lock-only intent, which never authorizes display changes.
+The guard keeps a lock obligation until those checks succeed, using launchd to retry if Input Monitoring is unavailable.
 If the Dell or BetterDisplay is unavailable after a confirmed lock, authenticate normally; the intent blocks new handoffs without forcing another recovery lock.
 The ordinary physical-idle lock still applies on return after a fresh 600-second interval.
 Restore the dock or BetterDisplay and lock the console normally to retry, restarting the LaunchAgent while locked if it exited for lack of Input Monitoring.
+On deferred recovery, the guard renews the immediate lock before a display write, not while waiting for an unavailable Dell or an authenticated user.
 Check `~/Library/Logs/tamper-lock.log` for the reason if recovery is deferred.
 If a BetterDisplay write may have been dispatched but its effect was not confirmed, the guard does not reverse or replay it and the log asks for supervised recovery.
 For supervised recovery, stop the LaunchAgent and reboot under supervision to rule out delayed display changes.

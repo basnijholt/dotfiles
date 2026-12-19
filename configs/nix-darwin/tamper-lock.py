@@ -113,8 +113,8 @@ def is_external_switch(entry: dict) -> bool:
     return type(route) is int and route > 0  # Route zero is the host controller.
 
 
-def read_active_console_lock() -> bool | None:
-    root = read_ioreg("-n", "Root", timeout=1)
+def read_active_console_lock(*, timeout=1) -> bool | None:
+    root = read_ioreg("-n", "Root", timeout=timeout)
     users = root.get("IOConsoleUsers") if isinstance(root, dict) else None
     if not isinstance(users, list) or not all(isinstance(user, dict) for user in users):
         return None
@@ -416,6 +416,7 @@ def run_auto_away(seconds: int) -> None:
         hardware=read_away_hardware,
         console=read_active_console_lock,
         lock=request_screen_lock,
+        fast_console=lambda: read_active_console_lock(timeout=0.1),
     )
 
     previous = signal.signal(signal.SIGTERM, lambda *_: idle.stop())
