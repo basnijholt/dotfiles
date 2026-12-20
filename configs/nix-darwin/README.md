@@ -41,10 +41,10 @@ The executable path can change when the Nix Python package is updated, so check 
 After fixing access, restart the LaunchAgent because it does not retry after a clean exit.
 
 There is no automatic display handoff or physical disconnect on the daily M5.
-A process that owns a virtual display cannot guarantee that macOS locks before the final physical output returns if that process crashes.
-The daily guard and native lock settings are unchanged.
+If the virtual display owner crashes, neither crash polling nor restoring the layout on restart can guarantee that macOS locks before the last physical output returns.
+The opt-in display helper does not change the daily guard or native macOS lock settings.
 
-If you previously enabled the experimental `autoAway` handoff and it was interrupted, recover locally under supervision using a known-good earlier generation without the handoff.
+If you previously enabled the experimental `autoAway` handoff and it was interrupted, recover locally under supervision using a known-good earlier generation without the handoff before trying the native helper.
 Ensure no old handoff commands can still run and independently confirm the session is genuinely locked before restoring outputs.
 With a separate access path, restore the Dell as the usable main before turning off BetterDisplay's `Headless` display.
 Only retire `~/Library/Application Support/tamper-lock-pending` after verifying the recovered layout and lock; the current guard does not read or clear that marker.
@@ -65,7 +65,8 @@ The helper refuses a second online display before creation because WindowServer 
 Run `<store-path>/bin/virtual-display trial <main-id>` there to add a temporary extension without replacing the current main.
 The trial releases only its own display after about 12 seconds, verifies that only the unchanged original main remains, and has a 20-second hard process deadline.
 The verifier samples the main's ID, identity, built-in status, awake and independent usability, logical and backing dimensions, geometry, and refresh; it does not check continuously or compare mode IDs.
-Watch the original desktop and stop the trial and use local recovery if it is disturbed.
+Keep the original desktop and login settings intact, and verify that local and remote control remain usable throughout the trial.
+Stop the trial and use local recovery if the original desktop is disturbed.
 The trial does not attempt to restore macOS layout changes, so confirm the original layout is usable again.
 Do not migrate if the trial fails or disturbs the original desktop, even briefly.
 
@@ -92,13 +93,16 @@ The verified display may be alone as main or paired only with the independent bu
 During a lid transition, an awake owned display may remain ready while the panel is inactive or asleep; if the owned display sleeps, it can retain but not establish verification in an otherwise valid layout.
 A handled `SIGINT` or `SIGTERM` stops `hold` cleanly without a launchd retry.
 A crash or verification loss, even from a transient invalid lid-transition snapshot, triggers a launchd retry subject to the 30-second throttle.
-Verify login and remote interaction through both lid transitions under supervision, and test owner loss, retry, and rollback only with the physical panel available.
+Verify login and remote control through both lid transitions under supervision, and test owner loss, retry, recovery, and rollback only with the physical panel available.
 A rebuild or user switch can interrupt ownership or a pending retry, so confirm the primary user is active in Aqua and the intended login agent is loaded, then check `inspect` and `log show --last 10m --process virtual-display` before starting anything.
 For supervised rollback, follow the same preflight before returning to the known-good generation, then restore BetterDisplay's start path only once the native owner is no longer active or scheduled to restart.
 
 The helper depends on private macOS display APIs that can change or disappear, and a synthetic mode check does not establish real WindowServer, Screen Sharing, closed-lid, or post-login behavior.
+The helper does not provide privacy or enforce session locking.
 Do not rely on closing the lid or losing the virtual display to lock the session; reopening the lid may expose an unlocked session on the built-in panel.
 Do not use this as a daily panel-standby feature or as a way to disconnect the last physical output.
+Actual panel standby, continuous charging and USB input over the display cable, usable remote control beyond 900 seconds, authenticated return, and safe recovery after owner loss remain unproven for a daily handoff.
+Any future handoff after 600 seconds of physical inactivity must demonstrate these together, with lock-before-return enforced independently of the display owner.
 
 ### Dedicated headless Homebrew setup
 
