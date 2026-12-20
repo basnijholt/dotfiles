@@ -1,8 +1,22 @@
 # AI and machine learning services (Ollama, llama-swap)
-{ config, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   vllmSwap = "/var/lib/vllm-swap/current/bin/vllm-swap";
+  glimmerTurbo = pkgs.writeShellApplication {
+    name = "glimmer-turbo";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.socat
+      pkgs.util-linux
+    ];
+    text = builtins.readFile ./glimmer-turbo.sh;
+  };
 
   # Strata holds ~30–36 GiB of host RAM and llama-swap reloads it on demand.
   # User units at adj 200 otherwise outrank even a 30 GiB Strata process at adj 0.
@@ -99,6 +113,17 @@ in
           --spec-draft-model ${museGlimmer}/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf
           --spec-type draft-dflash2
           --spec-draft-n-max 7
+
+      "muse-glimmer:1.5-30b-turbo":
+        name: "Muse Glimmer 1.5 30B · Turbo (Docker)"
+        description: "Opt-in text-only DFlash profile with 256K context on GPU 0."
+        cmd: "${lib.getExe glimmerTurbo} ''${PORT}"
+        proxy: "http://127.0.0.1:''${PORT}"
+        capabilities:
+          in: [text]
+          out: [text]
+          context: 262144
+        concurrencyLimit: 1
 
       # Released 2026-12-03. Qwen4 35B-A3B MoE (3B active, 1M native context,
       # vision, 20B n-gram engram, embedded MTP).
@@ -957,6 +982,12 @@ in
           - "embeddinggemma-2"
   '';
 
+  # Keep the locally built Turbo image even when the model is unloaded.
+  virtualisation.docker.autoPrune.flags = [
+    "--all"
+    "--filter=label!=turbo.sha=3e5dfe8808c09177b22c5d15e392531f2af3c576"
+  ];
+
   systemd.services.llama-swap = {
     description = "llama-swap - OpenAI compatible proxy with automatic model swapping";
     after = [ "network.target" ];
@@ -968,6 +999,7 @@ in
       Group = "users";
       ExecStart = "${pkgs.llama-swap}/bin/llama-swap --config /etc/llama-swap/config.yaml --listen 0.0.0.0:9292";
       ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+      ExecStopPost = lib.mkBefore [ "-${lib.getExe glimmerTurbo} cleanup" ];
       Restart = "always";
       RestartSec = 10;
       # Environment for CUDA support
