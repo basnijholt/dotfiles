@@ -8,6 +8,8 @@
     nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
     comin.url = "github:nlewo/comin/v0.15.0";
     comin.inputs.nixpkgs.follows = "nixpkgs";
+    # The M2's Nix 2.25 needs an explicit URL to avoid a registry lookup.
+    comin.inputs.treefmt-nix.url = "github:numtide/treefmt-nix";
     comin.inputs.treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
     macos-hotkey-app-switcher.url = "github:basnijholt/macos-hotkey-app-switcher";
     macos-hotkey-app-switcher.inputs.nixpkgs.follows = "nixpkgs";
