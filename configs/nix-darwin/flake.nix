@@ -6,6 +6,11 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     nix-darwin.url = "github:LnL7/nix-darwin";
     nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
+    comin.url = "github:nlewo/comin/v0.15.0";
+    comin.inputs.nixpkgs.follows = "nixpkgs";
+    # The M2's Nix 2.25 needs an explicit URL to avoid a registry lookup.
+    comin.inputs.treefmt-nix.url = "github:numtide/treefmt-nix";
+    comin.inputs.treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
     macos-hotkey-app-switcher.url = "github:basnijholt/macos-hotkey-app-switcher";
     macos-hotkey-app-switcher.inputs.nixpkgs.follows = "nixpkgs";
   };
@@ -15,9 +20,11 @@
       self,
       nix-darwin,
       nixpkgs,
+      comin,
       macos-hotkey-app-switcher,
     }:
     let
+      cominModule = import ./comin.nix { inherit comin; };
       mkDarwin =
         {
           privacyApps,
@@ -28,6 +35,7 @@
         nix-darwin.lib.darwinSystem {
           modules = [
             ./configuration.nix
+            cominModule
             ./worktree-venv-cleanup.nix
             macos-hotkey-app-switcher.darwinModules.default
             ./charge-limit.nix
@@ -83,6 +91,7 @@
           extraModules = m5Common ++ [
             ./always-on.nix
             {
+              services.comin.hostname = "basnijholt-macbook-pro-m5-headless";
               local.tamperLock.enable = true;
               # Don't leave this portable Mac capped at 80% after returning to laptop mode.
               local.chargeLimit = nixpkgs.lib.mkForce null;
