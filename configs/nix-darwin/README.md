@@ -79,10 +79,11 @@ Keep the existing provider and all login settings intact, and start only with AC
 The fresh verifier reports an additive pair only when the unchanged original is still the usable main and the only other display is the verified, disjoint `Nix 5K`.
 After proving a pair, it can report a verified sole native main if the original disappears; that is not pair proof or permission to migrate.
 If the original returns, the verifier checks the full pair again rather than trusting the earlier result.
-A degraded result, including loss of the verifier, does not release the new display, which might be the only usable output even during startup.
+A degraded result, including mode setup failure after acquisition or loss of the verifier, does not release the new display, which might be the only usable output even during startup.
 If the verifier exits, the owner keeps running but stops reporting verified layouts; recover under supervision rather than relying on an automatic retry.
 Set a supervised test window, and independently check app behavior and remote control instead of treating a layout report as evidence that either works.
 Before stopping with Ctrl-C or `SIGTERM`, independently re-establish and check the fallback desktop and recovery access.
+Either stop signal exits immediately during private API setup, even if setup has stalled.
 An abrupt owner exit or session loss can remove the native display immediately; the private API may change or fail, and there is no guarantee of privacy or automatic recovery.
 
 For a supervised additive `hold` proof, leave the lid open, disable BetterDisplay's own automatic start, and quit it without uninstalling it.

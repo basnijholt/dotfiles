@@ -11,6 +11,7 @@
 #include <pwd.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <sys/file.h>
 #include <sys/wait.h>
@@ -19,8 +20,16 @@
 
 static const uint32_t vendor = 0x4e58, model = 0x0501, serial = 0x4e495835;
 enum { logicalWidth = 2560, logicalHeight = 1440, refresh = 60, startupSeconds = 5, trialSeconds = 12 };
-static volatile sig_atomic_t stopping;
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "stop flag must be safe in a signal handler");
+static atomic_int stopping;
 static void stop(int sig) { stopping = sig; }
+// Only an explicit stop may exit while stage is blocked in a private call.
+static void stopStageSetup(int sig) { (void)sig; _exit(0); }
+static void setStopHandler(void (*action)(int)) {
+    struct sigaction handler = {.sa_handler = action};
+    sigaction(SIGINT, &handler, NULL);
+    sigaction(SIGTERM, &handler, NULL);
+}
 static void note(const char *text) {
     fprintf(stderr, "virtual-display: %s\n", text);
     os_log(OS_LOG_DEFAULT, "virtual-display: %{public}s", text);
@@ -46,28 +55,37 @@ static int error(const char *text) { note(text); return 1; }
 - (CGDirectDisplayID)displayID;
 @end
 
-static id createDisplay(void) {
-    @try {
-        id descriptor = [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
-        [descriptor setName:@"Nix 5K"];
-        [descriptor setVendorID:vendor];
-        [descriptor setProductID:model];
-        if ([descriptor respondsToSelector:@selector(setSerialNum:)]) [descriptor setSerialNum:serial];
-        if ([descriptor respondsToSelector:@selector(setSerialNumber:)]) [descriptor setSerialNumber:serial];
-        [descriptor setSizeInMillimeters:CGSizeMake(597, 336)];
-        [descriptor setMaxPixelsWide:2 * logicalWidth];
-        [descriptor setMaxPixelsHigh:2 * logicalHeight];
-        [descriptor setQueue:dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0)];
-        id settings = [NSClassFromString(@"CGVirtualDisplaySettings") new];
-        id mode = [[NSClassFromString(@"CGVirtualDisplayMode") alloc] initWithWidth:logicalWidth height:logicalHeight refreshRate:refresh];
-        if (!descriptor || !settings || !mode) return nil;
-        [settings setHiDPI:1];
-        [settings setModes:@[mode]];
-        id display = [[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:descriptor];
-        return [display applySettings:settings] && [display displayID] ? display : nil;
-    } @catch (NSException *exception) {
-        note(exception.reason.UTF8String ?: "private API exception");
-        return nil;
+static id createDisplay(id *settingsOut) {
+    id descriptor = [NSClassFromString(@"CGVirtualDisplayDescriptor") new];
+    [descriptor setName:@"Nix 5K"];
+    [descriptor setVendorID:vendor];
+    [descriptor setProductID:model];
+    if ([descriptor respondsToSelector:@selector(setSerialNum:)]) [descriptor setSerialNum:serial];
+    if ([descriptor respondsToSelector:@selector(setSerialNumber:)]) [descriptor setSerialNumber:serial];
+    [descriptor setSizeInMillimeters:CGSizeMake(597, 336)];
+    [descriptor setMaxPixelsWide:2 * logicalWidth];
+    [descriptor setMaxPixelsHigh:2 * logicalHeight];
+    [descriptor setQueue:dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0)];
+    id settings = [NSClassFromString(@"CGVirtualDisplaySettings") new];
+    id mode = [[NSClassFromString(@"CGVirtualDisplayMode") alloc] initWithWidth:logicalWidth height:logicalHeight refreshRate:refresh];
+    if (!descriptor || !settings || !mode) return nil;
+    [settings setHiDPI:1];
+    [settings setModes:@[mode]];
+    *settingsOut = settings;
+    return [[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:descriptor];
+}
+
+static CGDirectDisplayID setupDisplay(id (*create)(id *), id __strong *display) {
+    // Drain SPI autoreleases while preserving ownership even if mode setup fails.
+    @autoreleasepool {
+        @try {
+            id settings = nil;
+            *display = create(&settings);
+            return [*display applySettings:settings] ? [*display displayID] : 0;
+        } @catch (NSException *exception) {
+            note(exception.reason.UTF8String ?: "private API exception");
+            return 0;
+        }
     }
 }
 
@@ -331,40 +349,64 @@ static pid_t openVerifier(int *writer, pid_t (*spawn)(int, int)) {
     return child;
 }
 
-static int runOwner(CGDirectDisplayID originalMain, bool stage, double releaseAt, Layout before,
-                    id (*create)(void), pid_t (*spawn)(int, int)) {
-    bool trial = originalMain && !stage;
-    if (!canStart(before, originalMain)) return error("existing display layout is not safe for this command");
-    struct sigaction handler = {.sa_handler = stop};
-    sigaction(SIGINT, &handler, NULL);
-    sigaction(SIGTERM, &handler, NULL);
-    signal(SIGPIPE, SIG_IGN);
-    if (stopping) return trial ? error("trial cancelled") : 0;
+static int runStage(CGDirectDisplayID originalMain, const Layout *before,
+                    id (*create)(id *), pid_t (*spawn)(int, int)) {
+    // Preflight the verifier before risking any display creation.
     int writer = -1;
-    pid_t child = -1;
-    // Stage preflights the verifier before it risks adding a desktop.
-    if (stage) {
-        if ((child = openVerifier(&writer, spawn)) < 0) return 1;
-        alarm(0);  // Never time out an owner that might already have acquired a display in SPI.
-        if (stopping) { close(writer); return 0; }
-    }
+    pid_t child = openVerifier(&writer, spawn);
+    if (child < 0) return 1;
+    alarm(0); // Never time out an owner that might already have acquired a display in SPI.
+    setStopHandler(stopStageSetup);
+    if (stopping) { close(writer); return 0; }
+
+    // Observe verifier loss even if the main thread never returns from the private API.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+        while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+        if (!stopping) note("stage: unverified/degraded; verifier unavailable");
+    });
     note("creating one Nix 5K desktop");
-    // Drain SPI autoreleases; the strong reference controls when the display can be released.
     __attribute__((objc_precise_lifetime)) id display;
-    @autoreleasepool { display = create(); }
+    CGDirectDisplayID owned = setupDisplay(create, &display);
+    setStopHandler(stop);
     if (!display) {
-        if (stage) close(writer);
-        return error("CGVirtualDisplay creation or mode setup failed");
+        close(writer);
+        return error("CGVirtualDisplay creation failed");
     }
-    Goal goal = makeGoal([display displayID], originalMain, &before);
-    goal.staged = stage;
-    if (!stage && (child = openVerifier(&writer, spawn)) < 0) return 1;
-    if (write(writer, &goal, sizeof(goal)) != sizeof(goal)) {
+
+    Goal goal = makeGoal(owned, originalMain, before);
+    goal.staged = true;
+    if (!owned) note("stage: unverified/degraded; mode setup failed; retaining native ownership");
+    if (!owned || write(writer, &goal, sizeof(goal)) != sizeof(goal)) {
         close(writer);
         writer = -1;
-        if (!stage) return error("cannot start verifier");
     }
-    if (!trial && !stage) alarm(0);
+    while (!stopping) sleep(1);
+    if (writer >= 0) close(writer); // The stage verifier exits on EOF or owner exit.
+    return 0;
+}
+
+static int runOwner(CGDirectDisplayID originalMain, bool stage, double releaseAt, Layout before,
+                    id (*create)(id *), pid_t (*spawn)(int, int)) {
+    bool trial = originalMain && !stage;
+    if (!canStart(before, originalMain)) return error("existing display layout is not safe for this command");
+    setStopHandler(stop);
+    signal(SIGPIPE, SIG_IGN);
+    if (stopping) return trial ? error("trial cancelled") : 0;
+    if (stage) return runStage(originalMain, &before, create, spawn);
+
+    note("creating one Nix 5K desktop");
+    __attribute__((objc_precise_lifetime)) id display;
+    CGDirectDisplayID owned = setupDisplay(create, &display);
+    if (!owned) return error("CGVirtualDisplay creation or mode setup failed");
+    Goal goal = makeGoal(owned, originalMain, &before);
+    int writer = -1;
+    pid_t child = openVerifier(&writer, spawn);
+    if (child < 0) return 1;
+    if (write(writer, &goal, sizeof(goal)) != sizeof(goal)) {
+        close(writer);
+        return error("cannot start verifier");
+    }
+    if (!trial) alarm(0);
     int status = 0;
     pid_t ended = 0;
     while (!stopping) {
@@ -378,12 +420,6 @@ static int runOwner(CGDirectDisplayID originalMain, bool stage, double releaseAt
         usleep(100000);
     }
     if (stopping && ended == 0) kill(child, SIGTERM);
-    if (stage) {
-        if (writer >= 0) close(writer);
-        if (!stopping) note("stage: unverified/degraded; verifier unavailable; retaining native ownership");
-        while (!stopping) sleep(1);
-        return 0;
-    }
     if (stopping && !trial) return 0;
     if (trial && !display && ended == child && WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
     return error(stopping ? "trial cancelled" : "verifier stopped before successful completion");
