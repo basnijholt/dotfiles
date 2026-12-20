@@ -37,7 +37,7 @@ jobs:
       - name: Compile the virtual display helper and run its synthetic tests
         run: |
           clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics \
-            virtual-display.m -o "$RUNNER_TEMP/virtual-display"
+            -framework ApplicationServices virtual-display.m -o "$RUNNER_TEMP/virtual-display"
           clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics \
-            -UNDEBUG virtual-display-test.m -o "$RUNNER_TEMP/virtual-display-test"
+            -framework ApplicationServices -UNDEBUG virtual-display-test.m -o "$RUNNER_TEMP/virtual-display-test"
           "$RUNNER_TEMP/virtual-display-test"
