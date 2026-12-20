@@ -40,7 +40,71 @@ The grant applies to all scripts run by that interpreter, not just the guard.
 The executable path can change when the Nix Python package is updated, so check the new path if the warning returns.
 After fixing access, restart the LaunchAgent because it does not retry after a clean exit.
 
-## Dedicated headless Macs (M1 and M2)
+There is no automatic display handoff or physical disconnect on the daily M5.
+If the virtual display owner crashes, neither crash polling nor restoring the layout on restart can guarantee that macOS locks before the last physical output returns.
+The opt-in display helper does not change the daily guard or native macOS lock settings.
+
+If you previously enabled the experimental `autoAway` handoff and it was interrupted, recover locally under supervision using a known-good earlier generation without the handoff before trying the native helper.
+Ensure no old handoff commands can still run and independently confirm the session is genuinely locked before restoring outputs.
+With a separate access path, restore the Dell as the usable main before turning off BetterDisplay's `Headless` display.
+Only retire `~/Library/Application Support/tamper-lock-pending` after verifying the recovered layout and lock; the current guard does not read or clear that marker.
+
+## Headless display (M1, M2 and personal M5 headless profile)
+
+The native `virtual-display` helper holds an independent 2560 × 1440 desktop with a 5120 × 2880 backing mode at 60 Hz while the primary user's Aqua console is logged in.
+It does not create a login session or change sleep, FileVault, Screen Sharing, Input Monitoring, or lock settings.
+The always-on profiles retain their existing power settings, and Screen Sharing must already be available for remote desktop use.
+
+Try it under supervision on the M1 first, then the M2, then the personal M5 with its headless profile, with a separate access path and local recovery available.
+Build just the executable with `nix build --no-link --print-out-paths .#darwinConfigurations.<profile>.config.system.build.virtualDisplay` from this directory, using the exact flake profile name in [`flake.nix`](flake.nix).
+Keep the Mac on AC with the lid open and the physical panel usable throughout the trial; do not use the trial to test closed-lid behavior.
+From Terminal in the active Aqua console, run `<store-path>/bin/virtual-display inspect` and note the `main` display's numeric ID.
+Read the display listing rather than relying on the exit status, since `inspect` exits nonzero when no verified `Nix 5K` is present.
+The trial requires exactly one online display: the requested awake, usable, independent main, which must not be `Nix 5K`.
+The helper refuses a second online display before creation because WindowServer can move an existing extension before the verifier can object.
+Run `<store-path>/bin/virtual-display trial <main-id>` there to add a temporary extension without replacing the current main.
+The trial releases only its own display after about 12 seconds, verifies that only the unchanged original main remains, and has a 20-second hard process deadline.
+The verifier samples the main's ID, identity, built-in status, awake and independent usability, logical and backing dimensions, geometry, and refresh; it does not check continuously or compare mode IDs.
+Keep the original desktop and login settings intact, and verify that local and remote control remain usable throughout the trial.
+Stop the trial and use local recovery if the original desktop is disturbed.
+The trial does not attempt to restore macOS layout changes, so confirm the original layout is usable again.
+Do not migrate if the trial fails or disturbs the original desktop, even briefly.
+
+For a supervised additive `hold` proof, leave the lid open, disable BetterDisplay's own automatic start, and quit it without uninstalling it.
+Use `inspect` to confirm that only the awake, independent built-in main remains before starting the native owner.
+From the active Aqua console, run `<store-path>/bin/virtual-display hold <primary-user>` in the foreground and verify the independent `Nix 5K` extension and Screen Sharing while the physical panel is still usable.
+Stop the test owner and repeat that `inspect` check before changing the login profile.
+
+Both providers use the same `org.nixos.betterdisplay` label and plist in the primary user's `~/Library/LaunchAgents`.
+On replacement, nix-darwin attempts to unload that job in the primary user's launchd domain before loading the updated plist.
+There is no automatic live migration or quit, and unloading BetterDisplay's one-shot launch agent does not stop the app.
+Do not switch or roll back while the outgoing provider is active.
+With the lid open and a separate recovery path verified, manually stop the outgoing provider and prevent it from restarting before proceeding.
+Use `inspect` to confirm that only the awake, independent, usable built-in main remains.
+When opting in, leave BetterDisplay installed but keep its own automatic start disabled for the primary user.
+Set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` settings in [`flake.nix`](flake.nix), then use that profile for the next generation.
+On the personal M5, select the headless profile explicitly with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.
+`nixswitch` selects the daily profile because the LocalHostName stays `basnijholt-macbook-pro-m5`.
+The managed login agent is installed only for the primary user, and the profile does not change anyone's own login items.
+Without opt-in, the default BetterDisplay job is unchanged.
+The native agent starts with no online displays or with just one awake, usable, independent built-in main, never with an external or another virtual display.
+After open-lid login, let the lid close and reopen naturally without a timer or a manual zero-display gap.
+The verified display may be alone as main or paired only with the independent built-in panel, with valid geometry, no overlap, and either display as main.
+During a lid transition, an awake owned display may remain ready while the panel is inactive or asleep; if the owned display sleeps, it can retain but not establish verification in an otherwise valid layout.
+A handled `SIGINT` or `SIGTERM` stops `hold` cleanly without a launchd retry.
+A crash or verification loss, even from a transient invalid lid-transition snapshot, triggers a launchd retry subject to the 30-second throttle.
+Verify login and remote control through both lid transitions under supervision, and test owner loss, retry, recovery, and rollback only with the physical panel available.
+A rebuild or user switch can interrupt ownership or a pending retry, so confirm the primary user is active in Aqua and the intended login agent is loaded, then check `inspect` and `log show --last 10m --process virtual-display` before starting anything.
+For supervised rollback, follow the same preflight before returning to the known-good generation, then restore BetterDisplay's start path only once the native owner is no longer active or scheduled to restart.
+
+The helper depends on private macOS display APIs that can change or disappear, and a synthetic mode check does not establish real WindowServer, Screen Sharing, closed-lid, or post-login behavior.
+The helper does not provide privacy or enforce session locking.
+Do not rely on closing the lid or losing the virtual display to lock the session; reopening the lid may expose an unlocked session on the built-in panel.
+Do not use this as a daily panel-standby feature or as a way to disconnect the last physical output.
+Actual panel standby, continuous charging and USB input over the display cable, usable remote control beyond 900 seconds, authenticated return, and safe recovery after owner loss remain unproven for a daily handoff.
+Any future handoff after 600 seconds of physical inactivity must demonstrate these together, with lock-before-return enforced independently of the display owner.
+
+### Dedicated headless Homebrew setup
 
 The M1 and M2 share the lean Homebrew configuration in [`headless-dev.nix`](headless-dev.nix).
 BetterDisplay is managed manually on the M1; the M2 declares BetterDisplay and MindRoom Chat as casks.
