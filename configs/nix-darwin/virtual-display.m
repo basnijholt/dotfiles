@@ -340,7 +340,7 @@ int main(int argc, char **argv) {
         if (argc == 3 && !strcmp(argv[1], "hold") && argv[2][0] && argv[2][0] != '-') {
             struct passwd *user = getpwnam(argv[2]);
             if (!user || !user->pw_uid) return error("hold requires a valid non-root user");
-            // /Library/LaunchAgents can be loaded by secondary users too; do nothing there.
+            // A direct invocation must also match the requested user.
             return user->pw_uid == getuid() ? own(0) : 0;
         }
         if (argc == 3 && !strcmp(argv[1], "trial") && strspn(argv[2], "0123456789") == strlen(argv[2])) {

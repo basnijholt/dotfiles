@@ -27,8 +27,11 @@ Sleep can retain verification only for an already verified hold with an otherwis
 An invalid or conflicting snapshot still drops a verified hold, so a transient layout during a lid transition can cause a throttled launchd retry.
 
 The native helper is opt-in per profile until each migration has passed its acceptance checks.
-Opting in selects the native helper only for the primary user's login.
-Keep BetterDisplay installed for rollback and for secondary logins, and start only one provider per login.
+The primary user's `org.nixos.betterdisplay` login agent starts BetterDisplay by default or runs the native helper directly after opt-in.
+The label and plist path stay the same so nix-darwin attempts to unload the old job before loading its replacement in the primary user's launchd domain.
+Unloading BetterDisplay's one-shot job does not quit the app, and the profile does not perform a live migration.
+Before switching or rolling back, manually stop the outgoing provider, prevent it from restarting, and confirm a separate recovery path and the awake built-in main as the only online display.
+Keep BetterDisplay installed for rollback and leave existing personal login items untouched by the profile.
 Leave other users, work machines, power policy, physical attachment detection and Input Monitoring unchanged.
 A previous interrupted handoff requires supervised recovery before switching.
 

@@ -73,13 +73,19 @@ For a supervised additive `hold` proof, leave the lid open, disable BetterDispla
 Use `inspect` to confirm that only the awake, independent built-in main remains before starting the native owner.
 From the active Aqua console, run `<store-path>/bin/virtual-display hold <primary-user>` in the foreground and verify the independent `Nix 5K` extension and Screen Sharing while the physical panel is still usable.
 Stop the test owner and repeat that `inspect` check before changing the login profile.
-Keep BetterDisplay's own automatic start disabled for the primary user when opting in.
+
+Both providers use the same `org.nixos.betterdisplay` label and plist in the primary user's `~/Library/LaunchAgents`.
+On replacement, nix-darwin attempts to unload that job in the primary user's launchd domain before loading the updated plist.
+There is no automatic live migration or quit, and unloading BetterDisplay's one-shot launch agent does not stop the app.
+Do not switch or roll back while the outgoing provider is active.
+With the lid open and a separate recovery path verified, manually stop the outgoing provider and prevent it from restarting before proceeding.
+Use `inspect` to confirm that only the awake, independent, usable built-in main remains.
+When opting in, leave BetterDisplay installed but keep its own automatic start disabled for the primary user.
 Set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` settings in [`flake.nix`](flake.nix), then use that profile for the next generation.
 On the personal M5, select the headless profile explicitly with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.
 `nixswitch` selects the daily profile because the LocalHostName stays `basnijholt-macbook-pro-m5`.
-The managed login agent selects the native helper only for the primary user and still opens BetterDisplay once for secondary users.
-The app and everyone's own login items are untouched by the profile.
-All hosts default to their original provider.
+The managed login agent is installed only for the primary user, and the profile does not change anyone's own login items.
+Without opt-in, the default BetterDisplay job is unchanged.
 The native agent starts with no online displays or with just one awake, usable, independent built-in main, never with an external or another virtual display.
 After open-lid login, let the lid close and reopen naturally without a timer or a manual zero-display gap.
 The verified display may be alone as main or paired only with the independent built-in panel, with valid geometry, no overlap, and either display as main.
@@ -88,7 +94,7 @@ A handled `SIGINT` or `SIGTERM` stops `hold` cleanly without a launchd retry.
 A crash or verification loss, even from a transient invalid lid-transition snapshot, triggers a launchd retry subject to the 30-second throttle.
 Verify login and remote interaction through both lid transitions under supervision, and test owner loss, retry, and rollback only with the physical panel available.
 A rebuild or user switch can interrupt ownership or a pending retry, so confirm the primary user is active in Aqua and the intended login agent is loaded, then check `inspect` and `log show --last 10m --process virtual-display` before starting anything.
-For supervised rollback, keep the lid open, stop the native owner and prevent it from restarting, and use `inspect` to confirm that only the awake, independent built-in main remains before returning to the known-good generation and restoring BetterDisplay's start path.
+For supervised rollback, follow the same preflight before returning to the known-good generation, then restore BetterDisplay's start path only once the native owner is no longer active or scheduled to restart.
 
 The helper depends on private macOS display APIs that can change or disappear, and a synthetic mode check does not establish real WindowServer, Screen Sharing, closed-lid, or post-login behavior.
 Do not rely on closing the lid or losing the virtual display to lock the session; reopening the lid may expose an unlocked session on the built-in panel.
