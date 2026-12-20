@@ -20,6 +20,8 @@ This config is deliberately conservative:
 - Sanoid approximates the local snapshot cadence.
   Existing non-Sanoid snapshots are preserved, replication services are declared separately, and old files can be restored directly from `.zfs/snapshot/` when needed.
   Replicated backup targets under `tank/backups` are excluded from NAS-local autosnapshots so snapshot-freshness monitoring reflects replication rather than local Sanoid activity.
+- The disposable `dev-lxc` and `nix-cache` containers are excluded from both SSD mirrors, and Sanoid prunes the temporary autosnapshots that atomic SSD snapshots create for them.
+  Old Syncoid snapshots and excluded mirror datasets are not removed automatically.
 - iSCSI is intentionally not recreated because the old target/extent names were tied to the removed JB Weston setup.
 
 Before reinstalling the real machine, read `CUTOVER.md`.

@@ -14,6 +14,28 @@ let
 
   atomicInkling = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Inkling-2-Mini-GGUF/snapshots/309509848b3151419aa26d069eb03db57fd29a00";
   atomicQwen4Uncensored = "/home/basnijholt/.cache/huggingface/hub/models--AtomicChat--Qwen4-35B-A3B-Uncensored-GGUF/snapshots/220263cd4e7087d6f95292b1facd6445b2326a07";
+  museGlimmer = "/home/basnijholt/.cache/huggingface/hub/models--unsloth--Muse-Glimmer-1.5-30B-GGUF/snapshots/2dd5a0f81302c37277e463196ef0f0fe71d331ee";
+  # Indent interpolated lines to match the rendered YAML command block.
+  museGlimmerCmd =
+    contextFlags:
+    builtins.replaceStrings [ "\n" ] [ "\n      " ] ''
+      ${pkgs.llama-cpp}/bin/llama-server
+      --model ${museGlimmer}/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf
+      --mmproj ${museGlimmer}/mmproj-Muse-Glimmer-1.5-30B-BF16.gguf
+      --port ''${PORT}
+      ${contextFlags}
+      --fit on
+      --fit-target 3072,4096
+      --parallel 1
+      --batch-size 2048
+      --ubatch-size 512
+      --flash-attn on
+      --split-mode layer
+      --temp 1.0
+      --top-p 0.95
+      --top-k 64
+      --min-p 0.0
+      --jinja'';
 in
 {
   imports = [
@@ -57,6 +79,26 @@ in
     # This config serves models on demand
 
     models:  # Ordered from newest to oldest
+
+      # Optional local model: download both files into the Hugging Face cache first.
+      #   hf download unsloth/Muse-Glimmer-1.5-30B-GGUF Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf \
+      #     mmproj-Muse-Glimmer-1.5-30B-BF16.gguf --revision 2dd5a0f81302c37277e463196ef0f0fe71d331ee
+      # Vision requires ggml-org/llama.cpp#35153 or later.
+      "muse-glimmer:1.5-30b":
+        name: "Muse Glimmer 1.5 30B · llama.cpp"
+        description: "UD-Q4_K_XL GGUF with vision and 256K context."
+        cmd: |
+          ${museGlimmerCmd "--ctx-size 262144"}
+
+      # Also download dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf at the same revision.
+      "muse-glimmer:1.5-30b-dflash2":
+        name: "Muse Glimmer 1.5 30B · llama.cpp DFlash2 (experimental)"
+        description: "Opt-in DFlash2 variant with 1M context and Q8_0 target KV cache for A/B testing."
+        cmd: |
+          ${museGlimmerCmd "--ctx-size 1048576\n--cache-type-k q8_0\n--cache-type-v q8_0"}
+          --spec-draft-model ${museGlimmer}/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf
+          --spec-type draft-dflash2
+          --spec-draft-n-max 7
 
       # Released 2026-12-03. Qwen4 35B-A3B MoE (3B active, 1M native context,
       # vision, 20B n-gram engram, embedded MTP).

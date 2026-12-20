@@ -63,6 +63,7 @@
           primaryUser = "basnijholt";
           extraModules = m5Common ++ [
             {
+              local.tamperLock.physicalIdleSeconds = 600;
               # Undo persistent away-mode settings without zapping BetterDisplay.
               power.sleep.display = 10;
               power.restartAfterFreeze = false;

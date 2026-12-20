@@ -1,11 +1,11 @@
 ## Nix Cache Server Setup (nix-cache)
 
-The `nix-cache` configuration runs a Harmonia binary cache server in an Incus **container** for offloading expensive builds (CUDA, PyTorch, etc.) to a TrueNAS server.
+The `nix-cache` configuration runs a Harmonia binary cache server in an Incus **container** on `nas` for offloading expensive builds such as CUDA and PyTorch.
 
 ### Step 1: Create Container
 
 ```bash
-# On TrueNAS (adjust CPU/memory as needed)
+# On nas (adjust CPU/memory as needed)
 incus launch images:nixos/unstable nix-cache \
   -c limits.cpu=16 \
   -c limits.memory=24GB \
@@ -55,7 +55,8 @@ The cache is already configured in `common/nix.nix`. All hosts will use it autom
 
 ### Step 7: Populate the Cache
 
-The auto-build service runs daily and builds all host configurations. To start it immediately:
+The auto-build service runs daily and builds the `pc`, `nuc`, and `hp` configurations.
+To start it immediately:
 
 ```bash
 incus exec nix-cache -- sudo systemctl start nix-auto-build
@@ -73,7 +74,16 @@ Check timer status:
 incus exec nix-cache -- systemctl list-timers nix-auto-build
 ```
 
-The first build takes several hours (especially CUDA packages). Subsequent builds are fast since most packages are cached.
+The first build takes several hours (especially CUDA packages).
+Subsequent builds are fast since most packages are cached.
+
+### Store Retention
+
+The weekly `nix-cache-gc` timer expires dated auto-build roots older than 30 days and collects unrooted Nix store paths.
+The 30-day auto-build history starts at deployment and is not backfilled.
+The first GC run collects all unrooted paths, including older builds and manually built or copied paths not protected by the latest `result-*` links, system profiles, or other Nix roots.
+This only evicts cache contents, so clients can fetch the missing paths elsewhere or rebuild them.
+The ncps cache in `/var/lib/ncps` still uses its own LRU policy.
 
 ### Manual Builds
 
@@ -82,6 +92,7 @@ To manually build a specific configuration:
 ```bash
 incus exec nix-cache -- bash -c '
   cd /var/lib/nix-auto-build/dotfiles/configs/nixos
-  nix build .#nixosConfigurations.pc.config.system.build.toplevel
+  nix build .#nixosConfigurations.pc.config.system.build.toplevel \
+    --out-link /var/lib/nix-auto-build/roots/manual-pc-$(date -u +%Y%m%d)
 '
 ```

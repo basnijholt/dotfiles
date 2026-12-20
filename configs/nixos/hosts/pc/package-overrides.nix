@@ -75,12 +75,12 @@
             # Tracks master, not releases: release tags lag master by hours
             # and skip build numbers. version is the build number (commit
             # count) of rev; update-overrides.py updates both.
-            version = "13292";
+            version = "13499";
             src = pkgs.fetchFromGitHub {
               owner = "ggml-org";
               repo = "llama.cpp";
-              rev = "e0c4891475aa1cf0d8e6cf25dab2df468d429bff";
-              hash = "sha256-OGo1o9YuFq6kmMn39x3sMeHje6BWGm9rzgX3RehMJr0=";
+              rev = "79513e8fbb9d1d668b5d5f085789576aa077b061";
+              hash = "sha256-QMHR+B0XLOFEZE2+X4sBgzkv61kyRaq2yMhlvnKNcyY=";
               leaveDotGit = true;
               postFetch = ''
                 git -C "$out" rev-parse --short HEAD > $out/COMMIT

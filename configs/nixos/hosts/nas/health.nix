@@ -243,11 +243,10 @@ in
     config.web."bind to" = "127.0.0.1 192.168.1.4";
   };
 
-  # br0 must own the LAN address before Netdata binds its listener.
-  systemd.services.netdata = {
-    wants = [ "systemd-networkd-wait-online@br0.service" ];
-    after = [ "systemd-networkd-wait-online@br0.service" ];
-  };
+  # After a reboot br0 can get carrier well after wait-online@br0 times out, and
+  # Netdata then starts with only its 127.0.0.1 listener, so Traefik gets 502.
+  # Allow binding the LAN address before br0 owns it, as on docker-lxc.
+  boot.kernel.sysctl."net.ipv4.ip_nonlocal_bind" = 1;
 
   services.prometheus.exporters = {
     node = {

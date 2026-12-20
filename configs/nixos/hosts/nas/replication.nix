@@ -49,9 +49,9 @@ let
   syncoidVolume = [ "--compress=lz4" ];
 
   syncoidSsdExcludes = [
-    # Keep Incus storage backed up: it is part of restore fidelity.
-    # The nix-cache container is rebuildable and large, so skip only that
-    # container dataset instead of excluding all Incus storage.
+    # Keep Incus storage backed up for restores, except for these two
+    # disposable containers and their descendants.
+    "--exclude-datasets=^ssd/incus/containers/dev-lxc($|/)"
     "--exclude-datasets=^ssd/incus/containers/nix-cache($|/)"
   ] ++ lib.optional config.local.nasDockerStorageSplit "--exclude-datasets=^ssd/scratch($|/)";
 
@@ -591,7 +591,8 @@ in
       # --no-sync-snap: send up to the newest existing snapshot. Both ssd jobs
       # run as host nas, so with sync snapshots of its own this job would
       # prune the local job's syncoid_nas_ incremental base. A replicated
-      # dataset without any snapshot fails the run; sanoid snapshots all of ssd.
+      # dataset without any snapshot fails the run; Sanoid retains autosnaps
+      # for the datasets this job sends.
       ${syncoidBookmarkFix}/bin/syncoid ${mkSyncoidSsdArgs} \
         --sendoptions=w \
         --no-sync-snap \
@@ -607,6 +608,7 @@ in
         ssd root@192.168.1.2:zroot/backups
 
       # Keep the newest source bookmark per dataset as an incremental base.
+      # Excluded datasets get no new bookmarks; leftover bookmarks pin no data.
       older_bookmarks="$(zfs list -H -r -t bookmark -o name -S createtxg ssd \
         | gawk -F '#' 'NF == 2 && seen[$1]++')"
       while IFS= read -r bookmark; do

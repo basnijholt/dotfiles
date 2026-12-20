@@ -107,6 +107,18 @@ in
       weekly = 0;
       monthly = 0;
     };
+    # In the default mode, zfs snapshot -r on ssd still snapshots these children.
+    # Prune those autosnaps as soon as the existing replication lock allows it.
+    templates.nas-disposable = {
+      autosnap = false;
+      autoprune = true;
+      frequently = 0;
+      hourly = 0;
+      daily = 0;
+      weekly = 0;
+      monthly = 0;
+      yearly = 0;
+    };
     datasets = {
       tank = {
         useTemplate = [ "nas-default" ];
@@ -146,16 +158,13 @@ in
         useTemplate = [ "nas-default" ];
         recursive = if splitDocker then true else "zfs";
       };
-      # The tank mirror keeps history; three dailies give the NUC a common
-      # replication base through one missed run.
       "ssd/incus/containers/dev-lxc" = {
-        useTemplate = [ "nas-default" ];
-        autosnap = splitDocker; # otherwise taken by ssd's ZFS recursion
-        frequently = 0;
-        hourly = 0;
-        daily = 3;
-        weekly = 0;
-        monthly = 0;
+        useTemplate = [ "nas-disposable" ];
+        recursive = true;
+      };
+      "ssd/incus/containers/nix-cache" = {
+        useTemplate = [ "nas-disposable" ];
+        recursive = true;
       };
     } // lib.optionalAttrs splitDocker {
       "ssd/scratch" = { autosnap = false; autoprune = false; recursive = true; };
