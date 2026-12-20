@@ -26,6 +26,23 @@ After that, `darwin-rebuild` finds the configuration by LocalHostName, so in a n
 nixswitch
 ```
 
+## Comin (personal Macs)
+
+Bootstrap from a reviewed Git checkout with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#<profile>`.
+For away mode, use `basnijholt-macbook-pro-m5-headless` explicitly; the physical hostname remains `basnijholt-macbook-pro-m5`.
+Before publishing the signed `main` update, manually switch the M2 from its local v0.14.0 bootstrap to this config so the unpatched daemon does not have to reload itself during activation.
+The old target also lacks `services.comin.machineId`, which prevents comin from evaluating it.
+The pinned upstream v0.15.0 source still reports v0.14.0 in `comin --version`.
+
+Comin tracks only Bas-signed commits on `main` and switches the M1 and M2 automatically.
+Both personal M5 profiles require manual approval because Homebrew activation runs `--force-cleanup --zap`.
+The live M5 also has a newer local lock with an Input Monitoring grant tied to its Python executable.
+Preserve local changes and review the Homebrew impact and Python path before bootstrapping or approving either M5 profile.
+
+Run `comin status`, check `sudo tail -n 100 /var/log/comin.log`, and query `curl -fsS http://127.0.0.1:4243/metrics`.
+On M5, use `comin confirmation show` to see the pending deployment and `comin confirmation accept` only after reviewing it.
+The [self-reload patch](https://github.com/nlewo/comin/pull/231) lets activation continue when launchd reloads comin, but [`store.Load` still marks interrupted deployments failed](https://github.com/nlewo/comin/issues/250), so verify `/run/current-system` and the activation effects directly.
+
 ## Physical-idle lock on the daily M5
 
 The daily M5 requests the native macOS lock on the first observed physical key press, mouse button press, relative movement, or scroll after ten minutes without that input.

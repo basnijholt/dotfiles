@@ -6,6 +6,9 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     nix-darwin.url = "github:LnL7/nix-darwin";
     nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
+    comin.url = "github:nlewo/comin/v0.15.0";
+    comin.inputs.nixpkgs.follows = "nixpkgs";
+    comin.inputs.treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
     macos-hotkey-app-switcher.url = "github:basnijholt/macos-hotkey-app-switcher";
     macos-hotkey-app-switcher.inputs.nixpkgs.follows = "nixpkgs";
   };
@@ -15,9 +18,11 @@
       self,
       nix-darwin,
       nixpkgs,
+      comin,
       macos-hotkey-app-switcher,
     }:
     let
+      cominModule = import ./comin.nix { inherit comin; };
       mkDarwin =
         {
           privacyApps,
@@ -49,11 +54,14 @@
       m5Common = [
         ./homebrew.nix
         ./ollama.nix
+        cominModule
         {
           networking.hostName = "basnijholt-macbook-pro-m5";
           networking.computerName = "basnijholt-macbook-pro-m5";
           homebrew.casks = [ "betterdisplay" ];
           services.macos-hotkey-app-switcher.enable = true;
+          # Homebrew activation can zap unmanaged packages.
+          services.comin.deployConfirmer.mode = "manual";
         }
       ];
     in
@@ -83,6 +91,7 @@
           extraModules = m5Common ++ [
             ./always-on.nix
             {
+              services.comin.hostname = "basnijholt-macbook-pro-m5-headless";
               local.tamperLock.enable = true;
               # Don't leave this portable Mac capped at 80% after returning to laptop mode.
               local.chargeLimit = nixpkgs.lib.mkForce null;
@@ -116,6 +125,7 @@
           extraModules = [
             ./headless-dev.nix
             ./imessage.nix
+            cominModule
             {
               # Pinned so a name collision on the LAN can't turn it into "-3",
               # which breaks darwin-rebuild's LocalHostName flake lookup
@@ -141,6 +151,7 @@
             # The login agent opens the existing, manually managed
             # ~/Applications/BetterDisplay.app; do not install the cask.
             ./headless-dev.nix
+            cominModule
             {
               # Keep the LocalHostName stable for darwin-rebuild's flake lookup.
               networking.hostName = "basnijholt-macbook-air-m1";
