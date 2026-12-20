@@ -41,7 +41,8 @@ Preserve local changes and review the Homebrew impact and Python path before boo
 
 Run `comin status`, check `sudo tail -n 100 /var/log/comin.log`, and query `curl -fsS http://127.0.0.1:4243/metrics`.
 On M5, use `comin confirmation show` to see the pending deployment and `comin confirmation accept` only after reviewing it.
-The [self-reload patch](https://github.com/nlewo/comin/pull/231) lets activation continue when launchd reloads comin, but [`store.Load` still marks interrupted deployments failed](https://github.com/nlewo/comin/issues/250), so verify `/run/current-system` and the activation effects directly.
+The [self-reload patch](https://github.com/nlewo/comin/pull/231) lets activation continue when launchd reloads comin, and the local compatibility patch lets comin record the resumed result.
+After a self-reload, verify `/run/current-system` and the activation effects directly.
 
 ## Physical-idle lock on the daily M5
 

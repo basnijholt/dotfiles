@@ -20,7 +20,17 @@ in
           url = "https://github.com/nlewo/comin/commit/a39dafc9bcbfe9bfd71a9485109b77a3393b145f.patch";
           hash = "sha256-hYSkeAZky2oWVRzlGuuESkj1QDfx5qmTWS2SrXwXHw8=";
         })
+        # Keep the matching Darwin deployment resumable when v0.15.0 loads the store (#250).
+        ./comin-darwin-resume.patch
       ];
+      doCheck = true;
+      checkPhase = ''
+        runHook preCheck
+        go test -v -vet=off -timeout 30s \
+          -run '^(TestDeployerResumesInterruptedDeployment|TestDeployAfterRestartWithRunningDeployment|TestLoadFailsInterruptedDeployment)$' \
+          ./internal/deployer ./internal/store
+        runHook postCheck
+      '';
     });
     repositorySubdir = "configs/nix-darwin";
     sshAllowedSignersPath = "${cominAllowedSigners}";
