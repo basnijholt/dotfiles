@@ -101,6 +101,7 @@ Leave BetterDisplay installed with its own automatic start disabled for the prim
 - For the built-in path, manually quit BetterDisplay and use `inspect` to confirm that only the awake, independent, usable built-in main remains.
 - For additive migration, leave BetterDisplay running and use `inspect` to confirm that its own virtual 5K is the only online display and is the usable main.
   Check in BetterDisplay that this is the virtual display you intend to keep, and check the listing for a non-built-in main with vendor/model `0896:ceed`, a nonzero serial, and `2560x1440 / 5120x2880 @ 60.00 Hz`.
+  The UUID lookup requires a Swift toolchain, such as Xcode or the Xcode Command Line Tools.
   In the same Aqua console, run `swift -e 'import ApplicationServices; import Foundation; let id = CGMainDisplayID(); if let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() { print(id, CFUUIDCreateString(nil, uuid)!) }'` and confirm the numeric ID matches the inspected main.
   Copy the exact uppercase UUID printed there, not the numeric ID, and run `defaults write org.nixos.virtual-display MigrationDisplayUUID -string <uuid>` as the primary user without `sudo`.
   Keep the UUID and serial private and out of the configuration and shared logs.
@@ -112,7 +113,11 @@ The managed login agent is installed only for the primary user, and the profile 
 Without opt-in, the default BetterDisplay job is unchanged.
 The agent runs `serve <primary-user>` and creates only on the intended Aqua console after successfully enumerating no online displays, one valid built-in main, or the sole pinned BetterDisplay main described above.
 The pinned main must also be awake, independent, unmoved at `(0,0)`, and match the observed 5K mode and refresh; other external and virtual displays are refused.
-Check `inspect` locally and `log show --last 10m --process virtual-display` for `serve: verified additive pair` before accepting additive startup, and independently check both the original desktop and Screen Sharing.
+Before accepting additive startup, identify the live `serve` owner and its live `inspect --watch` child, then review `log show --last 10m --process virtual-display` for both PIDs from this run.
+Require the latest layout report for those processes to be the current verifier's exact `virtual-display: serve: verified additive pair; original still usable main`, with no later degradation from either process and no loss of the verifier.
+Do not accept a pair report from an earlier run or one superseded by a later report.
+While both processes are still live, independently run a fresh local `inspect` to confirm that the same original is still the usable main and the verified, independent `Nix 5K` is the only other online display.
+Check that both the original desktop and Screen Sharing are usable before accepting startup.
 After additive startup, remove only the pin with `defaults delete org.nixos.virtual-display MigrationDisplayUUID` as the primary user.
 The pin permits addition only, and removing it does not affect an existing owner but does prevent a restart beside BetterDisplay.
 An additive pair report is not permission to promote the native display, stop either provider, or change login settings, and the helper does none of those things.

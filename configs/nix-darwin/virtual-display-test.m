@@ -5,7 +5,7 @@
 #include <assert.h>
 #include <poll.h>
 
-static Layout snapshots[8];
+static Layout snapshots[10];
 static unsigned nextSnapshot, snapshotCount;
 static int ownerWriter;
 
@@ -96,10 +96,12 @@ static void expectService(Layout sole, Layout panelMain, Layout nativeMain) {
     assert(sleeping.screens[1].id == extension.id);
     overlap.screens[1].bounds.origin.x++;
     changed.screens[0].serial++;
-    // Prove both built-in-main and native-main panel pairs, including hold's sleep behavior.
-    Layout script[] = {pair, changed, sole, panelMain, sleeping, nativeMain, overlap, pair};
-    const char *views[] = {"verified additive pair", "unverified/degraded", "verified sole native main",
-                          "verified built-in pair", "native display asleep", "verified built-in pair", "unverified/degraded"};
+    // An additive pair cannot establish verification of a sleeping native panel pair.
+    // An awake panel pair can retain verification through native display sleep.
+    Layout script[] = {pair, sleeping, pair, changed, sole, panelMain, sleeping, nativeMain, overlap, pair};
+    const char *views[] = {"verified additive pair", "unverified/degraded", "verified additive pair",
+                          "unverified/degraded", "verified sole native main", "verified built-in pair",
+                          "native display asleep", "verified built-in pair", "unverified/degraded"};
     Goal goal = {.owned = extension.id, .original = original, .mode = Serve};
     expectViews(goal, script, sizeof(script) / sizeof(*script), views, sizeof(views) / sizeof(*views));
 }
