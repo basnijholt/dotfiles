@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
     // Exercise the same fresh exec with a missing handshake; it stops before any display query.
     if (argc > 1) return virtualDisplayMain(argc, argv);
     Display owned = {17, vendor, model, serial, CGRectMake(0, 0, 2560, 1440),
-                     2560, 1440, 5120, 2880, 60, true, false, false, true};
+                     2560, 1440, 5120, 2880, 60, true, false, false, true, false};
     assert(ready(owned));
     Display bad[] = {owned, owned, owned, owned, owned, owned, owned, owned, owned};
     bad[0].serial++;
@@ -49,21 +49,24 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) assert(!ready(bad[i]));
 
     Display old = {9, 1, 2, 3, CGRectMake(0, 0, 1920, 1080),
-                   1920, 1080, 3840, 2160, 60, true, false, false, true};
+                   1920, 1080, 3840, 2160, 60, true, false, false, true, true};
     Layout empty = {0};
     Layout enumerationFailure = {.error = kCGErrorFailure};
     Layout prior = {{old}, 1, old.id, kCGErrorSuccess};
     Layout headless = {{owned}, 1, owned.id, kCGErrorSuccess};
-    Goal hold = {.owned = owned.id};
     assert(canStart(empty, 0));
+    assert(canStart(prior, 0));
+    Goal hold = makeGoal(owned.id, 0, &prior);
+    assert(hold.owned == owned.id && !hold.original.id);
     assert(!canStart(enumerationFailure, 0));
-    assert(!canStart(prior, 0));  // Don't try to classify another provider as physical.
+    assert(!canStart(headless, 0));
     assert(!canStart(headless, owned.id));
     assert(!canStart(empty, old.id));
     assert(!canStart(prior, old.id + 1));
     assert(canStart(prior, old.id));
     prior.screens[0].asleep = true;
     assert(!canStart(prior, old.id));
+    assert(!canStart(prior, 0));
     prior.screens[0] = old;
     prior.screens[0].mirrored = true;
     assert(!canStart(prior, old.id));
@@ -75,6 +78,69 @@ int main(int argc, char **argv) {
     assert(check(hold, headless, Starting, true) == Failed);
     assert(check(hold, empty, Verified, false) == Failed);
     assert(check(hold, enumerationFailure, Verified, false) == Failed);
+
+    Layout paired = {{old, owned}, 2, old.id, kCGErrorSuccess};
+    paired.screens[1].bounds.origin.x = 1920;
+    assert(!canStart(paired, 0));
+    assert(!canStart(paired, old.id));
+    assert(check(hold, paired, Starting, false) == Ready);
+    assert(check(hold, headless, Verified, false) == Ready);
+    Layout virtualMain = {{owned, old}, 2, owned.id, kCGErrorSuccess};
+    virtualMain.screens[1].bounds.origin.x = -1920;
+    assert(check(hold, virtualMain, Verified, false) == Ready);
+    assert(check(hold, virtualMain, Starting, false) == Ready);
+    virtualMain.screens[0].active = false;
+    virtualMain.screens[0].asleep = true;
+    assert(check(hold, virtualMain, Verified, true) == HeldAsleep);
+    assert(check(hold, virtualMain, Starting, false) == Waiting);
+    assert(check(hold, virtualMain, Starting, true) == Failed);
+    virtualMain.screens[0] = owned;
+    assert(check(hold, virtualMain, Verified, false) == Ready);
+
+    Display impostor = owned;
+    impostor.builtin = true;
+    assert(!ready(impostor));
+    impostor.id = old.id;
+    impostor.bounds = old.bounds;
+    Display badPanels[] = {old, old, old, old, old, old, old, impostor};
+    badPanels[0].builtin = false; // Another provider or an external screen.
+    badPanels[1].mirrored = true;
+    badPanels[2].usable = false;
+    badPanels[3].bounds.origin.x = NAN;
+    badPanels[4].bounds.size.width = INFINITY;
+    badPanels[5].bounds.size.height = 0;
+    badPanels[6].id = 0;
+    for (size_t i = 0; i < sizeof(badPanels) / sizeof(*badPanels); i++) {
+        Layout invalid = paired;
+        invalid.screens[0] = badPanels[i];
+        assert(check(hold, invalid, Verified, false) == Failed);
+        Layout alone = {{badPanels[i]}, 1, badPanels[i].id, kCGErrorSuccess};
+        assert(!canStart(alone, 0));
+    }
+    Layout invalid = paired;
+    invalid.screens[0].bounds.origin.x++;
+    assert(check(hold, invalid, Verified, false) == Failed);
+    invalid = paired;
+    invalid.screens[0].id = owned.id;
+    invalid.primary = owned.id;
+    assert(check(hold, invalid, Verified, false) == Failed);
+    invalid = paired;
+    invalid.primary = 0;
+    assert(check(hold, invalid, Verified, false) == Failed);
+    assert(!canStart((Layout){{old}, 1, owned.id, kCGErrorSuccess}, 0));
+    invalid = paired;
+    invalid.screens[1].builtin = true;
+    assert(check(hold, invalid, Verified, false) == Failed);
+    invalid = paired;
+    invalid.screens[1].asleep = true;
+    invalid.screens[2] = badPanels[0];
+    invalid.screens[2].id++;
+    invalid.screens[2].bounds.origin.y = 1440;
+    invalid.count++;
+    assert(check(hold, invalid, Verified, false) == Failed);
+    Layout nonBuiltin = {{badPanels[0]}, 1, old.id, kCGErrorSuccess};
+    assert(canStart(nonBuiltin, old.id)); // Trial still accepts an existing non-Nix main.
+
     // A verified sole display can still be online with the same mode while asleep.
     Layout sleeping = headless;
     sleeping.screens[0].active = false;
@@ -106,7 +172,9 @@ int main(int argc, char **argv) {
     headless.count++;
     assert(check(hold, headless, Verified, false) == Failed);
 
-    Goal trial = {owned.id, old};
+    Goal trial = makeGoal(owned.id, old.id, &prior);
+    assert(check(trial, enumerationFailure, Starting, false) == Failed);
+    assert(check(trial, virtualMain, Verified, false) == Failed);
     Layout extended = {{old, owned}, 2, old.id, kCGErrorSuccess};
     assert(check(trial, extended, Starting, false) == Waiting); // Overlap.
     extended.screens[1].bounds.origin.x = 1920;

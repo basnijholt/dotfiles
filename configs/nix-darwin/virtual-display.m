@@ -77,13 +77,19 @@ typedef struct {
     CGRect bounds;
     size_t width, height, pixelsWide, pixelsHigh;
     double hz;
-    bool active, asleep, mirrored, usable;
+    bool active, asleep, mirrored, usable, builtin;
 } Display;
 
 typedef struct { Display screens[8]; uint32_t count; CGDirectDisplayID primary; CGError error; } Layout;
 typedef struct { CGDirectDisplayID owned; Display original; } Goal;
 typedef enum { Waiting, Ready, HeldAsleep, Done, Failed } Check;
 typedef enum { Starting, Verified, Releasing } Phase;
+
+static Goal makeGoal(CGDirectDisplayID owned, CGDirectDisplayID trialMain, const Layout *before) {
+    Goal goal = {.owned = owned};
+    if (trialMain) goal.original = before->screens[0];
+    return goal;
+}
 
 static Layout layout(void) {
     Layout l = {0};
@@ -99,7 +105,7 @@ static Layout layout(void) {
             m ? CGDisplayModeGetHeight(m) : 0, m ? CGDisplayModeGetPixelWidth(m) : 0,
             m ? CGDisplayModeGetPixelHeight(m) : 0, m ? CGDisplayModeGetRefreshRate(m) : 0,
             CGDisplayIsActive(id), CGDisplayIsAsleep(id), CGDisplayIsInMirrorSet(id),
-            m && CGDisplayModeIsUsableForDesktopGUI(m)};
+            m && CGDisplayModeIsUsableForDesktopGUI(m), CGDisplayIsBuiltin(id)};
         if (m) CGDisplayModeRelease(m);
     }
     return l;
@@ -109,18 +115,27 @@ static bool identity(Display d) { return d.vendor == vendor && d.model == model 
 static bool awake(Display d) { return d.active && !d.asleep; }
 static bool independent(Display d) { return !d.mirrored && d.usable && !CGRectIsEmpty(d.bounds); }
 static bool usable(Display d) { return awake(d) && independent(d); }
+static bool validBounds(CGRect r) {
+    return !CGRectIsInfinite(r) && r.size.width > 0 && r.size.height > 0 &&
+           isfinite(r.origin.x) && isfinite(r.origin.y) &&
+           isfinite(r.origin.x + r.size.width) && isfinite(r.origin.y + r.size.height);
+}
+static bool builtinDesktop(Display d) {
+    return d.id && d.builtin && !identity(d) && validBounds(d.bounds) && independent(d);
+}
 static bool expectedDesktop(Display d) {
     return identity(d) && independent(d) && d.width == logicalWidth && d.height == logicalHeight &&
            d.bounds.size.width == logicalWidth && d.bounds.size.height == logicalHeight &&
            d.pixelsWide == 2 * logicalWidth && d.pixelsHigh == 2 * logicalHeight && fabs(d.hz - refresh) <= 0.01;
 }
-static bool ready(Display d) { return awake(d) && expectedDesktop(d); }
+static bool ready(Display d) { return awake(d) && !d.builtin && validBounds(d.bounds) && expectedDesktop(d); }
 
 static bool canStart(Layout l, CGDirectDisplayID primary) {
     if (l.error != kCGErrorSuccess) return false;
-    if (!primary) return l.count == 0;
+    if (!primary && !l.count) return true;
     Display d = l.screens[0];
-    return l.count == 1 && l.primary == primary && d.id == primary && usable(d) && !identity(d);
+    return l.count == 1 && d.id == l.primary &&
+           (primary ? d.id == primary && usable(d) && !identity(d) : awake(d) && builtinDesktop(d));
 }
 
 static bool sameMain(Display d, Display original) {
@@ -128,6 +143,16 @@ static bool sameMain(Display d, Display original) {
            d.serial == original.serial && CGRectEqualToRect(d.bounds, original.bounds) &&
            d.width == original.width && d.height == original.height &&
            d.pixelsWide == original.pixelsWide && d.pixelsHigh == original.pixelsHigh && d.hz == original.hz && usable(d);
+}
+
+static bool holdLayout(Layout l, Display owned) {
+    if (!owned.id || owned.builtin || !validBounds(owned.bounds)) return false;
+    if (l.count == 1) return l.primary == owned.id;
+    if (l.count != 2) return false;
+    Display panel = l.screens[l.screens[0].id == owned.id ? 1 : 0];
+    return panel.id != owned.id && builtinDesktop(panel) &&
+           (l.primary == owned.id || l.primary == panel.id) &&
+           CGRectIsEmpty(CGRectIntersection(owned.bounds, panel.bounds));
 }
 
 static Check check(Goal g, Layout l, Phase phase, bool expired) {
@@ -146,9 +171,9 @@ static Check check(Goal g, Layout l, Phase phase, bool expired) {
     }
     if ((phase == Verified || !expired) && expectedDesktop(owned) &&
         (trial ? (l.count == 2 && CGRectIsEmpty(CGRectIntersection(owned.bounds, original.bounds)))
-               : (l.count == 1 && l.primary == g.owned))) {
+               : holdLayout(l, owned))) {
         if (awake(owned)) return Ready;
-        // Sleep preserves an already verified sole desktop, but cannot establish readiness.
+        // Sleep can preserve verification of an otherwise valid hold layout, but cannot establish it.
         if (!trial && phase == Verified && owned.asleep) return HeldAsleep;
     }
     return phase == Verified || expired ? Failed : Waiting;
@@ -174,8 +199,9 @@ static int inspect(void) {
     Display target = {0};
     for (uint32_t i = 0; i < l.count && l.screens[i].id; i++) {
         Display d = l.screens[i];
-        printf("%u%s%s [%04x:%04x:%08x] %zux%zu / %zux%zu @ %.2f Hz%s\n",
-               d.id, d.id == l.primary ? " main" : "", identity(d) ? " Nix 5K" : "",
+        printf("%u%s%s%s [%04x:%04x:%08x] %zux%zu / %zux%zu @ %.2f Hz%s\n",
+               d.id, d.id == l.primary ? " main" : "", d.builtin ? " built-in" : " non-built-in",
+               identity(d) ? " Nix 5K" : "",
                d.vendor, d.model, d.serial, d.width, d.height, d.pixelsWide, d.pixelsHigh, d.hz,
                usable(d) ? "" : " (not an awake independent desktop)");
         matches += identity(d);
@@ -272,7 +298,7 @@ static int own(CGDirectDisplayID trialMain) {
     __attribute__((objc_precise_lifetime)) id display;
     @autoreleasepool { display = createDisplay(); }
     if (!display) return error("CGVirtualDisplay creation or mode setup failed");
-    Goal goal = {[display displayID], before.screens[0]};
+    Goal goal = makeGoal([display displayID], trialMain, &before);
     int channel[2];
     if (pipe(channel)) return error("cannot open verifier channel");
     pid_t child = verifier(channel[0], channel[1]);

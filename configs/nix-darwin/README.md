@@ -62,20 +62,24 @@ Run `<store-path>/bin/virtual-display trial <main-id>` there to add a temporary 
 The trial releases its display after about 12 seconds, verifies that only the original main remains unchanged, and has a 20-second hard process deadline.
 Do not migrate if the trial fails or disturbs the existing desktop, even briefly.
 
-For a supervised migration, stop BetterDisplay and any of its own automatic starts for that console before handing ownership over; do not uninstall it.
+For a supervised additive `hold` proof, leave the lid open with an awake built-in main and stop BetterDisplay and its automatic starts for that console without uninstalling it.
+From the active Aqua console, run `<store-path>/bin/virtual-display hold <primary-user>` in the foreground and verify the independent `Nix 5K` extension and Screen Sharing while the physical panel is still usable.
+Stop the test owner and confirm the built-in panel is still available before changing the login profile.
 Set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` settings in [`flake.nix`](flake.nix), then use that profile for the next generation.
 The managed login agent selects the native helper only for the primary user and still opens BetterDisplay once for secondary users.
 The app and everyone's own login items are untouched by the profile.
 All hosts default to their original provider.
-The native `hold <primary-user>` agent refuses to start if any display is already online, since another provider cannot reliably be distinguished from a physical display.
-Once verified, the sole native desktop can sleep without being torn down, but `inspect` and `trial` still require an awake desktop.
+The native agent starts with no online displays or with just one awake, usable, independent built-in main, never with an external or another virtual display.
+After open-lid login, let the lid close and reopen naturally without a timer or a manual zero-display gap.
+The verified display may be alone as main or extended alongside just the built-in panel with either display as main, and an otherwise valid layout can retain verification during sleep but cannot establish it then.
 A handled `SIGINT` or `SIGTERM` stops `hold` cleanly without a launchd retry.
-A crash or verification failure triggers a launchd restart subject to the 30-second throttle.
-First verify login and Screen Sharing with the virtual desktop as the sole output, then verify remote interaction, owner loss, throttled restart, and rollback while supervised.
-`inspect` reports the display ID and mode, and `log show --last 10m --process virtual-display` shows startup and verifier diagnostics.
-If anything fails, return to the previous known-good nix-darwin generation under supervision and restore BetterDisplay's working start path; its app remains installed for rollback.
+A crash or verification loss, even from a transient invalid lid-transition snapshot, triggers a launchd retry subject to the 30-second throttle.
+Verify login and remote interaction through both lid transitions under supervision, and test owner loss, retry, and rollback only with the physical panel available.
+`inspect` reports display IDs, main and built-in status, and modes, and `log show --last 10m --process virtual-display` shows startup and verifier diagnostics.
+If anything fails, confirm the built-in panel is usable before returning to the previous known-good nix-darwin generation under supervision and restoring BetterDisplay's working start path.
 
 The helper depends on private macOS display APIs that can change or disappear, and a synthetic mode check does not establish real WindowServer, Screen Sharing, closed-lid, or post-login behavior.
+Do not rely on closing the lid or losing the virtual display to lock the session; reopening the lid may expose an unlocked session on the built-in panel.
 Do not use this as a daily panel-standby feature or as a way to disconnect the last physical output.
 
 ### Dedicated headless Homebrew setup
