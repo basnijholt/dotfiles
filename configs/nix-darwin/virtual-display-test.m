@@ -4,16 +4,16 @@
 #undef main
 #include <assert.h>
 
-static Layout snapshots[2];
-static unsigned nextSnapshot;
+static Layout snapshots[8];
+static unsigned nextSnapshot, snapshotCount;
 static int ownerWriter;
 
 static bool testConsole(void) { return true; }
 
-static Layout snapshotAtRelease(void) {
-    assert(nextSnapshot < 2);
-    // Make EOF arrive during the snapshot that no longer sees the owned display.
-    if (nextSnapshot == 1) assert(close(ownerWriter) == 0);
+static Layout snapshotAtClose(void) {
+    assert(nextSnapshot < snapshotCount);
+    // Deliver EOF during a snapshot, including when trial teardown is first visible.
+    if (nextSnapshot + 1 == snapshotCount) assert(close(ownerWriter) == 0);
     return snapshots[nextSnapshot++];
 }
 
@@ -23,11 +23,144 @@ static void expectRelease(Goal goal, Layout before, Layout after, bool early, in
     ownerWriter = channel[1];
     snapshots[0] = before;
     snapshots[1] = after;
+    snapshotCount = 2;
     nextSnapshot = early ? 1 : 0;
     assert(write(ownerWriter, &goal, sizeof(goal)) == sizeof(goal));
-    assert(watch(channel[0], testConsole, snapshotAtRelease) == result);
+    assert(watch(channel[0], testConsole, snapshotAtClose) == result);
     assert(nextSnapshot == 2);
     close(channel[0]);
+}
+
+static int captureNotes(int *reader) {
+    int notes[2];
+    assert(pipe(notes) == 0);
+    int saved = dup(STDERR_FILENO);
+    assert(saved >= 0 && dup2(notes[1], STDERR_FILENO) == STDERR_FILENO);
+    close(notes[1]);
+    *reader = notes[0];
+    return saved;
+}
+
+static void restoreNotes(int saved) {
+    assert(dup2(saved, STDERR_FILENO) == STDERR_FILENO);
+    close(saved);
+}
+
+static void expectStage(Goal goal, Layout pair, Layout sole) {
+    int channel[2];
+    assert(pipe(channel) == 0);
+    ownerWriter = channel[1];
+    Layout script[] = {sole, pair, sole, sole, pair, {.error = kCGErrorFailure}, pair, pair};
+    memcpy(snapshots, script, sizeof(script));
+    snapshotCount = sizeof(script) / sizeof(*script);
+    nextSnapshot = 0;
+    int notes, saved = captureNotes(&notes);
+    assert(write(ownerWriter, &goal, sizeof(goal)) == sizeof(goal));
+    int result = watch(channel[0], testConsole, snapshotAtClose);
+    restoreNotes(saved);
+    close(channel[0]);
+    assert(result == 0 && nextSnapshot == snapshotCount);
+    FILE *log = fdopen(notes, "r");
+    assert(log);
+    const char *views[] = {"unverified/degraded", "verified additive pair",
+                           "verified sole native main", "verified additive pair",
+                           "unverified/degraded", "verified additive pair"};
+    char line[160];
+    for (size_t i = 0; i < sizeof(views) / sizeof(*views); i++)
+        assert(fgets(line, sizeof(line), log) && strstr(line, views[i]));
+    assert(!fgets(line, sizeof(line), log) && feof(log));
+    fclose(log);
+}
+
+static void expectDegraded(Goal goal, Layout pair, Layout sole, Layout original) {
+    Layout bad[] = {pair, pair, pair, pair, pair, pair, pair, sole, sole, original, {0},
+                    {.error = kCGErrorFailure}};
+    bad[0].primary = goal.owned;
+    bad[1].screens[0].bounds.origin.x--;
+    bad[2].screens[1].bounds.origin.x--; // Real overlap, not an additive pair.
+    bad[3].screens[1].bounds.origin.x = INFINITY;
+    bad[4].screens[0].serial++;
+    bad[5].screens[0].asleep = true;
+    bad[6].screens[bad[6].count++] = sole.screens[0];
+    bad[6].screens[2].id++;
+    bad[7].screens[0].asleep = true;
+    bad[8].screens[0].id++;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++)
+        assert(stageState(goal, bad[i], true) == StageDegraded);
+}
+
+static bool loseVerifier, displayReleased;
+static pid_t stageChild;
+
+@interface StageTestDisplay : NSObject
+@end
+@implementation StageTestDisplay
+- (CGDirectDisplayID)displayID { return 17; }
+- (void)dealloc {
+    assert(stopping && !displayReleased);
+    displayReleased = true;
+}
+@end
+
+static id stageCreator(void) {
+    assert(stageChild > 0); // The watcher was started before creation.
+    assert(alarm(0) == 0); // A fatal preflight alarm must not reach the creator.
+    return [StageTestDisplay new];
+}
+
+static pid_t stageVerifier(int reader, int writer) {
+    pid_t owner = getpid();
+    assert((stageChild = fork()) >= 0);
+    if (stageChild) return stageChild;
+    signal(SIGTERM, SIG_DFL);
+    alarm(5);
+    close(writer);
+    Goal g;
+    if (read(reader, &g, sizeof(g)) != sizeof(g) || !g.staged || g.owned != 17 ||
+        g.original.id != 9 || g.original.builtin) _exit(2);
+    if (loseVerifier) raise(SIGALRM);
+    if (getppid() != owner || kill(owner, SIGINT)) _exit(2);
+    for (;;) pause();
+}
+
+static void expectStageStop(Layout prior, bool lost) {
+    loseVerifier = lost;
+    displayReleased = false;
+    stopping = 0;
+    stageChild = -1;
+    int notes = -1, saved = -1;
+    pid_t operator = -1;
+    if (lost) {
+        saved = captureNotes(&notes);
+        pid_t owner = getpid();
+        assert((operator = fork()) >= 0);
+        if (!operator) {
+            close(STDERR_FILENO);
+            alarm(5);
+            char text[512] = {0};
+            size_t used = 0;
+            ssize_t n;
+            while ((n = read(notes, text + used, sizeof(text) - 1 - used)) > 0) {
+                used += (size_t)n;
+                if (strstr(text, "verifier unavailable"))
+                    _exit(getppid() != owner || kill(owner, SIGTERM));
+            }
+            _exit(2);
+        }
+    }
+    alarm(10);
+    // Even a release time in the past applies only to trial, not stage.
+    assert(runOwner(prior.primary, true, 0, prior, stageCreator, stageVerifier) == 0);
+    assert(displayReleased && stopping == (lost ? SIGTERM : SIGINT));
+    int status;
+    if (lost) {
+        restoreNotes(saved);
+        close(notes);
+        assert(waitpid(operator, &status, 0) == operator && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        assert(waitpid(stageChild, NULL, WNOHANG) < 0 && errno == ECHILD);
+    } else {
+        assert(waitpid(stageChild, &status, 0) == stageChild && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -237,6 +370,17 @@ int main(int argc, char **argv) {
     expectRelease(trial, extended, prior, false, 0);
     expectRelease(trial, extended, prior, true, 1);
     expectRelease(hold, (Layout){{owned}, 1, owned.id, kCGErrorSuccess}, empty, false, 1);
+
+    // Neither the creator nor the verifier may start after admission fails.
+    assert(runOwner(old.id, true, 0, paired, NULL, NULL) == 1);
+    assert(runOwner(old.id + 1, true, 0, nonBuiltin, NULL, NULL) == 1);
+    Goal stage = trial;
+    stage.staged = true;
+    Layout sole = {{owned}, 1, owned.id, kCGErrorSuccess};
+    expectStage(stage, extended, sole);
+    expectDegraded(stage, extended, sole, prior);
+    expectStageStop(nonBuiltin, true);
+    expectStageStop(nonBuiltin, false);
 
     assert(virtualDisplayMain(1, (char *[]){"virtual-display", NULL}) == 2);
     assert(virtualDisplayMain(2, (char *[]){"virtual-display", "unknown", NULL}) == 2);

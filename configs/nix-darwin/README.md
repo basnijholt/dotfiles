@@ -73,6 +73,18 @@ Stop the trial and use local recovery if the original desktop is disturbed.
 The trial does not attempt to restore macOS layout changes, so confirm the original layout is usable again.
 Do not migrate if the trial fails or disturbs the original desktop, even briefly.
 
+For a longer supervised check alongside an existing desktop, run `<store-path>/bin/virtual-display stage <main-id>` in the foreground from the active Aqua console, using the same single-display check and numeric main ID as `trial`.
+Keep the existing provider and all login settings intact, and start only with AC power, a separate access path, and known-good local recovery available.
+`stage` owns only its new display and has no timed release, login agent, or automatic restart.
+The fresh verifier reports an additive pair only when the unchanged original is still the usable main and the only other display is the verified, disjoint `Nix 5K`.
+After proving a pair, it can report a verified sole native main if the original disappears; that is not pair proof or permission to migrate.
+If the original returns, the verifier checks the full pair again rather than trusting the earlier result.
+A degraded result, including loss of the verifier, does not release the new display, which might be the only usable output even during startup.
+If the verifier exits, the owner keeps running but stops reporting verified layouts; recover under supervision rather than relying on an automatic retry.
+Set a supervised test window, and independently check app behavior and remote control instead of treating a layout report as evidence that either works.
+Before stopping with Ctrl-C or `SIGTERM`, independently re-establish and check the fallback desktop and recovery access.
+An abrupt owner exit or session loss can remove the native display immediately; the private API may change or fail, and there is no guarantee of privacy or automatic recovery.
+
 For a supervised additive `hold` proof, leave the lid open, disable BetterDisplay's own automatic start, and quit it without uninstalling it.
 Use `inspect` to confirm that only the awake, independent built-in main remains before starting the native owner.
 From the active Aqua console, run `<store-path>/bin/virtual-display hold <primary-user>` in the foreground and verify the independent `Nix 5K` extension and Screen Sharing while the physical panel is still usable.
