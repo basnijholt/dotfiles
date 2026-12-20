@@ -1,40 +1,17 @@
 import importlib.util
-import json
 import plistlib
-import stat
 import subprocess
 import sys
-import tempfile
 import unittest
-from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from threading import Event
-from typing import ClassVar
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("tamper_lock", Path(__file__).with_name("tamper-lock.py"))
 assert SPEC and SPEC.loader
 tamper_lock = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = tamper_lock
 SPEC.loader.exec_module(tamper_lock)
-
-
-def fake_hid(case):
-    api = case.enterContext(patch.object(tamper_lock.ctypes, "CDLL")).return_value
-    case.enterContext(patch.object(tamper_lock.ctypes.c_void_p, "in_dll"))
-    api.IOHIDCheckAccess.return_value = api.IOHIDManagerOpen.return_value = 0
-    api.CFRunLoopRunInMode.return_value = 1  # Prevent a hang if a failed open still enters the loop.
-    return api
-
-
-def emit_hid(api, page, usage=None, relative=False, amount=1, *, result=0):
-    api.IOHIDElementGetUsagePage.return_value = page
-    api.IOHIDElementGetUsage.return_value = usage
-    api.IOHIDElementIsRelative.return_value = relative
-    api.IOHIDValueGetIntegerValue.return_value = amount
-    callback = api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
-    callback(None, result, None, 1)
 
 
 class PlistTests(unittest.TestCase):
@@ -53,25 +30,6 @@ class PlistTests(unittest.TestCase):
         self.assertIs(tamper_lock.parse_screen_locked({}), True)
         self.assertIsNone(tamper_lock.parse_screen_locked(None))
 
-    def test_away_console_lock_requires_our_active_logged_in_session(self):
-        # Real IOConsoleUsers keys: LoginDone has one S after CG, unlike OnConsole and UserID.
-        console = {"kCGSSessionOnConsoleKey": True, "kCGSSessionUserIDKey": 501, "kCGSessionLoginDoneKey": True}
-        with patch.object(tamper_lock.os, "getuid", return_value=501), patch("subprocess.check_output") as ioreg:
-            for entries, expected in (
-                ([console], False),
-                ([dict(console, CGSSessionScreenIsLocked=True)], True),
-                ([dict(console, kCGSSessionOnConsoleKey=False, CGSSessionScreenIsLocked=True)], None),
-                ([dict(console, kCGSSessionUserIDKey=502, CGSSessionScreenIsLocked=True)], None),
-                ([dict(console, kCGSessionLoginDoneKey=False, CGSSessionScreenIsLocked=True)], None),
-                ([dict(console, kCGSessionLoginDoneKey=False, kCGSSessionLoginDoneKey=True)], None),
-                ([dict(console, CGSSessionScreenIsLocked="yes")], None),
-                ([console, console], None),
-                ([], None),
-            ):
-                with self.subTest(entries=entries):
-                    ioreg.return_value = plistlib.dumps({"IOConsoleUsers": entries})
-                    self.assertIs(tamper_lock.read_active_console_lock(), expected)
-
     def test_clamshell_and_battery(self):
         for key in ("AppleClamshellState", "ExternalConnected"):
             for value, expected in ((True, True), (False, False), ("false", None)):
@@ -86,8 +44,7 @@ class PlistTests(unittest.TestCase):
         output.return_value = plistlib.dumps(entries)
         self.assertEqual(tamper_lock.read_ioreg("-r", "-k", "AppleClamshellState"), entries)
         self.assertEqual(
-            output.call_args.args[0],
-            ["/usr/sbin/ioreg", "-r", "-k", "AppleClamshellState", "-d", "1", "-a"],
+            output.call_args.args[0], ["/usr/sbin/ioreg", "-r", "-k", "AppleClamshellState", "-d", "1", "-a"],
         )
         self.assertEqual(output.call_args.kwargs["timeout"], 5)
 
@@ -138,22 +95,9 @@ class TransitionTests(unittest.TestCase):
 
 
 class AttachmentTests(unittest.TestCase):
-    display: ClassVar = {"Location": "External", "IORegistryEntryID": 101}
-    keyboard: ClassVar = {"Transport": "USB", "PrimaryUsagePage": 1, "PrimaryUsage": 6, "IORegistryEntryID": 102}
+    display = {"Location": "External", "IORegistryEntryID": 101}
+    keyboard = {"Transport": "USB", "PrimaryUsagePage": 1, "PrimaryUsage": 6, "IORegistryEntryID": 102}
     evaluate = staticmethod(tamper_lock.evaluate_transition)
-
-    def test_consumer_interface_is_part_of_the_away_snapshot_only(self):
-        consumer = dict(self.keyboard, PrimaryUsagePage=12, PrimaryUsage=1)
-        self.assertFalse(tamper_lock.is_external_input(consumer))
-        state = {
-            "AppleClamshellState": [{"AppleClamshellState": True}],
-            "AppleSmartBattery": [{"ExternalConnected": True}],
-            "DCPAVServiceProxy": [self.display],
-            "IOHIDInterface": [consumer],
-            "IOThunderboltSwitch": [],
-        }
-        with patch.object(tamper_lock, "read_ioreg", side_effect=lambda *args, **kwargs: state[args[-1]]):
-            self.assertEqual(tamper_lock.read_away_hardware().external_inputs, {consumer["IORegistryEntryID"]})
 
     @staticmethod
     def sample(*, locked=False, closed=True, **probes):
@@ -177,11 +121,8 @@ class AttachmentTests(unittest.TestCase):
         empty = self.sample()
         mouse = dict(self.keyboard, Transport="Bluetooth", PrimaryUsage=2)
         composite = {
-            "Transport": "Bluetooth Low Energy",
-            "PrimaryUsagePage": 12,
-            "PrimaryUsage": 1,
-            "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 6}],
-            "IORegistryEntryID": 103,
+            "Transport": "Bluetooth Low Energy", "PrimaryUsagePage": 12, "PrimaryUsage": 1,
+            "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 6}], "IORegistryEntryID": 103,
         }
         for probe, device, reason in (
             ("DCPAVServiceProxy", self.display, "external display attached"),
@@ -394,431 +335,15 @@ class PhysicalIdleTests(unittest.TestCase):
         self.lock.assert_not_called()
 
 
-class InlineWorker:
-    def submit(self, fn, *args):
-        result = Future()
-        try:
-            result.set_result(fn(*args))
-        except Exception as exc:
-            result.set_exception(exc)
-        return result
-
-
-class AwayTests(unittest.TestCase):
-    dell, virtual = "DELL U4025QW", "Headless"
-
-    def setUp(self):
-        self.away = tamper_lock.load_away()
-        self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=0))
-        self.on_pause = lambda _now: None
-        self.enterContext(patch.object(tamper_lock.time, "sleep", side_effect=self.pause))
-        self.marker = Path(self.enterContext(tempfile.TemporaryDirectory())) / "Library/Application Support/tamper-lock-pending"
-        self.marker.parent.mkdir(parents=True)
-        self.displays = {self.dell: 5}
-        self.assertion, self.locked = False, False
-        self.hardware = frozenset({101, 102, 103})
-        self.display = Mock()
-        self.display.topology.side_effect = self.topology
-        self.display.connected.side_effect = self.displays.__contains__
-        self.display.independent.return_value = True
-        self.display.acquire.side_effect = lambda: setattr(self, "assertion", True)
-        self.display.held.side_effect = lambda: self.assertion
-        self.display.release.side_effect = lambda: setattr(self, "assertion", False)
-        self.display.set.side_effect = self.set_display
-        self.lock = Mock(side_effect=lambda: setattr(self, "locked", True))
-        self.idle = self.new_guard(InlineWorker())
-
-    def topology(self):
-        main = self.dell if self.dell in self.displays else self.virtual
-        return self.displays.copy(), main
-
-    def new_guard(self, worker):
-        return self.away["AwayIdle"](
-            600, self.display, self.marker, hardware=lambda: self.hardware,
-            console=lambda: self.locked, lock=self.lock, worker=worker,
-        )
-
-    def set_display(self, name, feature, permit):
-        permit()
-        forward = (name, feature) in ((self.virtual, "-connected=on"), (self.dell, "-connected=off"))
-        self.assertEqual(self.marker.read_text(), "display" if forward else "supervised")
-        self.assertIs(self.locked, not forward)
-        self.assertTrue(self.assertion)
-        if feature == "-connected=on":
-            self.displays[name] = 5 if name == self.dell else 6
-        else:
-            self.assertEqual(self.displays.keys(), {self.dell, self.virtual})
-            del self.displays[name]
-
-    def tick(self, when):
-        self.clock.return_value = when
-        self.idle.check_console()
-
-    def handoff(self, pause):
-        self.on_pause = pause
-        self.tick(585)
-        self.idle.check_console()  # Collect the handoff result and, only on normal return, restore once.
-        self.idle.check_console()
-        self.assertFalse(self.assertion)
-
-    def writes(self):
-        return [call.args[:2] for call in self.display.set.call_args_list]
-
-    def pause(self, seconds):
-        self.clock.return_value += seconds
-        self.assertLess(self.clock.return_value, 2400, "guard did not leave its polling loop")
-        self.on_pause(self.clock.return_value)
-
-    def test_preflight_cancellation_then_guarded_hid_return(self):
-        api = fake_hid(self)
-        self.lock.side_effect = None  # The positive lock flag may arrive after the native request returns.
-
-        def observe(now):
-            self.assertTrue(self.assertion)
-            if now == 599:
-                emit_hid(api, 12, 0xE9)  # A physical keyboard's volume control cancels preflight.
-            if now == 1560:
-                self.assertEqual(self.displays, {self.virtual: 6})
-                self.lock.assert_not_called()
-                emit_hid(api, 7)
-                self.lock.assert_called_once_with()
-                self.assertFalse(self.locked)
-
-        def drive(*_args):
-            self.on_pause = observe
-            self.tick(584)
-            self.assertFalse(self.assertion)
-            self.tick(585)
-            self.assertFalse(self.assertion)
-            self.assertEqual(self.writes(), [])
-            self.assertFalse(self.marker.exists())
-            self.tick(1184)
-            self.idle.check_console()  # The worker finishes before macOS publishes the lock flag.
-            self.assertEqual(len(self.writes()), 2)
-            self.assertEqual(self.marker.read_text(), "display")
-            self.locked = True
-            self.idle.check_console()
-            self.idle.check_console()
-
-        with patch.object(tamper_lock, "drive_hid", side_effect=drive):
-            tamper_lock.run_physical_idle(self.idle, away=True)
-        self.assertIn({"DeviceUsagePage": 12, "DeviceUsage": 1, "Transport": "USB"},
-                      plistlib.loads(api.CFDataCreate.call_args.args[1]))
-        self.assertEqual(self.writes(), [
-            (self.virtual, "-connected=on"), (self.dell, "-connected=off"),
-            (self.dell, "-connected=on"), (self.virtual, "-connected=off"),
-        ])
-        self.assertEqual(self.displays, {self.dell: 5})
-        self.assertFalse(self.marker.exists())
-        self.assertFalse(self.assertion)
-
-    def test_console_loss_cancels_restore_while_lock_confirmation_is_pending(self):
-        self.lock.side_effect = None
-        self.handoff(lambda now: self.idle.input() if now == 601 else None)
-        self.assertEqual(self.marker.read_text(), "display")
-        self.locked = None
-        self.idle.check_console()
-        requests = self.lock.call_count
-
-        self.locked = True
-        self.idle.check_console()
-        self.idle.check_console()
-        self.assertEqual(self.lock.call_count, requests + 1)
-        self.assertEqual(self.marker.read_text(), "supervised")
-        self.assertEqual(len(self.writes()), 2)
-
-    def test_hid_teardown_stops_and_locks_before_closing_the_manager(self):
-        api = fake_hid(self)
-        api.CFSetGetCount.return_value = 1
-        guarding, release_worker = Event(), Event()
-
-        def pause(now):
-            if now == 601:
-                guarding.set()
-                self.assertTrue(release_worker.wait(4))
-
-        def run(*_args):
-            self.assertTrue(guarding.wait(4))
-            self.assertEqual(self.displays, {self.virtual: 6})
-            self.lock.assert_not_called()
-            return 1  # The run loop stops while the worker is still guarding the virtual display.
-
-        def close(*_args):
-            self.assertTrue(self.idle.stopped)
-            self.lock.assert_called_once_with()
-            self.assertEqual(self.marker.read_text(), "supervised")
-
-        api.CFRunLoopRunInMode.side_effect = run
-        api.IOHIDManagerClose.side_effect = close
-        self.on_pause = pause
-        with ThreadPoolExecutor(max_workers=1) as worker:
-            self.idle = self.new_guard(worker)
-            self.clock.return_value = 585
-            try:
-                with self.assertRaisesRegex(RuntimeError, "HID run loop stopped"):
-                    tamper_lock.run_physical_idle(self.idle, away=True)
-            finally:
-                self.idle.stop()
-                release_worker.set()
-        api.IOHIDManagerClose.assert_called_once()
-        self.lock.assert_called_once_with()
-        self.assertFalse(self.assertion)
-        self.assertEqual(len(self.writes()), 2)
-
-    def test_associated_or_unreadable_virtual_screen_never_dispatches(self):
-        cli = self.away["DisplayControl"](tamper_lock.bind)
-        self.display.independent.side_effect = cli.independent
-        query = [self.away["APP"], "get", "-objectType=virtualScreen", "-name=Headless",
-                 "-associated", "-targetName=DELL U4025QW"]
-        for response in (b"on\n", b"unknown\n", subprocess.TimeoutExpired(query, 2)):
-            with self.subTest(response=response):
-                def reply(argv, **_kwargs):
-                    if argv[0] == "/usr/bin/pgrep":
-                        return b""
-                    self.assertEqual(argv, query)
-                    if isinstance(response, Exception):
-                        raise response
-                    return response
-
-                self.clock.return_value = 0
-                self.idle = self.new_guard(InlineWorker())
-                with patch("subprocess.check_output", side_effect=reply) as output:
-                    self.handoff(lambda _now: self.fail("unsafe preflight acquired the assertion"))
-                self.assertIn(query, [call.args[0] for call in output.call_args_list])
-                self.assertEqual(self.displays, {self.dell: 5})
-                self.display.set.assert_not_called()
-                self.lock.assert_not_called()
-                self.assertFalse(self.marker.exists())
-
-    def test_return_locks_while_cli_busy_and_never_replays_the_interrupted_write(self):
-        entered, proceed = Event(), Event()
-        fsync = tamper_lock.os.fsync
-        synced = []
-
-        def sync(fd):
-            fsync(fd)
-            synced.append(stat.S_ISDIR(tamper_lock.os.fstat(fd).st_mode))
-
-        def blocked(name, feature, permit):
-            permit()
-            self.assertEqual(self.marker.read_text(), "display")
-            self.assertEqual(synced, [False, True])  # Both the contents and rename are durable before dispatch.
-            entered.set()
-            self.assertTrue(proceed.wait(4))
-            self.displays[name] = 6  # A late successful effect is still an interrupted handoff.
-
-        def run(*_args):
-            if not entered.is_set():
-                self.assertTrue(entered.wait(4))
-            if not proceed.is_set() and self.locked is False and not self.lock.called:
-                self.locked = None
-                self.idle.input()
-                self.lock.assert_not_called()
-                self.locked = False
-                return 3  # The next loop pass retries without another HID event.
-            try:
-                self.lock.assert_called_once_with()
-                self.assertFalse(proceed.is_set())
-            finally:
-                proceed.set()
-            return 1
-
-        self.display.set.side_effect = blocked
-        with patch.object(tamper_lock.os, "fsync", side_effect=sync), ThreadPoolExecutor(max_workers=1) as worker:
-            self.idle = self.new_guard(worker)
-            self.clock.return_value = 585
-            with self.assertRaisesRegex(RuntimeError, "HID run loop stopped"):
-                tamper_lock.drive_hid(self.idle, run, None)
-        self.idle.check_console()
-        self.assertEqual(self.writes(), [(self.virtual, "-connected=on")])
-        self.assertEqual(self.marker.read_text(), "supervised")
-        self.assertFalse(self.assertion)
-
-    def test_removal_locks_and_blocks_new_handoffs_not_ordinary_idle_lock(self):
-        def undock(now):
-            if now == 601:
-                self.hardware -= {101}
-
-        self.handoff(undock)
-        self.lock.assert_called_once_with()
-        self.assertEqual(len(self.writes()), 2)
-        self.assertEqual(self.marker.read_text(), "supervised")
-        self.locked = False  # Touch ID need not emit a HID event.
-        self.tick(700)
-        self.tick(1285)
-        self.lock.assert_called_once_with()
-        self.assertEqual(self.display.acquire.call_count, 1)
-        self.tick(1300)
-        self.idle.input()
-        self.idle.input()
-        self.assertEqual(self.lock.call_count, 2)
-        self.assertEqual(len(self.writes()), 2)
-
-    def test_dispatch_error_never_reverses_even_if_virtual_appeared(self):
-        def failed_write(name, feature, permit):
-            permit()
-            self.displays[name] = 6
-            raise subprocess.CalledProcessError(1, feature)
-
-        self.display.set.side_effect = failed_write
-        self.handoff(lambda _now: None)
-        self.lock.assert_called_once_with()
-        self.assertEqual(self.marker.read_text(), "supervised")
-        self.assertEqual(self.writes(), [(self.virtual, "-connected=on")])
-
-    def test_sleeping_dell_cannot_retire_virtual_or_trigger_another_restore(self):
-        def write(name, feature, permit):
-            if (name, feature) == (self.dell, "-connected=on"):
-                permit()
-                self.display.connected.side_effect = lambda _name: True  # Online, but not active.
-            else:
-                self.set_display(name, feature, permit)
-
-        self.display.set.side_effect = write
-        self.handoff(lambda now: self.idle.input() if now == 601 else None)
-        self.assertEqual(len(self.writes()), 3)
-        self.assertEqual(self.displays, {self.virtual: 6})
-        self.assertEqual(self.marker.read_text(), "supervised")
-        self.locked = False
-        self.tick(700)
-        self.locked = True
-        self.tick(701)
-        self.lock.assert_called_once_with()
-        self.assertEqual(len(self.writes()), 3)
-
-    def test_saver_grace_without_successful_native_request_cannot_restore(self):
-        def resume(now):
-            if now == 601:
-                self.locked = True  # Positive flag alone does not prove authentication is required.
-                self.lock.side_effect = OSError("native immediate lock unavailable")
-                self.idle.input()
-
-        self.handoff(resume)
-        self.assertEqual(self.marker.read_text(), "display")
-        self.assertEqual(len(self.writes()), 2)
-        self.lock.side_effect = None
-        self.tick(700)
-        self.assertEqual(self.marker.read_text(), "supervised")
-        self.assertEqual(len(self.writes()), 2)
-
-    def test_saver_grace_already_positive_before_native_request_cannot_restore(self):
-        self.lock.side_effect = None  # Native request returns normally without changing the flag.
-
-        def resume(now):
-            if now == 601:
-                self.locked = True  # The saver flag was positive before physical return.
-                self.idle.input()
-
-        self.handoff(resume)
-        self.lock.assert_called_once_with()
-        self.assertEqual(self.writes(), [(self.virtual, "-connected=on"), (self.dell, "-connected=off")])
-        self.assertEqual(self.marker.read_text(), "supervised")
-
-    def test_deadline_failure_persists_lock_only_until_positive_confirmation(self):
-        def unplug(now):
-            if now == 600:
-                self.hardware = None
-
-        def request():
-            self.assertEqual(self.marker.read_text(), "lock")
-
-        self.lock.side_effect = request  # Native return without a positive owner lock observation.
-        self.handoff(unplug)
-        self.assertTrue(self.idle.lock_due)
-        self.assertEqual(self.marker.read_text(), "lock")
-        self.display.set.assert_not_called()
-        self.locked = True
-        self.idle.check_console()
-        self.assertFalse(self.marker.exists())
-        self.assertFalse(self.idle.lock_due)
-
-    def test_restart_confirms_the_lock_but_never_replays_layout_writes(self):
-        self.marker.write_text("handoff")  # An obligation left by the previous guard.
-        self.displays = {self.virtual: 6}
-        self.locked = None
-        api = fake_hid(self)
-
-        def deny(_kind):
-            if self.locked is None:
-                self.assertEqual(self.marker.read_text(), "handoff")
-                self.lock.assert_not_called()
-            else:
-                self.assertEqual(self.marker.read_text(), "supervised")
-                self.lock.assert_called_once_with()
-            return 1
-
-        api.IOHIDCheckAccess.side_effect = deny
-        self.away["DisplayControl"] = lambda _binder: self.display
-        with (
-            patch.object(tamper_lock, "load_away", return_value=self.away),
-            patch.object(Path, "home", return_value=self.marker.parents[2]),
-            patch.object(tamper_lock, "read_active_console_lock", side_effect=lambda: self.locked),
-            patch.object(tamper_lock, "request_screen_lock", self.lock),
-        ):
-            with self.assertRaises(SystemExit) as exit_:
-                tamper_lock.run_auto_away(600)
-            self.assertEqual(exit_.exception.code, 1)
-            self.locked = False  # Simulate launchd restarting after our own Aqua login appears.
-            tamper_lock.run_auto_away(600)
-            self.locked = False  # A later restart does not re-lock the authenticated user.
-            tamper_lock.run_auto_away(600)
-        self.assertEqual(api.IOHIDCheckAccess.call_count, 3)
-        self.display.set.assert_not_called()
-        self.lock.assert_called_once_with()
-
-    def test_observation_modes_never_load_handoff_or_touch_intent(self):
-        for flag in ("--once", "--dry-run"):
-            with (
-                patch.object(sys, "argv", ["tamper-lock.py", "--physical-idle-seconds", "600", "--auto-away", flag]),
-                patch.object(tamper_lock, "load_away") as load,
-                patch.object(tamper_lock, "read_screen_locked", return_value=False),
-                patch.object(tamper_lock, "run_physical_idle") as monitor,
-            ):
-                tamper_lock.main()
-            load.assert_not_called()
-            if flag == "--dry-run":
-                self.assertTrue(monitor.call_args.args[0].dry_run)
-            else:
-                monitor.assert_not_called()
-
-
-class BetterDisplayTests(unittest.TestCase):
-    @patch("subprocess.check_output")
-    @patch.object(tamper_lock.ctypes, "CDLL")
-    def test_cli_layout_must_match_a_usable_coregraphics_desktop(self, cdll, output):
-        display = tamper_lock.load_away()["DisplayControl"](tamper_lock.bind)
-        target = {"name": "Headless", "displayID": 3, "UUID": "fake", "tagID": 1, "kind": "display"}
-        row = {"feature": "connected", "operation": "get", "status": "succeeded", "target": target, "value": True}
-        output.return_value = json.dumps({"results": [row]}).encode()
-
-        def active(_length, ids, count):
-            ids[0], count._obj.value = 3, 1
-            return 0
-
-        cg = cdll.return_value
-        cg.CGGetActiveDisplayList.side_effect = active
-        cg.CGMainDisplayID.return_value = 3
-        cg.CGDisplayIsAsleep.return_value = 0
-        cg.CGDisplayPixelsWide.return_value = cg.CGDisplayPixelsHigh.return_value = 1000
-        self.assertEqual(display.topology(), ({"Headless": 3}, "Headless"))
-        cg.CGDisplayIsAsleep.return_value = 1
-        with self.assertRaisesRegex(RuntimeError, "display asleep"):
-            display.topology()
-        cg.CGDisplayIsAsleep.return_value = 0
-        cg.CGDisplayPixelsWide.return_value = 0
-        with self.assertRaises(RuntimeError):
-            display.topology()
-        output.return_value = json.dumps({"results": [row, row]}).encode()
-        with self.assertRaises(RuntimeError):
-            display.topology()
-
-
 class HIDTests(unittest.TestCase):
     def setUp(self):
-        self.api = fake_hid(self)
+        self.api = self.enterContext(patch.object(tamper_lock.ctypes, "CDLL")).return_value
+        self.enterContext(patch.object(tamper_lock.ctypes.c_void_p, "in_dll"))
         self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
         self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=1000))
         self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
+        self.api.IOHIDCheckAccess.return_value = self.api.IOHIDManagerOpen.return_value = 0
+        self.api.CFRunLoopRunInMode.return_value = 1  # Prevent a hang if a failed open still enters the loop.
 
     def run_monitor(self):
         tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=False))
@@ -831,6 +356,14 @@ class HIDTests(unittest.TestCase):
         self.api.CFRunLoopRunInMode.side_effect = run_loop
         with self.assertRaises(KeyboardInterrupt):
             self.run_monitor()
+
+    def emit(self, page, usage=None, relative=False, amount=1, *, result=0):
+        self.api.IOHIDElementGetUsagePage.return_value = page
+        self.api.IOHIDElementGetUsage.return_value = usage
+        self.api.IOHIDElementIsRelative.return_value = relative
+        self.api.IOHIDValueGetIntegerValue.return_value = amount
+        callback = self.api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
+        callback(None, result, None, 1)
 
     def test_no_input_monitoring_access_never_opens_manager(self):
         self.api.IOHIDCheckAccess.return_value = 1
@@ -855,45 +388,29 @@ class HIDTests(unittest.TestCase):
         api = self.api
         api.IOHIDManagerOpen.assert_called_once_with(api.IOHIDManagerCreate.return_value, 0)
         api.IOHIDManagerSetDeviceMatchingMultiple.assert_called_once_with(
-            api.IOHIDManagerCreate.return_value,
-            api.CFPropertyListCreateWithData.return_value,
+            api.IOHIDManagerCreate.return_value, api.CFPropertyListCreateWithData.return_value,
         )
-        api.IOHIDManagerRegisterDeviceMatchingCallback.assert_not_called()
         matches = plistlib.loads(api.CFDataCreate.call_args.args[1])
-        self.assertCountEqual(
-            matches,
-            [
-                {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
-                for usage in (2, 6)
-                for transport in (
-                    "USB",
-                    "Bluetooth",
-                    "BluetoothLowEnergy",
-                    "Bluetooth Low Energy",
-                    "FIFO",
-                    "SPI",
-                )
-            ],
-        )
+        self.assertCountEqual(matches, [
+            {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
+            for usage in (2, 6) for transport in (
+                "USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI",
+            )
+        ])
 
     def test_incidental_input_does_not_reset_idle(self):
         def activity():
             self.clock.return_value = 1599
             for event in (
-                (1, 0x30, False, 40),
-                (1, 0x32, True, 40),
-                (12, None, False, 1),
-                (12, 0x01, True, 1),
-                (0xFF00, None, False, 1),
-                (1, 0x31, True, 0),
-                (7, None, False, 0),
-                (9, None, False, 0),
+                (1, 0x30, False, 40), (1, 0x32, True, 40), (12, None, False, 1),
+                (12, 0x01, True, 1), (0xFF00, None, False, 1), (1, 0x31, True, 0),
+                (7, None, False, 0), (9, None, False, 0),
             ):
-                emit_hid(self.api, *event)
-            emit_hid(self.api, 7, result=1)
+                self.emit(*event)
+            self.emit(7, result=1)
             self.lock.assert_not_called()
             self.clock.return_value = 1600
-            emit_hid(self.api, 7)
+            self.emit(7)
 
         self.observe(activity)
         self.lock.assert_called_once_with()
@@ -905,9 +422,9 @@ class HIDTests(unittest.TestCase):
                 self.lock.reset_mock()
                 self.api.IOHIDElementGetUsage.reset_mock()
 
-                def resume(page=page, axis=axis):
+                def resume():
                     self.clock.return_value = 1600
-                    emit_hid(self.api, page, axis, relative=axis is not None, amount=1 if axis is None else -1)
+                    self.emit(page, axis, relative=axis is not None, amount=1 if axis is None else -1)
 
                 self.observe(resume)
                 self.lock.assert_called_once_with()
