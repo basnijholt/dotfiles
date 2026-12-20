@@ -23,6 +23,7 @@
           privacyApps,
           primaryUser,
           extraModules ? [ ],
+          virtualDisplayEligible ? false,
         }:
         nix-darwin.lib.darwinSystem {
           modules = [
@@ -31,6 +32,7 @@
             macos-hotkey-app-switcher.darwinModules.default
             ./charge-limit.nix
             ./tamper-lock.nix
+            (import ./virtual-display.nix { eligible = virtualDisplayEligible; })
             {
               options = {
                 privacyApps = nixpkgs.lib.mkOption {
@@ -77,6 +79,7 @@
         "basnijholt-macbook-pro-m5-headless" = mkDarwin {
           privacyApps = true;
           primaryUser = "basnijholt";
+          virtualDisplayEligible = true;
           extraModules = m5Common ++ [
             ./always-on.nix
             {
@@ -109,6 +112,7 @@
         "basnijholt-macbook-pro-m2" = mkDarwin {
           privacyApps = true;
           primaryUser = "basnijholt";
+          virtualDisplayEligible = true;
           extraModules = [
             ./headless-dev.nix
             ./imessage.nix
@@ -132,6 +136,7 @@
         "basnijholt-macbook-air-m1" = mkDarwin {
           privacyApps = false;
           primaryUser = "basnijholt";
+          virtualDisplayEligible = true;
           extraModules = [
             # The login agent opens the existing, manually managed
             # ~/Applications/BetterDisplay.app; do not install the cask.
