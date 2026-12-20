@@ -2,6 +2,7 @@
 { config, lib, pkgs, ... }:
 let
   cfg = config.local.virtualDisplay;
+  compile = "clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics";
   helper = pkgs.stdenv.mkDerivation {
     pname = "virtual-display";
     version = "1";
@@ -9,9 +10,17 @@ let
     strictDeps = true;
     buildPhase = ''
       runHook preBuild
-      clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics \
-        ${./virtual-display.m} -o virtual-display
+      ${compile} ${./virtual-display.m} -o virtual-display
       runHook postBuild
+    '';
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      cp ${./virtual-display.m} virtual-display.m
+      cp ${./virtual-display-test.m} virtual-display-test.m
+      ${compile} -UNDEBUG virtual-display-test.m -o virtual-display-test
+      ./virtual-display-test
+      runHook postCheck
     '';
     installPhase = ''
       runHook preInstall
@@ -21,7 +30,10 @@ let
     meta.license = lib.licenses.mit;
   };
   login = pkgs.writeShellScript "virtual-display-login" ''
-    if [ "$(/usr/bin/id -un)" = "$2" ]; then
+    if ! user=$(/usr/bin/id -un) || [ -z "$user" ]; then
+      exit 1
+    fi
+    if [ "$user" = "$2" ]; then
       exec "${helper}/bin/virtual-display" "$@"
     else
       # Keep the secondary user's BetterDisplay start one-shot, even if open fails.

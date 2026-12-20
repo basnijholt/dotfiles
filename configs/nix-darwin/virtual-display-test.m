@@ -34,12 +34,12 @@ int main(int argc, char **argv) {
     // Exercise the same fresh exec with a missing handshake; it stops before any display query.
     if (argc > 1) return virtualDisplayMain(argc, argv);
     Display owned = {17, vendor, model, serial, CGRectMake(0, 0, 2560, 1440),
-                     2560, 1440, 5120, 2880, 60, true, false, true};
+                     2560, 1440, 5120, 2880, 60, true, false, false, true};
     assert(ready(owned));
     Display bad[] = {owned, owned, owned, owned, owned, owned, owned, owned, owned};
     bad[0].serial++;
     bad[1].mirrored = true;
-    bad[2].awake = false;
+    bad[2].asleep = true;
     bad[3].usable = false;
     bad[4].width = 5120;
     bad[5].pixelsHigh = 1440;
@@ -49,18 +49,20 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) assert(!ready(bad[i]));
 
     Display old = {9, 1, 2, 3, CGRectMake(0, 0, 1920, 1080),
-                   1920, 1080, 3840, 2160, 60, true, false, true};
+                   1920, 1080, 3840, 2160, 60, true, false, false, true};
     Layout empty = {0};
-    Layout prior = {{old}, 1, old.id};
-    Layout headless = {{owned}, 1, owned.id};
+    Layout enumerationFailure = {.error = kCGErrorFailure};
+    Layout prior = {{old}, 1, old.id, kCGErrorSuccess};
+    Layout headless = {{owned}, 1, owned.id, kCGErrorSuccess};
     Goal hold = {.owned = owned.id};
     assert(canStart(empty, 0));
+    assert(!canStart(enumerationFailure, 0));
     assert(!canStart(prior, 0));  // Don't try to classify another provider as physical.
     assert(!canStart(headless, owned.id));
     assert(!canStart(empty, old.id));
     assert(!canStart(prior, old.id + 1));
     assert(canStart(prior, old.id));
-    prior.screens[0].awake = false;
+    prior.screens[0].asleep = true;
     assert(!canStart(prior, old.id));
     prior.screens[0] = old;
     prior.screens[0].mirrored = true;
@@ -72,6 +74,27 @@ int main(int argc, char **argv) {
     assert(check(hold, headless, Starting, false) == Ready);
     assert(check(hold, headless, Starting, true) == Failed);
     assert(check(hold, empty, Verified, false) == Failed);
+    assert(check(hold, enumerationFailure, Verified, false) == Failed);
+    // A verified sole display can still be online with the same mode while asleep.
+    Layout sleeping = headless;
+    sleeping.screens[0].active = false;
+    sleeping.screens[0].asleep = true;
+    assert(!ready(sleeping.screens[0]));
+    assert(check(hold, sleeping, Verified, true) == HeldAsleep);
+    assert(check(hold, sleeping, Starting, false) == Waiting);
+    assert(check(hold, sleeping, Starting, true) == Failed);
+    sleeping.screens[0].asleep = false;
+    assert(check(hold, sleeping, Verified, false) == Failed);
+    sleeping.screens[0].asleep = true;
+    sleeping.primary = 0;
+    assert(check(hold, sleeping, Verified, false) == Failed);
+    sleeping.primary = owned.id;
+    sleeping.screens[0].serial++;
+    assert(check(hold, sleeping, Verified, false) == Failed);
+    sleeping.screens[0].serial--;
+    sleeping.screens[0].pixelsWide--;
+    assert(check(hold, sleeping, Verified, false) == Failed);
+
     headless.screens[0].id++;
     assert(check(hold, headless, Verified, false) == Failed);
     headless.screens[0] = owned;
@@ -84,10 +107,13 @@ int main(int argc, char **argv) {
     assert(check(hold, headless, Verified, false) == Failed);
 
     Goal trial = {owned.id, old};
-    Layout extended = {{old, owned}, 2, old.id};
+    Layout extended = {{old, owned}, 2, old.id, kCGErrorSuccess};
     assert(check(trial, extended, Starting, false) == Waiting); // Overlap.
     extended.screens[1].bounds.origin.x = 1920;
     assert(check(trial, extended, Starting, false) == Ready);
+    extended.screens[1].asleep = true;
+    assert(check(trial, extended, Verified, false) == Failed);
+    extended.screens[1].asleep = false;
     extended.primary = owned.id;
     assert(check(trial, extended, Verified, false) == Failed);
     extended.primary = old.id;
@@ -105,7 +131,7 @@ int main(int argc, char **argv) {
 
     expectRelease(trial, extended, prior, false, 0);
     expectRelease(trial, extended, prior, true, 1);
-    expectRelease(hold, (Layout){{owned}, 1, owned.id}, empty, false, 1);
+    expectRelease(hold, (Layout){{owned}, 1, owned.id, kCGErrorSuccess}, empty, false, 1);
 
     assert(virtualDisplayMain(1, (char *[]){"virtual-display", NULL}) == 2);
     assert(virtualDisplayMain(2, (char *[]){"virtual-display", "unknown", NULL}) == 2);

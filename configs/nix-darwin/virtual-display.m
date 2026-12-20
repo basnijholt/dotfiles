@@ -77,18 +77,19 @@ typedef struct {
     CGRect bounds;
     size_t width, height, pixelsWide, pixelsHigh;
     double hz;
-    bool awake, mirrored, usable;
+    bool active, asleep, mirrored, usable;
 } Display;
 
-typedef struct { Display screens[8]; uint32_t count; CGDirectDisplayID primary; } Layout;
+typedef struct { Display screens[8]; uint32_t count; CGDirectDisplayID primary; CGError error; } Layout;
 typedef struct { CGDirectDisplayID owned; Display original; } Goal;
-typedef enum { Waiting, Ready, Done, Failed } Check;
+typedef enum { Waiting, Ready, HeldAsleep, Done, Failed } Check;
 typedef enum { Starting, Verified, Releasing } Phase;
 
 static Layout layout(void) {
     Layout l = {0};
     CGDirectDisplayID ids[8];
-    if (CGGetOnlineDisplayList(8, ids, &l.count) != kCGErrorSuccess) { l.count = 8; return l; }
+    l.error = CGGetOnlineDisplayList(8, ids, &l.count);
+    if (l.error != kCGErrorSuccess) return l;
     if (l.count) l.primary = CGMainDisplayID();
     for (uint32_t i = 0; i < l.count; i++) {
         CGDirectDisplayID id = ids[i];
@@ -97,7 +98,7 @@ static Layout layout(void) {
             CGDisplaySerialNumber(id), CGDisplayBounds(id), m ? CGDisplayModeGetWidth(m) : 0,
             m ? CGDisplayModeGetHeight(m) : 0, m ? CGDisplayModeGetPixelWidth(m) : 0,
             m ? CGDisplayModeGetPixelHeight(m) : 0, m ? CGDisplayModeGetRefreshRate(m) : 0,
-            CGDisplayIsActive(id) && !CGDisplayIsAsleep(id), CGDisplayIsInMirrorSet(id),
+            CGDisplayIsActive(id), CGDisplayIsAsleep(id), CGDisplayIsInMirrorSet(id),
             m && CGDisplayModeIsUsableForDesktopGUI(m)};
         if (m) CGDisplayModeRelease(m);
     }
@@ -105,14 +106,18 @@ static Layout layout(void) {
 }
 
 static bool identity(Display d) { return d.vendor == vendor && d.model == model && d.serial == serial; }
-static bool usable(Display d) { return d.awake && !d.mirrored && d.usable && !CGRectIsEmpty(d.bounds); }
-static bool ready(Display d) {
-    return identity(d) && usable(d) && d.width == logicalWidth && d.height == logicalHeight &&
+static bool awake(Display d) { return d.active && !d.asleep; }
+static bool independent(Display d) { return !d.mirrored && d.usable && !CGRectIsEmpty(d.bounds); }
+static bool usable(Display d) { return awake(d) && independent(d); }
+static bool expectedDesktop(Display d) {
+    return identity(d) && independent(d) && d.width == logicalWidth && d.height == logicalHeight &&
            d.bounds.size.width == logicalWidth && d.bounds.size.height == logicalHeight &&
            d.pixelsWide == 2 * logicalWidth && d.pixelsHigh == 2 * logicalHeight && fabs(d.hz - refresh) <= 0.01;
 }
+static bool ready(Display d) { return awake(d) && expectedDesktop(d); }
 
 static bool canStart(Layout l, CGDirectDisplayID primary) {
+    if (l.error != kCGErrorSuccess) return false;
     if (!primary) return l.count == 0;
     Display d = l.screens[0];
     return l.count == 1 && l.primary == primary && d.id == primary && usable(d) && !identity(d);
@@ -127,6 +132,7 @@ static bool sameMain(Display d, Display original) {
 
 static Check check(Goal g, Layout l, Phase phase, bool expired) {
     bool trial = g.original.id != 0;
+    if (l.error != kCGErrorSuccess) return !trial && phase == Starting && !expired ? Waiting : Failed;
     Display owned = {0}, original = {0};
     for (uint32_t i = 0; i < l.count; i++) {
         Display d = l.screens[i];
@@ -138,9 +144,13 @@ static Check check(Goal g, Layout l, Phase phase, bool expired) {
         if (l.count == 1) return Done;
         return expired ? Failed : Waiting;
     }
-    if ((phase == Verified || !expired) && ready(owned) &&
+    if ((phase == Verified || !expired) && expectedDesktop(owned) &&
         (trial ? (l.count == 2 && CGRectIsEmpty(CGRectIntersection(owned.bounds, original.bounds)))
-               : (l.count == 1 && l.primary == g.owned))) return Ready;
+               : (l.count == 1 && l.primary == g.owned))) {
+        if (awake(owned)) return Ready;
+        // Sleep preserves an already verified sole desktop, but cannot establish readiness.
+        if (!trial && phase == Verified && owned.asleep) return HeldAsleep;
+    }
     return phase == Verified || expired ? Failed : Waiting;
 }
 
@@ -158,6 +168,8 @@ static double now(void) { return (double)clock_gettime_nsec_np(CLOCK_MONOTONIC) 
 
 static int inspect(void) {
     Layout l = layout();
+    if (l.error != kCGErrorSuccess) return error("cannot enumerate online displays");
+    if (!l.count) return error("no online displays");
     unsigned matches = 0;
     Display target = {0};
     for (uint32_t i = 0; i < l.count && l.screens[i].id; i++) {
@@ -207,6 +219,7 @@ static int watch(int channel, bool (*onConsole)(void), Layout (*snapshot)(void))
                 if (phase == Starting) note("verified desktop at 2560x1440 / 5120x2880 @ 60 Hz");
                 phase = Verified;
                 break;
+            case HeldAsleep:
             case Waiting: break;
         }
         nanosleep(phase == Verified ? &steadyInterval : &settleInterval, NULL);

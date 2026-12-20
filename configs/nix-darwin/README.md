@@ -68,6 +68,9 @@ The managed login agent selects the native helper only for the primary user and 
 The app and everyone's own login items are untouched by the profile.
 All hosts default to their original provider.
 The native `hold <primary-user>` agent refuses to start if any display is already online, since another provider cannot reliably be distinguished from a physical display.
+Once verified, the sole native desktop can sleep without being torn down, but `inspect` and `trial` still require an awake desktop.
+A handled `SIGINT` or `SIGTERM` stops `hold` cleanly without a launchd retry.
+A crash or verification failure triggers a launchd restart subject to the 30-second throttle.
 First verify login and Screen Sharing with the virtual desktop as the sole output, then verify remote interaction, owner loss, throttled restart, and rollback while supervised.
 `inspect` reports the display ID and mode, and `log show --last 10m --process virtual-display` shows startup and verifier diagnostics.
 If anything fails, return to the previous known-good nix-darwin generation under supervision and restore BetterDisplay's working start path; its app remains installed for rollback.
