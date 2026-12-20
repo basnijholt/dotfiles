@@ -4,6 +4,32 @@
 #undef main
 #include <assert.h>
 
+static Layout snapshots[2];
+static unsigned nextSnapshot;
+static int ownerWriter;
+
+static bool testConsole(void) { return true; }
+
+static Layout snapshotAtRelease(void) {
+    assert(nextSnapshot < 2);
+    // Make EOF arrive during the snapshot that no longer sees the owned display.
+    if (nextSnapshot == 1) assert(close(ownerWriter) == 0);
+    return snapshots[nextSnapshot++];
+}
+
+static void expectRelease(Goal goal, Layout before, Layout after, bool early, int result) {
+    int channel[2];
+    assert(pipe(channel) == 0);
+    ownerWriter = channel[1];
+    snapshots[0] = before;
+    snapshots[1] = after;
+    nextSnapshot = early ? 1 : 0;
+    assert(write(ownerWriter, &goal, sizeof(goal)) == sizeof(goal));
+    assert(watch(channel[0], testConsole, snapshotAtRelease) == result);
+    assert(nextSnapshot == 2);
+    close(channel[0]);
+}
+
 int main(int argc, char **argv) {
     // Exercise the same fresh exec with a missing handshake; it stops before any display query.
     if (argc > 1) return virtualDisplayMain(argc, argv);
@@ -41,41 +67,45 @@ int main(int argc, char **argv) {
     assert(!canStart(prior, old.id));
     prior.screens[0] = old;
 
-    assert(check(hold, empty, false, false, false) == Waiting);
-    assert(check(hold, empty, false, false, true) == Failed);
-    assert(check(hold, headless, false, false, false) == Ready);
-    assert(check(hold, headless, false, false, true) == Failed);
-    assert(check(hold, empty, true, false, false) == Failed);
-    assert(check(hold, empty, true, true, false) == Failed);
+    assert(check(hold, empty, Starting, false) == Waiting);
+    assert(check(hold, empty, Starting, true) == Failed);
+    assert(check(hold, headless, Starting, false) == Ready);
+    assert(check(hold, headless, Starting, true) == Failed);
+    assert(check(hold, empty, Verified, false) == Failed);
     headless.screens[0].id++;
-    assert(check(hold, headless, true, false, false) == Failed);
+    assert(check(hold, headless, Verified, false) == Failed);
     headless.screens[0] = owned;
     headless.primary = 0;
-    assert(check(hold, headless, true, false, false) == Failed);
+    assert(check(hold, headless, Verified, false) == Failed);
     headless.primary = owned.id;
     headless.screens[1] = owned;
     headless.screens[1].id++;
     headless.count++;
-    assert(check(hold, headless, true, false, false) == Failed);
+    assert(check(hold, headless, Verified, false) == Failed);
 
     Goal trial = {owned.id, old};
     Layout extended = {{old, owned}, 2, old.id};
-    assert(check(trial, extended, false, false, false) == Waiting); // Overlap.
+    assert(check(trial, extended, Starting, false) == Waiting); // Overlap.
     extended.screens[1].bounds.origin.x = 1920;
-    assert(check(trial, extended, false, false, false) == Ready);
+    assert(check(trial, extended, Starting, false) == Ready);
     extended.primary = owned.id;
-    assert(check(trial, extended, true, false, false) == Failed);
+    assert(check(trial, extended, Verified, false) == Failed);
     extended.primary = old.id;
     extended.screens[0].pixelsWide = 1920;
-    assert(check(trial, extended, true, false, false) == Failed);
+    assert(check(trial, extended, Verified, false) == Failed);
     extended.screens[0] = old;
     extended.screens[0].mirrored = true;
-    assert(check(trial, extended, true, false, false) == Failed);
+    assert(check(trial, extended, Verified, false) == Failed);
+    assert(check(trial, extended, Releasing, false) == Failed);
     extended.screens[0] = old;
-    assert(check(trial, extended, true, true, false) == Waiting);
-    assert(check(trial, extended, true, true, true) == Failed);
-    assert(check(trial, prior, true, true, false) == Done);
-    assert(check(trial, prior, false, true, false) == Failed);
+    assert(check(trial, extended, Releasing, false) == Waiting);
+    assert(check(trial, extended, Releasing, true) == Failed);
+    assert(check(trial, prior, Releasing, false) == Done);
+    assert(check(trial, prior, Verified, false) == Failed);
+
+    expectRelease(trial, extended, prior, false, 0);
+    expectRelease(trial, extended, prior, true, 1);
+    expectRelease(hold, (Layout){{owned}, 1, owned.id}, empty, false, 1);
 
     assert(virtualDisplayMain(1, (char *[]){"virtual-display", NULL}) == 2);
     assert(virtualDisplayMain(2, (char *[]){"virtual-display", "unknown", NULL}) == 2);

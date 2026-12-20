@@ -64,7 +64,8 @@ Do not migrate if the trial fails or disturbs the existing desktop, even briefly
 
 For a supervised migration, stop BetterDisplay and any of its own automatic starts for that console before handing ownership over; do not uninstall it.
 Set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` settings in [`flake.nix`](flake.nix), then use that profile for the next generation.
-This replaces the profile's BetterDisplay login entry, not the app or anyone's own login items, and the native agent exits without making a display for secondary users.
+The managed login agent selects the native helper only for the primary user and still opens BetterDisplay once for secondary users.
+The app and everyone's own login items are untouched by the profile.
 All hosts default to their original provider.
 The native `hold <primary-user>` agent refuses to start if any display is already online, since another provider cannot reliably be distinguished from a physical display.
 First verify login and Screen Sharing with the virtual desktop as the sole output, then verify remote interaction, owner loss, throttled restart, and rollback while supervised.

@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <sys/file.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static const uint32_t vendor = 0x4e58, model = 0x0501, serial = 0x4e495835;
@@ -82,6 +83,7 @@ typedef struct {
 typedef struct { Display screens[8]; uint32_t count; CGDirectDisplayID primary; } Layout;
 typedef struct { CGDirectDisplayID owned; Display original; } Goal;
 typedef enum { Waiting, Ready, Done, Failed } Check;
+typedef enum { Starting, Verified, Releasing } Phase;
 
 static Layout layout(void) {
     Layout l = {0};
@@ -123,7 +125,7 @@ static bool sameMain(Display d, Display original) {
            d.pixelsWide == original.pixelsWide && d.pixelsHigh == original.pixelsHigh && d.hz == original.hz && usable(d);
 }
 
-static Check check(Goal g, Layout l, bool seen, bool released, bool expired) {
+static Check check(Goal g, Layout l, Phase phase, bool expired) {
     bool trial = g.original.id != 0;
     Display owned = {0}, original = {0};
     for (uint32_t i = 0; i < l.count; i++) {
@@ -132,15 +134,14 @@ static Check check(Goal g, Layout l, bool seen, bool released, bool expired) {
         if (d.id == g.original.id) original = d;
     }
     if (trial && (l.primary != g.original.id || !sameMain(original, g.original))) return Failed;
-    if (released) {
-        if (!trial || !seen) return Failed;
+    if (phase == Releasing) {
         if (l.count == 1) return Done;
         return expired ? Failed : Waiting;
     }
-    if ((seen || !expired) && ready(owned) &&
+    if ((phase == Verified || !expired) && ready(owned) &&
         (trial ? (l.count == 2 && CGRectIsEmpty(CGRectIntersection(owned.bounds, original.bounds)))
                : (l.count == 1 && l.primary == g.owned))) return Ready;
-    return seen || expired ? Failed : Waiting;
+    return phase == Verified || expired ? Failed : Waiting;
 }
 
 static bool console(void) {
@@ -175,34 +176,40 @@ static int inspect(void) {
 }
 
 // This exec has never created a display, so its view of the active mode is independent.
-static int watch(void) {
+static int watch(int channel, bool (*onConsole)(void), Layout (*snapshot)(void)) {
+    const struct timespec steadyInterval = {.tv_sec = 1}, settleInterval = {.tv_nsec = 250000000};
     Goal goal;
     signal(SIGALRM, SIG_DFL);
     alarm(startupSeconds);
-    if (read(STDIN_FILENO, &goal, sizeof(goal)) != sizeof(goal) || !goal.owned ||
-        fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK) == -1) return error("missing verifier handshake");
-    bool seen = false, released = false;
+    if (read(channel, &goal, sizeof(goal)) != sizeof(goal) || !goal.owned ||
+        fcntl(channel, F_SETFL, O_NONBLOCK) == -1) return error("missing verifier handshake");
+    Phase phase = Starting;
     double until = now() + startupSeconds;
     pid_t owner = getppid();
     while (owner != 1 && getppid() == owner) {
-        char unused;
-        ssize_t n = read(STDIN_FILENO, &unused, 1);
-        if (n > 0 || (n < 0 && errno != EAGAIN)) return error("invalid verifier handshake");
-        if (n == 0 && !released) { released = true; until = now() + 3; }
         alarm(4);
-        if (!console()) return error("no longer on the intended Aqua console");
-        Layout l = layout();
+        if (!onConsole()) return error("no longer on the intended Aqua console");
+        Layout l = snapshot();
         alarm(0);
-        switch (check(goal, l, seen, released, now() >= until)) {
+        // If the snapshot saw teardown, the owner's earlier close is already visible here.
+        char unused;
+        ssize_t n = read(channel, &unused, 1);
+        if (n > 0 || (n < 0 && errno != EAGAIN)) return error("invalid verifier handshake");
+        if (n == 0 && phase != Releasing) {
+            if (!goal.original.id || phase == Starting) return error("owner closed the verifier channel unexpectedly");
+            phase = Releasing;
+            until = now() + 3;
+        }
+        switch (check(goal, l, phase, now() >= until)) {
             case Done: note("trial released; original main preserved"); return 0;
-            case Failed: return error(seen ? "verified desktop or original layout lost" : "desktop failed verification");
+            case Failed: return error(phase == Starting ? "desktop failed verification" : "verified desktop or original layout lost");
             case Ready:
-                if (!seen) note("verified desktop at 2560x1440 / 5120x2880 @ 60 Hz");
-                seen = true;
+                if (phase == Starting) note("verified desktop at 2560x1440 / 5120x2880 @ 60 Hz");
+                phase = Verified;
                 break;
             case Waiting: break;
         }
-        usleep(seen && !released ? 1000000 : 250000);
+        nanosleep(phase == Verified ? &steadyInterval : &settleInterval, NULL);
     }
     return error("display owner exited");
 }
@@ -263,8 +270,8 @@ static int own(CGDirectDisplayID trialMain) {
     pid_t ended = 0;
     while (!stopping && (ended = waitpid(child, &status, WNOHANG)) == 0) {
         if (trialMain && display && now() >= releaseAt) {
+            close(channel[1]); // Announce release before WindowServer can see the display disappear.
             display = nil;
-            close(channel[1]); // EOF asks the verifier to confirm release and the preserved main.
         }
         usleep(100000);
     }
@@ -277,7 +284,7 @@ static int own(CGDirectDisplayID trialMain) {
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 2 && !strcmp(argv[1], "inspect")) return inspect();
-        if (argc == 3 && !strcmp(argv[1], "inspect") && !strcmp(argv[2], "--watch")) return watch();
+        if (argc == 3 && !strcmp(argv[1], "inspect") && !strcmp(argv[2], "--watch")) return watch(STDIN_FILENO, console, layout);
         if (argc == 3 && !strcmp(argv[1], "hold") && argv[2][0] && argv[2][0] != '-') {
             struct passwd *user = getpwnam(argv[2]);
             if (!user || !user->pw_uid) return error("hold requires a valid non-root user");

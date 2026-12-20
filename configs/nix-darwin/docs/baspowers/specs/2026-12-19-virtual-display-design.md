@@ -14,8 +14,9 @@ Use Apple frameworks directly, without importing third-party source, buying a li
 A private API failure must be visible and must not cause a tight restart loop.
 Use the same packaged executable for a bounded extension trial that leaves the existing main display in place.
 
-The choice of login agent is per profile and opt-in until each migration has passed its acceptance checks.
-Keep the installed alternative as a rollback path but never intentionally start both agents together.
+The native helper is opt-in per profile until each migration has passed its acceptance checks.
+Opting in selects the native helper only for the primary user's login.
+Keep BetterDisplay installed for rollback and for secondary logins, and start only one provider per login.
 Leave other users, work machines, power policy, physical attachment detection and Input Monitoring unchanged.
 A previous interrupted handoff requires supervised recovery before switching.
 

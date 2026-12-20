@@ -20,9 +20,17 @@ let
     '';
     meta.license = lib.licenses.mit;
   };
+  login = pkgs.writeShellScript "virtual-display-login" ''
+    if [ "$(/usr/bin/id -un)" = "$2" ]; then
+      exec "${helper}/bin/virtual-display" "$@"
+    else
+      # Keep the secondary user's BetterDisplay start one-shot, even if open fails.
+      /usr/bin/open -a BetterDisplay || true
+    fi
+  '';
 in
 {
-  options.local.virtualDisplay.enable = lib.mkEnableOption "the native Nix 5K display instead of the BetterDisplay login agent";
+  options.local.virtualDisplay.enable = lib.mkEnableOption "the native Nix 5K display for the primary user's login instead of BetterDisplay";
 
   config = {
     assertions = [
@@ -36,7 +44,7 @@ in
     system.build.virtualDisplay = lib.mkIf eligible helper;
     launchd.user.agents.virtual-display = lib.mkIf (cfg.enable && eligible) {
       serviceConfig = {
-        ProgramArguments = [ "${helper}/bin/virtual-display" "hold" config.system.primaryUser ];
+        ProgramArguments = [ "${login}" "hold" config.system.primaryUser ];
         LimitLoadToSessionType = "Aqua";
         RunAtLoad = true;
         KeepAlive.SuccessfulExit = false;
