@@ -97,6 +97,15 @@ int main(int argc, char **argv) {
     virtualMain.screens[0] = owned;
     assert(check(hold, virtualMain, Verified, false) == Ready);
 
+    Layout transitioning = paired;
+    transitioning.screens[0].active = false;
+    assert(check(hold, transitioning, Verified, false) == Ready);
+    transitioning.screens[0].asleep = true;
+    assert(check(hold, transitioning, Verified, false) == Ready);
+    transitioning.screens[0].mirrored = true;
+    assert(check(hold, transitioning, Verified, false) == Failed);
+    transitioning.screens[0].mirrored = false;
+
     Display impostor = owned;
     impostor.builtin = true;
     assert(!ready(impostor));
@@ -117,14 +126,14 @@ int main(int argc, char **argv) {
         Layout alone = {{badPanels[i]}, 1, badPanels[i].id, kCGErrorSuccess};
         assert(!canStart(alone, 0));
     }
-    Layout invalid = paired;
+    Layout invalid = transitioning;
     invalid.screens[0].bounds.origin.x++;
     assert(check(hold, invalid, Verified, false) == Failed);
     invalid = paired;
     invalid.screens[0].id = owned.id;
     invalid.primary = owned.id;
     assert(check(hold, invalid, Verified, false) == Failed);
-    invalid = paired;
+    invalid = transitioning;
     invalid.primary = 0;
     assert(check(hold, invalid, Verified, false) == Failed);
     assert(!canStart((Layout){{old}, 1, owned.id, kCGErrorSuccess}, 0));
@@ -179,6 +188,12 @@ int main(int argc, char **argv) {
     assert(check(trial, extended, Starting, false) == Waiting); // Overlap.
     extended.screens[1].bounds.origin.x = 1920;
     assert(check(trial, extended, Starting, false) == Ready);
+    Layout invalidTrial = extended;
+    invalidTrial.screens[1].builtin = true;
+    assert(check(trial, invalidTrial, Verified, false) == Failed);
+    invalidTrial = extended;
+    invalidTrial.screens[1].bounds.origin.x = INFINITY;
+    assert(check(trial, invalidTrial, Verified, false) == Failed);
     extended.screens[1].asleep = true;
     assert(check(trial, extended, Verified, false) == Failed);
     extended.screens[1].asleep = false;

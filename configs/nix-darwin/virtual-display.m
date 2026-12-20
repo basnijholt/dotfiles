@@ -124,11 +124,12 @@ static bool builtinDesktop(Display d) {
     return d.id && d.builtin && !identity(d) && validBounds(d.bounds) && independent(d);
 }
 static bool expectedDesktop(Display d) {
-    return identity(d) && independent(d) && d.width == logicalWidth && d.height == logicalHeight &&
+    return d.id && !d.builtin && validBounds(d.bounds) && identity(d) && independent(d) &&
+           d.width == logicalWidth && d.height == logicalHeight &&
            d.bounds.size.width == logicalWidth && d.bounds.size.height == logicalHeight &&
            d.pixelsWide == 2 * logicalWidth && d.pixelsHigh == 2 * logicalHeight && fabs(d.hz - refresh) <= 0.01;
 }
-static bool ready(Display d) { return awake(d) && !d.builtin && validBounds(d.bounds) && expectedDesktop(d); }
+static bool ready(Display d) { return awake(d) && expectedDesktop(d); }
 
 static bool canStart(Layout l, CGDirectDisplayID primary) {
     if (l.error != kCGErrorSuccess) return false;
@@ -146,7 +147,6 @@ static bool sameMain(Display d, Display original) {
 }
 
 static bool holdLayout(Layout l, Display owned) {
-    if (!owned.id || owned.builtin || !validBounds(owned.bounds)) return false;
     if (l.count == 1) return l.primary == owned.id;
     if (l.count != 2) return false;
     Display panel = l.screens[l.screens[0].id == owned.id ? 1 : 0];
