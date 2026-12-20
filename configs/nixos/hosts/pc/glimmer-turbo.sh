@@ -56,8 +56,9 @@ trap 'finish' EXIT
 trap 'exit 0' TERM INT
 
 # Create before attaching so an aborted launch cannot start an unknown container.
+# Explicit ID cleanup owns removal so Docker auto-removal cannot race cancellation.
 container_id=$(exec "${request[@]}" create --name "$container" --label "$owner" \
-    --pull=never --rm --init --device nvidia.com/gpu=0 \
+    --pull=never --init --device nvidia.com/gpu=0 \
     --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --tmpfs /tmp:size=64m \
     --mount "type=bind,src=$models,dst=/models,readonly" \
