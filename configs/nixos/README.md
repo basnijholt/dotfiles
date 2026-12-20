@@ -104,6 +104,11 @@ See [hosts/paul-wyse/README.md](./hosts/paul-wyse/README.md) for installation an
 The bare `pc` enables scratch for the MindRoom guest only; the host `/tmp` is unchanged.
 See [SCRATCH.md](SCRATCH.md) for the offline guest cutover, archive verification, and recovery.
 
+## Muse Glimmer Turbo on `pc`
+
+Select `muse-glimmer:1.5-30b-turbo` explicitly in llama-swap for the text-only Docker backend on GPU 0; it swaps normally and unloads after the shared one-hour idle TTL.
+Follow the [ai-lab Glimmer Turbo instructions](https://github.com/basnijholt/ai-lab#glimmer-turbo) to stage the weights and install the launcher at `/var/lib/glimmer-turbo/current/bin/glimmer-turbo`.
+
 ## Primary NAS (nas)
 
 See [hosts/nas/README.md](./hosts/nas/README.md) for the NAS ZFS/Incus architecture and [hosts/nas/CUTOVER.md](./hosts/nas/CUTOVER.md) for reinstall and recovery notes.

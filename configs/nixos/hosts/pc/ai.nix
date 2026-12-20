@@ -1,8 +1,14 @@
 # AI and machine learning services (Ollama, llama-swap)
-{ config, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   vllmSwap = "/var/lib/vllm-swap/current/bin/vllm-swap";
+  glimmerTurbo = "/var/lib/glimmer-turbo/current/bin/glimmer-turbo";
 
   # Strata holds ~30–36 GiB of host RAM and llama-swap reloads it on demand.
   # User units at adj 200 otherwise outrank even a 30 GiB Strata process at adj 0.
@@ -39,6 +45,7 @@ let
 in
 {
   imports = [
+    ./glimmer-turbo.nix
     ./strata.nix
     ./vllm-swap.nix
   ];
@@ -99,6 +106,17 @@ in
           --spec-draft-model ${museGlimmer}/dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf
           --spec-type draft-dflash2
           --spec-draft-n-max 7
+
+      "muse-glimmer:1.5-30b-turbo":
+        name: "Muse Glimmer 1.5 30B · Turbo (Docker)"
+        description: "Opt-in text-only DFlash profile with 256K context on GPU 0."
+        cmd: "${glimmerTurbo} ''${PORT}"
+        proxy: "http://127.0.0.1:''${PORT}"
+        capabilities:
+          in: [text]
+          out: [text]
+          context: 262144
+        concurrencyLimit: 1
 
       # Released 2026-12-03. Qwen4 35B-A3B MoE (3B active, 1M native context,
       # vision, 20B n-gram engram, embedded MTP).
@@ -962,6 +980,8 @@ in
     after = [ "network.target" ];
     wantedBy = [ "multi-user.target" ];
     reloadTriggers = [ config.environment.etc."llama-swap/config.yaml".source ];
+    # Keep the system profile as a fallback without overriding NixOS's generated PATH.
+    path = lib.mkAfter [ "/run/current-system/sw" ];
     serviceConfig = {
       Type = "simple";
       User = "basnijholt";
@@ -972,7 +992,6 @@ in
       RestartSec = 10;
       # Environment for CUDA support
       Environment = [
-        "PATH=/run/current-system/sw/bin"
         "LD_LIBRARY_PATH=/run/opengl-driver/lib:/run/opengl-driver-32/lib"
         # llama-swap can use both GPUs (0,1), but Ollama is restricted to GPU 0
       ];
