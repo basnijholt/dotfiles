@@ -33,6 +33,7 @@
         nix-darwin.lib.darwinSystem {
           modules = [
             ./configuration.nix
+            cominModule
             ./worktree-venv-cleanup.nix
             macos-hotkey-app-switcher.darwinModules.default
             ./charge-limit.nix
@@ -54,14 +55,11 @@
       m5Common = [
         ./homebrew.nix
         ./ollama.nix
-        cominModule
         {
           networking.hostName = "basnijholt-macbook-pro-m5";
           networking.computerName = "basnijholt-macbook-pro-m5";
           homebrew.casks = [ "betterdisplay" ];
           services.macos-hotkey-app-switcher.enable = true;
-          # Homebrew activation can zap unmanaged packages.
-          services.comin.deployConfirmer.mode = "manual";
         }
       ];
     in
@@ -125,7 +123,6 @@
           extraModules = [
             ./headless-dev.nix
             ./imessage.nix
-            cominModule
             {
               # Pinned so a name collision on the LAN can't turn it into "-3",
               # which breaks darwin-rebuild's LocalHostName flake lookup
@@ -151,7 +148,6 @@
             # The login agent opens the existing, manually managed
             # ~/Applications/BetterDisplay.app; do not install the cask.
             ./headless-dev.nix
-            cominModule
             {
               # Keep the LocalHostName stable for darwin-rebuild's flake lookup.
               networking.hostName = "basnijholt-macbook-air-m1";

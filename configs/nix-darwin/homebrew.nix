@@ -8,6 +8,9 @@
     default = [ ];
   };
 
+  # Homebrew activation can zap unmanaged packages.
+  config.services.comin.deployConfirmer.mode = "manual";
+
   config.homebrew = {
     enable = true;
     onActivation = {
