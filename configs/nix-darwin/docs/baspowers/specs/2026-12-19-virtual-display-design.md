@@ -12,7 +12,13 @@ An original Objective-C command holds one process-owned virtual display with sta
 A fresh process checks the actual display identity, active geometry, independence and desktop mode because the creating process can see stale mode information.
 Use Apple frameworks directly, without importing third-party source, buying a license or modifying the real display configuration.
 A private API failure must be visible and must not cause a tight restart loop.
-Use the same packaged executable for a bounded extension trial that leaves the existing main display in place.
+
+Use the same packaged executable for a bounded, supervised extension trial with the lid open and the physical panel usable.
+Require exactly one or two online displays, all awake, usable, independent, nonoverlapping and not `Nix 5K`, with distinct nonzero IDs and the requested main present.
+Throughout the trial, verify the same main ID and match each original by ID, identity, geometry, mode, refresh and awake independent usability.
+Verify the extension only when the exact original set and the disjoint owned display are present.
+Release only the owned display and report success only when exactly the unchanged original set remains.
+The helper verifies the recovered layout but does not restore it if macOS rearranges it.
 
 The dedicated `hold` can start with zero online displays or just an awake, independent, usable built-in main.
 Verification requires the exact owned non-built-in display and mode, alone as main or extended without overlap alongside just the built-in panel with either display as main.

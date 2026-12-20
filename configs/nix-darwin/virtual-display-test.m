@@ -76,6 +76,7 @@ int main(int argc, char **argv) {
     assert(check(hold, empty, Starting, true) == Failed);
     assert(check(hold, headless, Starting, false) == Ready);
     assert(check(hold, headless, Starting, true) == Failed);
+    assert(check(hold, headless, Releasing, false) == Failed);
     assert(check(hold, empty, Verified, false) == Failed);
     assert(check(hold, enumerationFailure, Verified, false) == Failed);
 
@@ -261,7 +262,8 @@ int main(int argc, char **argv) {
     for (Phase phase = Starting; phase <= Releasing; phase++) {
         assert(check(dual, extended, phase, false) == Failed); // Missing secondary, not even recovered at release.
         for (size_t i = 0; i < sizeof(changed) / sizeof(*changed); i++) {
-            Layout changedLayout = {{old, changed[i]}, 2, old.id, kCGErrorSuccess};
+            Layout changedLayout = added;
+            changedLayout.screens[2] = changed[i];
             assert(check(dual, changedLayout, phase, false) == Failed);
         }
     }

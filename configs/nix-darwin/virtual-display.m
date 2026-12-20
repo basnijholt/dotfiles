@@ -197,8 +197,9 @@ static Check check(Goal g, Layout l, Phase phase, bool expired) {
         additive = additive && disjoint(owned, original);
     }
     if (phase == Releasing) {
-        if (l.count == (trial ? g.count : 1)) return Done;
-        if (trial && (l.count != g.count + 1 || !owned.id)) return Failed;
+        if (!trial) return Failed;
+        if (l.count == g.count) return Done;
+        if (l.count != g.count + 1 || !owned.id) return Failed;
         return expired ? Failed : Waiting;
     }
     if ((phase == Verified || !expired) && desktop && (trial ? additive : holdLayout(l, owned))) {

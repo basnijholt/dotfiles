@@ -68,10 +68,14 @@ Watch every original desktop and stop the trial and use local recovery if any is
 The trial does not attempt to restore macOS layout changes, so confirm the original layout is usable again.
 Do not migrate if the trial fails or disturbs any original desktop, even briefly.
 
-For a supervised additive `hold` proof, leave the lid open, stop BetterDisplay and its automatic starts without uninstalling it, and use `inspect` to confirm that only the awake, independent built-in main remains before starting the native owner.
+For a supervised additive `hold` proof, leave the lid open, disable BetterDisplay's own automatic start, and quit it without uninstalling it.
+Use `inspect` to confirm that only the awake, independent built-in main remains before starting the native owner.
 From the active Aqua console, run `<store-path>/bin/virtual-display hold <primary-user>` in the foreground and verify the independent `Nix 5K` extension and Screen Sharing while the physical panel is still usable.
 Stop the test owner and repeat that `inspect` check before changing the login profile.
+Keep BetterDisplay's own automatic start disabled for the primary user when opting in.
 Set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` settings in [`flake.nix`](flake.nix), then use that profile for the next generation.
+On the personal M5, select the headless profile explicitly with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.
+`nixswitch` selects the daily profile because the LocalHostName stays `basnijholt-macbook-pro-m5`.
 The managed login agent selects the native helper only for the primary user and still opens BetterDisplay once for secondary users.
 The app and everyone's own login items are untouched by the profile.
 All hosts default to their original provider.
