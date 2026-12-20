@@ -49,7 +49,32 @@ Ensure no old handoff commands can still run and independently confirm the sessi
 With a separate access path, restore the Dell as the usable main before turning off BetterDisplay's `Headless` display.
 Only retire `~/Library/Application Support/tamper-lock-pending` after verifying the recovered layout and lock; the current guard does not read or clear that marker.
 
-## Dedicated headless Macs (M1 and M2)
+## Headless display (M1, M2 and personal M5 headless profile)
+
+The native `virtual-display` helper holds an independent 2560 × 1440 desktop with a 5120 × 2880 backing mode at 60 Hz while the primary user's Aqua console is logged in.
+It does not create a login session or change sleep, FileVault, Screen Sharing, Input Monitoring, or lock settings.
+The always-on profiles retain their existing power settings, and Screen Sharing must already be available for remote desktop use.
+
+Try it under supervision on the M1 first, then the M2, then the personal M5 with its headless profile, with a separate access path and local recovery available.
+Build just the executable with `nix build --no-link --print-out-paths .#darwinConfigurations.<profile>.config.system.build.virtualDisplay` from this directory, using the exact flake profile name in [`flake.nix`](flake.nix).
+From Terminal in the active Aqua console, run `<store-path>/bin/virtual-display inspect` and note the one awake, nonmirrored `main` display's numeric ID; `inspect` exits nonzero if there is no verified `Nix 5K` display yet.
+Run `<store-path>/bin/virtual-display trial <main-id>` there to add a temporary extension without replacing the current main, including a main already supplied by BetterDisplay.
+The trial releases its display after about 12 seconds, verifies that only the original main remains unchanged, and has a 20-second hard process deadline.
+Do not migrate if the trial fails or disturbs the existing desktop, even briefly.
+
+For a supervised migration, stop BetterDisplay and any of its own automatic starts for that console before handing ownership over; do not uninstall it.
+Set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` settings in [`flake.nix`](flake.nix), then use that profile for the next generation.
+This replaces the profile's BetterDisplay login entry, not the app or anyone's own login items, and the native agent exits without making a display for secondary users.
+All hosts default to their original provider.
+The native `hold <primary-user>` agent refuses to start if any display is already online, since another provider cannot reliably be distinguished from a physical display.
+First verify login and Screen Sharing with the virtual desktop as the sole output, then verify remote interaction, owner loss, throttled restart, and rollback while supervised.
+`inspect` reports the display ID and mode, and `log show --last 10m --process virtual-display` shows startup and verifier diagnostics.
+If anything fails, return to the previous known-good nix-darwin generation under supervision and restore BetterDisplay's working start path; its app remains installed for rollback.
+
+The helper depends on private macOS display APIs that can change or disappear, and a synthetic mode check does not establish real WindowServer, Screen Sharing, closed-lid, or post-login behavior.
+Do not use this as a daily panel-standby feature or as a way to disconnect the last physical output.
+
+### Dedicated headless Homebrew setup
 
 The M1 and M2 share the lean Homebrew configuration in [`headless-dev.nix`](headless-dev.nix).
 BetterDisplay is managed manually on the M1; the M2 declares BetterDisplay and MindRoom Chat as casks.

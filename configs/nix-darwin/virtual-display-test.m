@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: MIT
+#define main virtualDisplayMain
+#include "virtual-display.m"
+#undef main
+#include <assert.h>
+
+int main(int argc, char **argv) {
+    // Exercise the same fresh exec with a missing handshake; it stops before any display query.
+    if (argc > 1) return virtualDisplayMain(argc, argv);
+    Display owned = {17, vendor, model, serial, CGRectMake(0, 0, 2560, 1440),
+                     2560, 1440, 5120, 2880, 60, true, false, true};
+    assert(ready(owned));
+    Display bad[] = {owned, owned, owned, owned, owned, owned, owned, owned, owned};
+    bad[0].serial++;
+    bad[1].mirrored = true;
+    bad[2].awake = false;
+    bad[3].usable = false;
+    bad[4].width = 5120;
+    bad[5].pixelsHigh = 1440;
+    bad[6].hz = 59.94;
+    bad[7].bounds.size.width = 5120;
+    bad[8].hz = 0;
+    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++) assert(!ready(bad[i]));
+
+    Display old = {9, 1, 2, 3, CGRectMake(0, 0, 1920, 1080),
+                   1920, 1080, 3840, 2160, 60, true, false, true};
+    Layout empty = {0};
+    Layout prior = {{old}, 1, old.id};
+    Layout headless = {{owned}, 1, owned.id};
+    Goal hold = {.owned = owned.id};
+    assert(canStart(empty, 0));
+    assert(!canStart(prior, 0));  // Don't try to classify another provider as physical.
+    assert(!canStart(headless, owned.id));
+    assert(!canStart(empty, old.id));
+    assert(!canStart(prior, old.id + 1));
+    assert(canStart(prior, old.id));
+    prior.screens[0].awake = false;
+    assert(!canStart(prior, old.id));
+    prior.screens[0] = old;
+    prior.screens[0].mirrored = true;
+    assert(!canStart(prior, old.id));
+    prior.screens[0] = old;
+
+    assert(check(hold, empty, false, false, false) == Waiting);
+    assert(check(hold, empty, false, false, true) == Failed);
+    assert(check(hold, headless, false, false, false) == Ready);
+    assert(check(hold, headless, false, false, true) == Failed);
+    assert(check(hold, empty, true, false, false) == Failed);
+    assert(check(hold, empty, true, true, false) == Failed);
+    headless.screens[0].id++;
+    assert(check(hold, headless, true, false, false) == Failed);
+    headless.screens[0] = owned;
+    headless.primary = 0;
+    assert(check(hold, headless, true, false, false) == Failed);
+    headless.primary = owned.id;
+    headless.screens[1] = owned;
+    headless.screens[1].id++;
+    headless.count++;
+    assert(check(hold, headless, true, false, false) == Failed);
+
+    Goal trial = {owned.id, old};
+    Layout extended = {{old, owned}, 2, old.id};
+    assert(check(trial, extended, false, false, false) == Waiting); // Overlap.
+    extended.screens[1].bounds.origin.x = 1920;
+    assert(check(trial, extended, false, false, false) == Ready);
+    extended.primary = owned.id;
+    assert(check(trial, extended, true, false, false) == Failed);
+    extended.primary = old.id;
+    extended.screens[0].pixelsWide = 1920;
+    assert(check(trial, extended, true, false, false) == Failed);
+    extended.screens[0] = old;
+    extended.screens[0].mirrored = true;
+    assert(check(trial, extended, true, false, false) == Failed);
+    extended.screens[0] = old;
+    assert(check(trial, extended, true, true, false) == Waiting);
+    assert(check(trial, extended, true, true, true) == Failed);
+    assert(check(trial, prior, true, true, false) == Done);
+    assert(check(trial, prior, false, true, false) == Failed);
+
+    assert(virtualDisplayMain(1, (char *[]){"virtual-display", NULL}) == 2);
+    assert(virtualDisplayMain(2, (char *[]){"virtual-display", "unknown", NULL}) == 2);
+    assert(virtualDisplayMain(3, (char *[]){"virtual-display", "trial", "-1", NULL}) == 2);
+    assert(virtualDisplayMain(3, (char *[]){"virtual-display", "trial", "4294967296", NULL}) == 2);
+    assert(virtualDisplayMain(4, (char *[]){"virtual-display", "hold", "user", "extra", NULL}) == 2);
+
+    int channel[2], status;
+    assert(pipe(channel) == 0);
+    pid_t child = verifier(channel[0], channel[1]);
+    assert(child > 0);
+    close(channel[0]);
+    close(channel[1]);
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 1);
+
+    // A wedged handshake cannot leave an apparently healthy verifier.
+    assert(pipe(channel) == 0);
+    child = verifier(channel[0], channel[1]);
+    assert(child > 0);
+    close(channel[0]);
+    assert(waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM);
+    close(channel[1]);
+    puts("synthetic virtual-display checks passed");
+}
