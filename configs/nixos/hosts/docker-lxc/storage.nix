@@ -27,18 +27,10 @@ in
     systemd.services.docker = {
       path = [ pkgs.util-linux pkgs.gawk ];
       preStart = ''
-        check_mount() {
-          local id source type vfs fs
-          read -r id source type vfs fs <<< "$(findmnt --nocanonicalize -rn -M "$1" -o ID,SOURCE,FSTYPE,VFS-OPTIONS,FS-OPTIONS)"
-          # A mount over the parent can hide an otherwise valid mountinfo entry.
-          [[ ! -L "$1" && "$source $type" == "$2 zfs" && ,$vfs, == *,rw,* && ,$fs, == *,rw,* &&
-             "$id" == "$(awk '$1 == "mnt_id:" { print $2 }' /proc/self/fdinfo/3 3<"$1")" ]] ||
-            { echo "Docker needs visible writable ZFS mount $2 at $1" >&2; exit 1; }
-        }
-        check_mount /var/lib/docker ssd/scratch/docker
-        check_mount /var/lib/docker/volumes ssd/docker/volumes
-        db=/var/lib/docker/volumes/metadata.db
-        [[ ! -L "$db" && -f "$db" && -s "$db" ]] || { echo "Missing Docker volume metadata: $db" >&2; exit 1; }
+        source ${./storage-checks.sh}
+        require_zfs_mount /var/lib/docker ssd/scratch/docker rw
+        require_zfs_mount /var/lib/docker/volumes ssd/docker/volumes rw
+        require_docker_metadata /var/lib/docker/volumes
       '';
     };
   };

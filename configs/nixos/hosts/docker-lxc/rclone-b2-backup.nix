@@ -5,39 +5,38 @@
 # Check logs: journalctl -u rclone-b2-backup -f
 { config, lib, pkgs, ... }:
 
+let
+  split = config.local.dockerStorageSplit;
+  rcloneConfig = "/home/basnijholt/.config/rclone/rclone.conf";
+  rcloneOptions = ''
+    --config ${rcloneConfig} \
+      --verbose \
+      --stats 1m \
+      --stats-one-line \
+      --transfers 4 \
+      --fast-list'';
+in
 {
   systemd.services.rclone-b2-backup = {
     description = "Rclone backup to Backblaze B2 (encrypted)";
-    unitConfig.ConditionPathExists = "/home/basnijholt/.config/rclone/rclone.conf";
-    path = [ pkgs.rclone ];
+    unitConfig.ConditionPathExists = rcloneConfig;
+    path = [ pkgs.rclone ] ++ lib.optionals split [ pkgs.util-linux pkgs.gawk ];
     script = ''
       # Intentionally sync from the NAS backup mirror, not the live mounts
       # (/opt/stacks and /mnt/data). The live Docker trees change while rclone
       # scans/uploads them; the replicated mirror is the stable source for B2.
       rclone sync /mnt/tank/backups/ssd/docker/stacks b2-encrypted:/stacks \
-        --config /home/basnijholt/.config/rclone/rclone.conf \
-        --verbose \
-        --stats 1m \
-        --stats-one-line \
-        --transfers 4 \
-        --fast-list
+        ${rcloneOptions}
 
       rclone sync /mnt/tank/backups/ssd/docker/data b2-encrypted:/data \
-        --config /home/basnijholt/.config/rclone/rclone.conf \
-        --verbose \
-        --stats 1m \
-        --stats-one-line \
-        --transfers 4 \
-        --fast-list
-    '' + lib.optionalString config.local.dockerStorageSplit ''
+        ${rcloneOptions}
+    '' + lib.optionalString split ''
+      source ${./storage-checks.sh}
       mirror=/mnt/tank/backups/ssd/docker/volumes
-      read -r id source type vfs fs <<< "$(${pkgs.util-linux}/bin/findmnt --nocanonicalize -rn -M "$mirror" -o ID,SOURCE,FSTYPE,VFS-OPTIONS,FS-OPTIONS)"
-      db=$mirror/metadata.db
-      [[ ! -L "$mirror" && "$source $type" == "tank/backups/ssd/docker/volumes zfs" && ,$vfs,$fs, == *,ro,* &&
-         "$id" == "$(${pkgs.gawk}/bin/awk '$1 == "mnt_id:" { print $2 }' /proc/self/fdinfo/3 3<"$mirror")" &&
-         ! -L "$db" && -f "$db" && -s "$db" ]] || { echo "Missing safe Docker volume mirror: $mirror" >&2; exit 1; }
+      require_zfs_mount "$mirror" tank/backups/ssd/docker/volumes ro
+      require_docker_metadata "$mirror"
       rclone sync "$mirror" b2-encrypted:/volumes --links --exclude '/backingFsBlockDev' \
-        --config /home/basnijholt/.config/rclone/rclone.conf --verbose --stats 1m --stats-one-line --transfers 4 --fast-list
+        ${rcloneOptions}
     '';
     postStart = ''
       ${pkgs.coreutils}/bin/date +%s > /var/lib/rclone-b2-backup/last-success-epoch
