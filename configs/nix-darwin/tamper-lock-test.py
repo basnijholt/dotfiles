@@ -2,6 +2,7 @@ import importlib.util
 import plistlib
 import subprocess
 import sys
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -357,10 +358,14 @@ class PhysicalIdleTests(unittest.TestCase):
 
 
 class HIDTests(unittest.TestCase):
+    docked = tamper_lock.HardwareState(False, True, True, external_displays=frozenset({101}))
+    undocked = replace(docked, external_displays=frozenset())
+
     def setUp(self):
         self.api = self.enterContext(patch.object(tamper_lock.ctypes, "CDLL")).return_value
         self.enterContext(patch.object(tamper_lock.ctypes.c_void_p, "in_dll"))
-        self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
+        self.console = self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
+        self.enterContext(patch.object(tamper_lock, "read_hardware_state", side_effect=AssertionError("unstubbed probe")))
         self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=1000))
         self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
         self.api.IOHIDCheckAccess.return_value = self.api.IOHIDManagerOpen.return_value = 0
@@ -386,6 +391,107 @@ class HIDTests(unittest.TestCase):
         callback = self.api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
         callback(None, result, None, 1)
 
+    def hardware_flow(self, flow, read, *, dry_run=False):
+        workers = []
+        start = threading.Thread.start
+
+        def track(worker):
+            workers.append(worker)
+            start(worker)
+
+        steps = flow(workers)
+        self.api.CFRunLoopRunInMode.side_effect = lambda *_: next(steps, 1)
+        with (
+            patch.object(threading.Thread, "start", track),
+            patch.object(tamper_lock, "read_hardware_state", side_effect=read),
+        ):
+            tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=dry_run))
+        return workers
+
+    def finish_sample(self, workers, count):
+        self.assertEqual(len(workers), count)
+        workers[-1].join(timeout=5)
+        self.assertFalse(workers[-1].is_alive())
+
+    def test_hardware_return_requires_fresh_unlocked_idle(self):
+        def flow(workers):
+            for now in (1599, 1600):
+                self.assertFalse(workers)
+                self.clock.return_value = now
+                yield 3
+            for count, now in ((1, 1601), (2, 1602), (3, 1605)):
+                self.finish_sample(workers, count)
+                self.lock.assert_not_called()  # Already docked, including when the lid probe recovers.
+                self.clock.return_value = now
+                yield 3
+            self.finish_sample(workers, 4)  # The delayed detachment did not trigger a lock.
+            for locked, now in ((None, 1606), (True, 1700), (False, 2000), (False, 2599), (False, 2600)):
+                self.assertEqual(len(workers), 4)
+                self.lock.assert_not_called()
+                self.console.return_value, self.clock.return_value = locked, now
+                yield 3
+            for count in (5, 6, 7):
+                self.finish_sample(workers, count)
+                self.lock.assert_not_called()  # Fresh baseline; an unreadable display probe is not removal.
+                self.clock.return_value += 1
+                yield 3
+            self.emit(7)
+
+        for dry_run in (False, True):
+            with self.subTest(dry_run=dry_run):
+                self.clock.return_value = 1000
+                self.lock.reset_mock()
+                before, after = (self.undocked, self.docked) if dry_run else (self.docked, self.undocked)
+                samples = iter((
+                    replace(self.docked, lid_closed=None), self.docked, self.undocked, self.undocked,
+                    before, replace(before, external_displays=None), after,
+                ))
+                with self.assertLogs(level="INFO") as log:
+                    self.hardware_flow(flow, lambda: next(samples), dry_run=dry_run)
+                action = "Would lock: external display attached" if dry_run else "Locking: external display detached"
+                self.assertEqual([record.getMessage() for record in log.records if record.levelname == "INFO"], [action])
+                self.assertEqual(self.lock.call_count, int(not dry_run))
+
+    def test_slow_sample_does_not_block_input_or_act_after_stop(self):
+        gate = threading.Event()
+        samples = iter((self.docked, self.undocked, self.docked, self.undocked))
+
+        def read():
+            sample = next(samples)
+            if sample == self.undocked:
+                gate.wait(timeout=5)
+            return sample
+
+        def flow(workers):
+            self.clock.return_value = 1600
+            yield 3
+            self.finish_sample(workers, 1)
+            self.clock.return_value = 1601
+            yield 3
+            self.emit(7)
+            self.lock.assert_called_once_with()
+            self.clock.return_value = 2201
+            yield 3
+            gate.set()
+            self.finish_sample(workers, 2)
+            gate.clear()
+            self.clock.return_value = 2202
+            yield 3
+            self.finish_sample(workers, 3)
+            self.clock.return_value = 2203
+            yield 3
+
+        try:
+            with self.assertLogs(level="WARNING"):
+                workers = self.hardware_flow(flow, read)
+            self.api.IOHIDManagerClose.assert_called_once()
+            self.assertEqual(len(workers), 4)
+            self.assertTrue(workers[-1].is_alive())  # Stop did not wait on the reader.
+        finally:
+            gate.set()
+        self.finish_sample(workers, 4)
+        self.lock.assert_called_once_with()
+
     def test_no_input_monitoring_access_never_opens_manager(self):
         self.api.IOHIDCheckAccess.return_value = 1
         with self.assertLogs(level="WARNING") as log:
@@ -402,6 +508,7 @@ class HIDTests(unittest.TestCase):
             self.run_monitor()
         self.assertEqual(len(log.output), 1)
         self.assertIn("could not open physical HID devices (0xe00002c5)", log.output[0])
+        self.console.assert_not_called()
         self.api.CFRunLoopRunInMode.assert_not_called()
 
     def test_matches_only_physical_keyboards_and_mice_without_seizing(self):
