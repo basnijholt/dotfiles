@@ -1,4 +1,4 @@
-"""Lock on headless hardware changes or, in physical-idle mode, on resumed input."""
+"""Lock on headless hardware changes or on input or hardware changes after physical idle."""
 
 import argparse
 import ctypes
@@ -10,12 +10,13 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
+from threading import Thread
 from xml.parsers.expat import ExpatError
 
-ATTACHMENT_REASONS = {
-    "external_displays": "external display attached",
-    "external_inputs": "external keyboard or mouse attached",
-    "thunderbolt_docks": "Thunderbolt dock attached",
+ATTACHMENT_LABELS = {
+    "external_displays": "external display",
+    "external_inputs": "external keyboard or mouse",
+    "thunderbolt_docks": "Thunderbolt dock",
 }
 
 
@@ -105,27 +106,35 @@ def read_hardware_state() -> HardwareState:
     )
 
 
-def evaluate_transition(prev: HardwareState | None, curr: HardwareState) -> tuple[HardwareState, str | None]:
+def evaluate_transition(
+    prev: HardwareState | None, curr: HardwareState, *, startup_attachments: bool = True,
+) -> tuple[HardwareState, str | None]:
     state = curr if prev is None else replace(
         prev, **{key: value for key, value in vars(curr).items() if value is not None},
     )
     attachment_reason = state.pending_attachment
-    startup_reason = state.pending_startup_attachment
-    for key, reason in ATTACHMENT_REASONS.items():
+    startup_reason = state.pending_startup_attachment if startup_attachments else None
+    detachment_reason = None
+    for key, label in ATTACHMENT_LABELS.items():
         before = getattr(prev, key, None)
         after = getattr(curr, key)
-        if not after:
+        if after is None:
             continue
         if before is None:
-            startup_reason = startup_reason or reason
+            if startup_attachments and after:
+                startup_reason = startup_reason or f"{label} attached"
         elif after - before:
-            attachment_reason = attachment_reason or reason
-    # First observations need a closed lid; later additions do not.
+            attachment_reason = attachment_reason or f"{label} attached"
+        elif before - after:
+            detachment_reason = detachment_reason or f"{label} detached"
+    # Prefer additions to detachments in the same sample.
+    attachment_reason = attachment_reason or detachment_reason
+    # First observations need a closed lid; later changes do not.
     if state.lid_closed is True:
         attachment_reason = attachment_reason or startup_reason
     if state.lid_closed is not None or curr.screen_locked is True or attachment_reason is not None:
         startup_reason = None
-    # Remember additions across an unknown console state until we can decide whether to lock.
+    # Remember changes across an unknown console state until we can decide whether to lock.
     state = replace(
         state,
         pending_attachment=attachment_reason if curr.screen_locked is None else None,
@@ -161,17 +170,33 @@ def read_screen_locked() -> bool | None:
     return parse_screen_locked(read_ioreg("-n", "Root"))
 
 
+class HardwareSample(Thread):
+    """One read-only sample; the HID loop owns the baseline and all lock decisions."""
+
+    def __init__(self, epoch: int, started: float) -> None:
+        super().__init__(daemon=True)
+        self.epoch = epoch
+        self.started = started
+        self.state: HardwareState | None = None
+
+    def run(self) -> None:
+        self.state = read_hardware_state()
+
+
 class PhysicalIdle:
     def __init__(self, seconds: int, *, dry_run: bool) -> None:
         self.seconds = seconds
         self.dry_run = dry_run
         self.last_input = time.monotonic()
         self.was_locked = False
+        self.hardware_epoch = 0
+        self.hardware: HardwareState | None = None
+        self.sample: HardwareSample | None = None
 
-    def check_console(self) -> bool:
+    def check_console(self) -> bool | None:
         locked = read_screen_locked()
         if locked is None:
-            return False
+            return None
         was_locked, self.was_locked = self.was_locked, locked
         if was_locked and not locked:
             # Authentication (including Touch ID) may not deliver a HID value.
@@ -182,10 +207,51 @@ class PhysicalIdle:
         now = time.monotonic()
         elapsed = now - self.last_input
         self.last_input = now  # Consume the idle interval before checking or locking.
+        self.invalidate_hardware()
         if elapsed >= self.seconds and self.check_console():
-            logging.info("%s: physical input resumed after idle", "Would lock" if self.dry_run else "Locking")
-            if not self.dry_run:
-                lock_screen()
+            self.request_lock("physical input resumed after idle")
+
+    def invalidate_hardware(self, *, keep_baseline: bool = False) -> None:
+        self.hardware_epoch += 1
+        if not keep_baseline:
+            self.hardware = None
+
+    def poll_hardware(self) -> None:
+        unlocked = self.check_console()  # Keep noticing native lock/unlock without HID input.
+        now = time.monotonic()
+        eligible = unlocked is True and now - self.last_input >= self.seconds
+        if not eligible:
+            # An unreadable console pauses polling and retires the sweep, but is not a lock.
+            self.invalidate_hardware(keep_baseline=unlocked is None)
+        if self.sample is not None:
+            if self.sample.is_alive():
+                return  # Keep at most one read in flight, even if its epoch has ended.
+            sample, self.sample = self.sample, None
+            curr = sample.state
+            if curr is not None and curr.screen_locked is True:
+                # A real lock observation breaks continuity even if the sweep ran long.
+                self.was_locked = True
+                self.invalidate_hardware()
+                return
+            # Ignore a late or unverified sweep without losing the loop's established baseline.
+            if (
+                sample.epoch == self.hardware_epoch and now - sample.started <= 2.0
+                and curr is not None and curr.screen_locked is False
+            ):
+                self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
+                if reason:
+                    self.last_input = now  # Consume this interval before any returning input.
+                    self.invalidate_hardware()
+                    self.request_lock(reason)
+                    return
+        if eligible:
+            self.sample = HardwareSample(self.hardware_epoch, now)
+            self.sample.start()
+
+    def request_lock(self, reason: str) -> None:
+        logging.info("%s: %s", "Would lock" if self.dry_run else "Locking", reason)
+        if not self.dry_run:
+            lock_screen()
 
 
 def bind(library, name, restype, *argtypes):
@@ -267,8 +333,9 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
             if open_result:
                 raise RuntimeError(f"could not open physical HID devices ({uint(open_result).value:#010x})")
             cleanup.callback(close, manager, 0)
+            cleanup.callback(idle.invalidate_hardware)  # No join: pending reads cannot act on their own.
             while True:
-                idle.check_console()  # Notice native lock/unlock even without any input values.
+                idle.poll_hardware()
                 if run(mode, 1.0, False) != 3:  # kCFRunLoopRunTimedOut
                     raise RuntimeError("HID run loop stopped")
     except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
@@ -279,7 +346,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="read and log state once without locking")
     parser.add_argument("--dry-run", action="store_true", help="log state and triggers without locking")
-    parser.add_argument("--physical-idle-seconds", type=int, help="lock on physical input after this much idle time")
+    parser.add_argument(
+        "--physical-idle-seconds", type=int, help="lock on physical input or hardware changes after this much idle time",
+    )
     args = parser.parse_args()
     observe_only = args.once or args.dry_run
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -299,7 +368,7 @@ def main() -> None:
         prev, reason = evaluate_transition(prev, curr)
         if observe_only:
             counts = {}
-            for key in ATTACHMENT_REASONS:
+            for key in ATTACHMENT_LABELS:
                 devices = getattr(curr, key)
                 counts[key] = None if devices is None else len(devices)
             logging.info("%s attachment_counts=%s", curr, counts)

@@ -2,10 +2,11 @@ import importlib.util
 import plistlib
 import subprocess
 import sys
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SPEC = importlib.util.spec_from_file_location("tamper_lock", Path(__file__).with_name("tamper-lock.py"))
 assert SPEC and SPEC.loader
@@ -112,35 +113,45 @@ class AttachmentTests(unittest.TestCase):
 
         def ioreg(argv, **_kwargs):
             data = plists.get(argv[-4], [])
+            if isinstance(data, subprocess.SubprocessError):
+                raise data
             return data if isinstance(data, bytes) else plistlib.dumps(data)
 
         with patch("subprocess.check_output", side_effect=ioreg):
             return tamper_lock.read_hardware_state()
 
-    def test_physical_attachment_edges(self):
-        empty = self.sample()
+    def test_physical_hardware_edges(self):
+        empty = self.sample(closed=False)
         mouse = dict(self.keyboard, Transport="Bluetooth", PrimaryUsage=2)
         composite = {
             "Transport": "Bluetooth Low Energy", "PrimaryUsagePage": 12, "PrimaryUsage": 1,
             "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 6}], "IORegistryEntryID": 103,
         }
-        for probe, device, reason in (
-            ("DCPAVServiceProxy", self.display, "external display attached"),
-            ("IOHIDInterface", self.keyboard, "external keyboard or mouse attached"),
-            ("IOHIDInterface", mouse, "external keyboard or mouse attached"),
-            ("IOHIDInterface", composite, "external keyboard or mouse attached"),
-            ("IOHIDInterface", dict(composite, Transport="BluetoothLowEnergy"), "external keyboard or mouse attached"),
-            ("IOThunderboltSwitch", {"Route String": 1, "IORegistryEntryID": 104}, "Thunderbolt dock attached"),
+        for probe, device, label in (
+            ("DCPAVServiceProxy", self.display, "external display"),
+            ("IOHIDInterface", self.keyboard, "external keyboard or mouse"),
+            ("IOHIDInterface", mouse, "external keyboard or mouse"),
+            ("IOHIDInterface", composite, "external keyboard or mouse"),
+            ("IOHIDInterface", dict(composite, Transport="BluetoothLowEnergy"), "external keyboard or mouse"),
+            ("IOThunderboltSwitch", {"Route String": 1, "IORegistryEntryID": 104}, "Thunderbolt dock"),
         ):
             with self.subTest(probe=probe, device=device):
-                attached = self.sample(**{probe: [device]})
-                self.assertEqual(self.evaluate(empty, attached), (attached, reason))
+                attached = self.sample(closed=False, **{probe: [device]})
+                replacement = dict(device, IORegistryEntryID=105)
+                second = self.sample(closed=False, **{probe: [device, replacement]})
+                swapped = self.sample(closed=False, **{probe: [replacement]})
+                self.assertEqual(self.evaluate(empty, attached), (attached, f"{label} attached"))
                 self.assertEqual(self.evaluate(attached, attached), (attached, None))
-                second = self.sample(**{probe: [device, dict(device, IORegistryEntryID=105)]})
-                self.assertEqual(self.evaluate(attached, second), (second, reason))
-                detached, trigger = self.evaluate(second, empty)
-                self.assertEqual((detached, trigger), (empty, None))
-                self.assertEqual(self.evaluate(detached, attached), (attached, reason))
+                self.assertEqual(self.evaluate(attached, second), (second, f"{label} attached"))
+                self.assertEqual(self.evaluate(attached, swapped), (swapped, f"{label} attached"))
+                self.assertEqual(self.evaluate(second, attached), (attached, f"{label} detached"))
+                self.assertEqual(self.evaluate(attached, empty), (empty, f"{label} detached"))
+                self.assertEqual(self.evaluate(empty, empty), (empty, None))
+
+    def test_addition_takes_precedence_over_detachment(self):
+        display = self.sample(DCPAVServiceProxy=[self.display])
+        keyboard = self.sample(IOHIDInterface=[self.keyboard])
+        self.assertEqual(self.evaluate(display, keyboard), (keyboard, "external keyboard or mouse attached"))
 
     def test_ignores_embedded_displays_nonphysical_hid_and_host_switches(self):
         ignored = self.sample(
@@ -159,31 +170,42 @@ class AttachmentTests(unittest.TestCase):
         self.assertEqual(self.evaluate(None, ignored), (empty, None))
 
     def test_missing_probe_does_not_hide_other_additions_or_reset_tracking(self):
+        empty = self.sample()
         initial = self.sample(DCPAVServiceProxy=[self.display])
         attached = self.sample(DCPAVServiceProxy=[self.display], IOHIDInterface=[self.keyboard])
-        for unavailable in (b"invalid plist", {"Location": "External"}, [{"Location": "External"}]):
+        detached = self.sample(IOHIDInterface=[self.keyboard])
+        for unavailable in (
+            b"invalid plist", {"Location": "External"}, [{"Location": "External"}],
+            subprocess.CalledProcessError(1, "ioreg"),
+        ):
             with self.subTest(unavailable=unavailable):
                 partial = self.sample(DCPAVServiceProxy=unavailable, IOHIDInterface=[self.keyboard])
+                first = self.sample(DCPAVServiceProxy=unavailable)
+                self.assertEqual(self.evaluate(first, empty), (empty, None))
                 self.assertEqual(self.evaluate(initial, partial), (attached, "external keyboard or mouse attached"))
-                self.assertEqual(self.evaluate(attached, partial), (attached, None))
+                tracked, reason = self.evaluate(attached, partial)
+                self.assertEqual((tracked, reason), (attached, None))
+                self.assertEqual(self.evaluate(tracked, detached), (detached, "external display detached"))
 
-    def test_unknown_console_defers_addition_even_if_device_is_gone_at_next_sample(self):
-        empty = self.sample()
-        unknown = self.sample(locked=None, DCPAVServiceProxy=[self.display])
-        tracked, reason = self.evaluate(empty, unknown)
-        self.assertIsNone(reason)
-        tracked, reason = self.evaluate(tracked, self.sample(locked=None))
-        self.assertIsNone(reason)
-        self.assertEqual(self.evaluate(tracked, empty), (empty, "external display attached"))
-        locked, reason = self.evaluate(tracked, self.sample(locked=True))
-        self.assertIsNone(reason)
-        self.assertEqual(self.evaluate(locked, empty), (empty, None))
+    def test_hardware_changes_defer_for_unknown_console_and_clear_on_lock(self):
+        present = [self.display]
+        for before, after, action in (([], present, "attached"), (present, [], "detached")):
+            with self.subTest(action=action):
+                initial = self.sample(DCPAVServiceProxy=before)
+                changed = self.sample(DCPAVServiceProxy=after)
+                unknown = replace(changed, screen_locked=None)
+                tracked, reason = self.evaluate(initial, unknown)
+                self.assertIsNone(reason)
 
-    def test_attachment_while_locked_does_not_relock_on_unlock(self):
-        unlocked = self.sample(DCPAVServiceProxy=[self.display])
-        locked = replace(unlocked, screen_locked=True)
-        self.assertEqual(self.evaluate(self.sample(), locked), (locked, None))
-        self.assertEqual(self.evaluate(locked, unlocked), (unlocked, None))
+                locked = replace(changed, screen_locked=True)
+                for prev in (initial, tracked):
+                    self.assertEqual(self.evaluate(prev, locked), (locked, None))
+                self.assertEqual(self.evaluate(locked, unknown), (locked, None))
+                self.assertEqual(self.evaluate(locked, changed), (changed, None))
+
+                tracked, reason = self.evaluate(tracked, replace(initial, screen_locked=None))
+                self.assertIsNone(reason)
+                self.assertEqual(self.evaluate(tracked, initial), (initial, f"external display {action}"))
 
     def test_startup_locks_once_only_if_closed_and_unlocked(self):
         attached = self.sample(DCPAVServiceProxy=[self.display])
@@ -247,11 +269,29 @@ class AttachmentTests(unittest.TestCase):
 
 
 class PhysicalIdleTests(unittest.TestCase):
+    docked = tamper_lock.HardwareState(False, True, True, external_displays=frozenset({101}))
+    undocked = replace(docked, external_displays=frozenset())
+
     def setUp(self):
         self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=1000))
         self.console = self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
         self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
         self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
+        self.samples = self.enterContext(patch.object(tamper_lock, "HardwareSample", side_effect=self.manual_sample))
+
+    @staticmethod
+    def manual_sample(epoch, started):
+        sample = Mock(epoch=epoch, started=started, state=None)
+        sample.is_alive.return_value = True
+        return sample
+
+    def poll_at(self, now, completed=None, *, locked=False):
+        if completed is not None:
+            self.idle.sample.state = completed
+            self.idle.sample.is_alive.return_value = False
+        self.clock.return_value = now
+        self.console.return_value = locked
+        self.idle.poll_hardware()
 
     def input_at(self, now):
         self.clock.return_value = now
@@ -334,12 +374,79 @@ class PhysicalIdleTests(unittest.TestCase):
         cdll.assert_not_called()
         self.lock.assert_not_called()
 
+    def test_hardware_starts_at_idle_and_uses_existing_dock_as_baseline(self):
+        self.poll_at(1599)
+        self.samples.assert_not_called()
+        self.poll_at(1600)
+        self.poll_at(1601, replace(self.docked, lid_closed=None))
+        self.poll_at(1602, self.docked)
+        self.poll_at(1603, replace(self.docked, external_displays=None))
+        self.lock.assert_not_called()  # Neither lid recovery nor a failed device probe is an edge.
+        self.poll_at(1604, self.undocked)
+        self.lock.assert_called_once_with()
+        self.input_at(1604)
+        self.lock.assert_called_once_with()
+
+    def test_hardware_dry_run_reports_attachment(self):
+        self.idle.dry_run = True
+        self.poll_at(1600)
+        self.poll_at(1601, self.undocked)
+        with self.assertLogs(level="INFO") as log:
+            self.poll_at(1602, self.docked)
+        self.assertIn("Would lock: external display attached", log.output[0])
+        self.lock.assert_not_called()
+
+    def test_slow_unrelated_probe_does_not_hide_persistent_ac_loss(self):
+        powered = replace(self.docked, thunderbolt_docks=frozenset({102}))
+        unplugged = replace(powered, ac_connected=False)
+        self.poll_at(1600)
+        self.poll_at(1601, powered)
+        self.poll_at(1607, replace(unplugged, thunderbolt_docks=None))  # Unrelated probe timeout.
+        self.lock.assert_not_called()
+        with self.assertLogs(level="INFO") as log:
+            self.poll_at(1608, unplugged)
+        self.assertIn("Locking: AC power disconnected", log.output[0])
+        self.lock.assert_called_once_with()
+
+    def test_unreadable_console_discards_sweep_but_not_baseline(self):
+        self.poll_at(1600)
+        self.poll_at(1601, self.docked)
+        self.poll_at(1602, locked=None)
+        self.assertEqual(self.samples.call_count, 2)
+        self.poll_at(1603, self.undocked)  # Started before the gap; do not act on it even after recovery.
+        self.lock.assert_not_called()
+        self.poll_at(1604, self.undocked)
+        self.lock.assert_called_once_with()
+
+    def test_hardware_waits_for_new_idle_after_native_unlock(self):
+        self.poll_at(1600)
+        self.poll_at(1601, self.docked)
+        self.poll_at(1602, self.undocked, locked=True)
+        self.poll_at(1700)
+        self.poll_at(2299)
+        self.assertEqual(self.samples.call_count, 2)
+        self.poll_at(2300)
+        self.poll_at(2301, self.undocked)
+        self.lock.assert_not_called()
+
+    def test_lock_seen_only_by_slow_worker_restarts_idle(self):
+        self.poll_at(1600)
+        self.poll_at(1601, self.docked)
+        self.poll_at(1607, replace(self.undocked, screen_locked=True))
+        self.poll_at(1608)  # First live unlocked check after the worker's lock observation.
+        self.poll_at(2207)
+        self.assertEqual(self.samples.call_count, 2)
+        self.poll_at(2208)
+        self.poll_at(2209, self.undocked)
+        self.lock.assert_not_called()
+
 
 class HIDTests(unittest.TestCase):
     def setUp(self):
         self.api = self.enterContext(patch.object(tamper_lock.ctypes, "CDLL")).return_value
         self.enterContext(patch.object(tamper_lock.ctypes.c_void_p, "in_dll"))
-        self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
+        self.console = self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
+        self.enterContext(patch.object(tamper_lock, "read_hardware_state", side_effect=AssertionError("unstubbed probe")))
         self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=1000))
         self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
         self.api.IOHIDCheckAccess.return_value = self.api.IOHIDManagerOpen.return_value = 0
@@ -365,6 +472,47 @@ class HIDTests(unittest.TestCase):
         callback = self.api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
         callback(None, result, None, 1)
 
+    def test_slow_sample_does_not_block_input_or_act_after_stop(self):
+        entered, release = threading.Event(), threading.Event()
+        worker = None
+
+        def read():
+            nonlocal worker
+            worker = threading.current_thread()
+            entered.set()
+            release.wait(timeout=5)
+            return PhysicalIdleTests.undocked
+
+        def arm():
+            self.clock.return_value = 1600
+            return 3
+
+        def input_while_reading():
+            self.assertTrue(entered.wait(timeout=5))
+            self.emit(7)
+            self.lock.assert_called_once_with()
+            self.clock.return_value = 2200  # Eligible again, but the former read still occupies the slot.
+            return 3
+
+        ticks = iter((arm, input_while_reading, lambda: 1))
+        self.api.CFRunLoopRunInMode.side_effect = lambda *_: next(ticks)()
+        try:
+            with (
+                patch.object(tamper_lock, "HardwareSample", wraps=tamper_lock.HardwareSample) as samples,
+                patch.object(tamper_lock, "read_hardware_state", side_effect=read),
+                self.assertLogs(level="WARNING"),
+            ):
+                self.run_monitor()
+            samples.assert_called_once()
+            self.api.IOHIDManagerClose.assert_called_once()
+            self.assertTrue(worker.is_alive())  # Stop did not wait on the reader.
+        finally:
+            release.set()
+            if worker is not None:
+                worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
+        self.lock.assert_called_once_with()
+
     def test_no_input_monitoring_access_never_opens_manager(self):
         self.api.IOHIDCheckAccess.return_value = 1
         with self.assertLogs(level="WARNING") as log:
@@ -381,6 +529,7 @@ class HIDTests(unittest.TestCase):
             self.run_monitor()
         self.assertEqual(len(log.output), 1)
         self.assertIn("could not open physical HID devices (0xe00002c5)", log.output[0])
+        self.console.assert_not_called()
         self.api.CFRunLoopRunInMode.assert_not_called()
 
     def test_matches_only_physical_keyboards_and_mice_without_seizing(self):
