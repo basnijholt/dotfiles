@@ -47,13 +47,14 @@ static void restoreNotes(int saved) {
     close(saved);
 }
 
-static void expectStage(Goal goal, Layout pair, Layout sole) {
+static void expectViews(Goal goal, const Layout *script, size_t count,
+                        const char *const *views, size_t viewCount) {
     int channel[2];
     assert(pipe(channel) == 0);
     ownerWriter = channel[1];
-    Layout script[] = {sole, pair, sole, sole, pair, {.error = kCGErrorFailure}, pair, pair};
-    memcpy(snapshots, script, sizeof(script));
-    snapshotCount = sizeof(script) / sizeof(*script);
+    assert(count <= sizeof(snapshots) / sizeof(*snapshots));
+    memcpy(snapshots, script, count * sizeof(*script));
+    snapshotCount = (unsigned)count;
     nextSnapshot = 0;
     int notes, saved = captureNotes(&notes);
     assert(write(ownerWriter, &goal, sizeof(goal)) == sizeof(goal));
@@ -63,14 +64,74 @@ static void expectStage(Goal goal, Layout pair, Layout sole) {
     assert(result == 0 && nextSnapshot == snapshotCount);
     FILE *log = fdopen(notes, "r");
     assert(log);
-    const char *views[] = {"unverified/degraded", "verified additive pair",
-                           "verified sole native main", "verified additive pair",
-                           "unverified/degraded", "verified additive pair"};
     char line[160];
-    for (size_t i = 0; i < sizeof(views) / sizeof(*views); i++)
+    for (size_t i = 0; i < viewCount; i++)
         assert(fgets(line, sizeof(line), log) && strstr(line, views[i]));
     assert(!fgets(line, sizeof(line), log) && feof(log));
     fclose(log);
+}
+
+static void expectStage(Goal goal, Layout pair, Layout sole) {
+    Layout script[] = {sole, pair, sole, sole, pair, {.error = kCGErrorFailure}, pair, pair};
+    const char *views[] = {"unverified/degraded", "verified additive pair",
+                           "verified sole native main", "verified additive pair",
+                           "unverified/degraded", "verified additive pair"};
+    expectViews(goal, script, sizeof(script) / sizeof(*script), views, sizeof(views) / sizeof(*views));
+}
+
+static Display migrationDisplay(void) {
+    return (Display){9, 0x0896, 0xceed, 1, CGRectMake(0, 0, 2560, 1440),
+                     2560, 1440, 5120, 2880, 60, true, false, false, true, false};
+}
+
+static bool testPin(CGDirectDisplayID id) { assert(id == 9); return true; }
+static bool noPin(CGDirectDisplayID id) { assert(id == 9); return false; }
+
+static void expectService(Layout sole, Layout panelMain, Layout nativeMain) {
+    Display original = migrationDisplay(), extension = sole.screens[0];
+    extension.bounds.origin.x = 2560;
+    Layout pair = {{original, extension}, 2, original.id, kCGErrorSuccess};
+    Layout sleeping = panelMain, overlap = nativeMain, changed = pair;
+    sleeping.screens[1].asleep = true;
+    assert(sleeping.screens[1].id == extension.id);
+    overlap.screens[1].bounds.origin.x++;
+    changed.screens[0].serial++;
+    // Prove both built-in-main and native-main panel pairs, including hold's sleep behavior.
+    Layout script[] = {pair, changed, sole, panelMain, sleeping, nativeMain, overlap, pair};
+    const char *views[] = {"verified additive pair", "unverified/degraded", "verified sole native main",
+                          "verified built-in pair", "native display asleep", "verified built-in pair", "unverified/degraded"};
+    Goal goal = {.owned = extension.id, .original = original, .mode = Serve};
+    expectViews(goal, script, sizeof(script) / sizeof(*script), views, sizeof(views) / sizeof(*views));
+}
+
+static void expectServiceRefusal(Layout native, Layout panel) {
+    CFUUIDRef uuid = CFUUIDGetConstantUUIDWithBytes(NULL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
+    CFStringRef pin = CFSTR("00000000-0000-0000-0000-000000000001");
+    assert(pinMatches(pin, uuid));
+    assert(!pinMatches(NULL, uuid) && !pinMatches(pin, NULL) && !pinMatches(kCFBooleanTrue, uuid));
+    assert(!pinMatches(CFSTR("00000000-0000-0000-0000-000000000002"), uuid));
+    assert(!pinMatches(CFSTR("00000000-0000-0000-0000-000000000001 "), uuid));
+
+    Display d = migrationDisplay();
+    Layout prior = {{d}, 1, d.id, kCGErrorSuccess};
+    assert(runOwner(0, Serve, 0, prior, noPin, NULL, NULL) == 1);
+    Layout bad[] = {prior, prior, prior, prior, prior, prior, prior, prior, prior, prior, prior,
+                    native, panel, {.error = kCGErrorFailure}};
+    bad[0].screens[0].vendor++;
+    bad[1].screens[0].model++;
+    bad[2].screens[0].serial = 0;
+    bad[3].screens[0].bounds.origin.x++;
+    bad[4].screens[0].asleep = true;
+    bad[5].screens[0].mirrored = true;
+    bad[6].screens[0].usable = false;
+    bad[7].screens[0].hz = 59.94;
+    bad[8].screens[0].pixelsWide--;
+    bad[9].primary++;
+    bad[10].screens[bad[10].count++] = panel.screens[0];
+    bad[12].screens[0].width = 0;
+    // Admission must precede the pin lookup for unsafe layouts, the verifier and the creator.
+    for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++)
+        assert(runOwner(0, Serve, 0, bad[i], NULL, NULL, NULL) == 1);
 }
 
 static void expectDegraded(Goal goal, Layout pair, Layout sole, Layout original) {
@@ -87,12 +148,14 @@ static void expectDegraded(Goal goal, Layout pair, Layout sole, Layout original)
     bad[7].screens[0].asleep = true;
     bad[8].screens[0].id++;
     for (size_t i = 0; i < sizeof(bad) / sizeof(*bad); i++)
-        assert(stageState(goal, bad[i], true) == StageDegraded);
+        assert(retainedState(goal, bad[i], Verified) == Degraded);
 }
 
 static enum { StopHealthy, LoseVerifier, FailSetup, BlockSetup } ownerCase;
 static bool displayReleased;
 static pid_t stageChild;
+static OwnerMode testMode;
+static CGDirectDisplayID expectedOriginal;
 
 @interface StageTestDisplay : NSObject
 @end
@@ -136,31 +199,36 @@ static pid_t stageVerifier(int reader, int writer) {
     ssize_t n = read(reader, &g, sizeof(g));
     if (n == 0 && ownerCase == FailSetup) _exit(0);
     if (n != sizeof(g) || ownerCase == FailSetup || ownerCase == BlockSetup ||
-        !g.staged || g.owned != 17 || g.original.id != 9 || g.original.builtin) _exit(2);
+        g.mode != testMode || g.owned != 17 || g.original.id != expectedOriginal || g.original.builtin) _exit(2);
     if (ownerCase == LoseVerifier) raise(SIGALRM);
     static const char received[] = "test: verifier received goal\n";
     (void)write(STDERR_FILENO, received, sizeof(received) - 1);
     _exit(read(reader, &g, 1) != 0);
 }
 
-static int testStageOwner(const char *scenario) {
+static int testRetainedOwner(OwnerMode mode, const char *scenario) {
+    testMode = mode;
     if (!strcmp(scenario, "lost")) ownerCase = LoseVerifier;
     if (!strcmp(scenario, "failed")) ownerCase = FailSetup;
     if (!strcmp(scenario, "wedged")) ownerCase = BlockSetup;
     Display d = {9, 1, 2, 3, CGRectMake(0, 0, 1920, 1080),
                  1920, 1080, 3840, 2160, 60, true, false, false, true, false};
+    if (mode == Serve) d = migrationDisplay();
     Layout prior = {{d}, 1, d.id, kCGErrorSuccess};
+    if (!strcmp(scenario, "panel")) prior.screens[0].builtin = true;
+    if (!strcmp(scenario, "empty")) prior = (Layout){0};
+    expectedOriginal = prior.count && !prior.screens[0].builtin ? d.id : 0;
     alarm(10);
-    // Even a release time in the past applies only to trial, not stage.
-    return runOwner(d.id, true, 0, prior, stageCreator, stageVerifier);
+    // Even a release time in the past applies only to trial, not retained owners.
+    return runOwner(mode == Stage ? d.id : 0, mode, 0, prior, testPin, stageCreator, stageVerifier);
 }
 
-static void expectStageStop(const char *scenario, const char *trigger, int sig, bool released) {
+static void expectOwnerStop(char *command, const char *scenario, const char *trigger, int sig, bool released) {
     // A test owner can exit from the signal handler without terminating the test runner.
     char exe[PATH_MAX];
     uint32_t size = sizeof(exe);
     assert(_NSGetExecutablePath(exe, &size) == 0);
-    char *args[] = {exe, "--test-stage", (char *)scenario, NULL};
+    char *args[] = {exe, command, (char *)scenario, NULL};
     extern char **environ;
     int notes, saved = captureNotes(&notes);
     pid_t owner;
@@ -193,7 +261,8 @@ static void expectStageStop(const char *scenario, const char *trigger, int sig, 
 }
 
 int main(int argc, char **argv) {
-    if (argc == 3 && !strcmp(argv[1], "--test-stage")) return testStageOwner(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--test-stage")) return testRetainedOwner(Stage, argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--test-serve")) return testRetainedOwner(Serve, argv[2]);
     // Exercise the same fresh exec with a missing handshake; it stops before any display query.
     if (argc > 1) return virtualDisplayMain(argc, argv);
     Display owned = {17, vendor, model, serial, CGRectMake(0, 0, 2560, 1440),
@@ -402,24 +471,32 @@ int main(int argc, char **argv) {
     expectRelease(hold, (Layout){{owned}, 1, owned.id, kCGErrorSuccess}, empty, false, 1);
 
     // Neither the creator nor the verifier may start after admission fails.
-    assert(runOwner(old.id, true, 0, paired, NULL, NULL) == 1);
-    assert(runOwner(old.id + 1, true, 0, nonBuiltin, NULL, NULL) == 1);
+    assert(runOwner(old.id, Stage, 0, paired, NULL, NULL, NULL) == 1);
+    assert(runOwner(old.id + 1, Stage, 0, nonBuiltin, NULL, NULL, NULL) == 1);
     Goal stage = trial;
-    stage.staged = true;
+    stage.mode = Stage;
     Layout sole = {{owned}, 1, owned.id, kCGErrorSuccess};
     expectStage(stage, extended, sole);
     expectDegraded(stage, extended, sole, prior);
-    expectStageStop("healthy", "verifier received goal", SIGINT, true);
-    expectStageStop("lost", "verifier unavailable", SIGTERM, true);
-    expectStageStop("failed", "mode setup failed; retaining native ownership", SIGTERM, true);
-    expectStageStop("wedged", "verifier unavailable", SIGINT, false);
-    expectStageStop("wedged", "verifier unavailable", SIGTERM, false);
+    expectOwnerStop("--test-stage", "healthy", "verifier received goal", SIGINT, true);
+    expectOwnerStop("--test-stage", "lost", "verifier unavailable", SIGTERM, true);
+    expectOwnerStop("--test-stage", "failed", "mode setup failed; retaining native ownership", SIGTERM, true);
+    expectOwnerStop("--test-stage", "wedged", "verifier unavailable", SIGINT, false);
+    expectOwnerStop("--test-stage", "wedged", "verifier unavailable", SIGTERM, false);
+
+    expectServiceRefusal(sole, prior);
+    expectService(sole, transitioning, virtualMain);
+    expectOwnerStop("--test-serve", "healthy", "verifier received goal", SIGINT, true);
+    expectOwnerStop("--test-serve", "panel", "verifier received goal", SIGTERM, true);
+    expectOwnerStop("--test-serve", "empty", "verifier received goal", SIGTERM, true);
+    expectOwnerStop("--test-serve", "lost", "verifier unavailable", SIGTERM, true);
+    expectOwnerStop("--test-serve", "failed", "mode setup failed; retaining native ownership", SIGTERM, true);
 
     // Legacy owners still release and fail before starting a verifier if mode setup fails.
     ownerCase = FailSetup;
     for (unsigned i = 0; i < 2; i++) {
         displayReleased = false;
-        assert(runOwner(i ? old.id : 0, false, 0, prior, testCreator, NULL) == 1);
+        assert(runOwner(i ? old.id : 0, Legacy, 0, prior, NULL, testCreator, NULL) == 1);
         assert(displayReleased);
     }
 
@@ -428,6 +505,7 @@ int main(int argc, char **argv) {
     assert(virtualDisplayMain(3, (char *[]){"virtual-display", "trial", "-1", NULL}) == 2);
     assert(virtualDisplayMain(3, (char *[]){"virtual-display", "trial", "4294967296", NULL}) == 2);
     assert(virtualDisplayMain(4, (char *[]){"virtual-display", "hold", "user", "extra", NULL}) == 2);
+    assert(virtualDisplayMain(3, (char *[]){"virtual-display", "serve", "root", NULL}) == 1);
 
     int channel[2], status;
     assert(pipe(channel) == 0);

@@ -1,8 +1,13 @@
 { eligible }:
-{ config, lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 let
   cfg = config.local.virtualDisplay;
-  compile = "clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics";
+  compile = "clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics -framework ApplicationServices";
   helper = pkgs.stdenv.mkDerivation {
     pname = "virtual-display";
     version = "1";
@@ -46,7 +51,11 @@ in
     # Replace the existing job in place in the primary user's launchd domain.
     launchd.user.agents.betterdisplay = lib.mkIf (cfg.enable && eligible) {
       serviceConfig = {
-        ProgramArguments = [ "${helper}/bin/virtual-display" "hold" config.system.primaryUser ];
+        ProgramArguments = [
+          "${helper}/bin/virtual-display"
+          "serve"
+          config.system.primaryUser
+        ];
         LimitLoadToSessionType = "Aqua";
         RunAtLoad = true;
         KeepAlive.SuccessfulExit = false;

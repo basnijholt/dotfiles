@@ -94,27 +94,41 @@ Stop the test owner and repeat that `inspect` check before changing the login pr
 Both providers use the same `org.nixos.betterdisplay` label and plist in the primary user's `~/Library/LaunchAgents`.
 On replacement, nix-darwin attempts to unload that job in the primary user's launchd domain before loading the updated plist.
 There is no automatic live migration or quit, and unloading BetterDisplay's one-shot launch agent does not stop the app.
-Do not switch or roll back while the outgoing provider is active.
-With the lid open and a separate recovery path verified, manually stop the outgoing provider and prevent it from restarting before proceeding.
-Use `inspect` to confirm that only the awake, independent, usable built-in main remains.
-When opting in, leave BetterDisplay installed but keep its own automatic start disabled for the primary user.
+For either startup path, first verify an independent access path and known-good local recovery with the lid open and the Mac on AC.
+Stop any foreground `hold`, `trial`, or `stage` only after verifying that the existing desktop and recovery access work without it.
+Leave BetterDisplay installed with its own automatic start disabled for the primary user.
+
+- For the built-in path, manually quit BetterDisplay and use `inspect` to confirm that only the awake, independent, usable built-in main remains.
+- For additive migration, leave BetterDisplay running and use `inspect` to confirm that its own virtual 5K is the only online display and is the usable main.
+  Check in BetterDisplay that this is the virtual display you intend to keep, and check the listing for a non-built-in main with vendor/model `0896:ceed`, a nonzero serial, and `2560x1440 / 5120x2880 @ 60.00 Hz`.
+  In the same Aqua console, run `swift -e 'import ApplicationServices; import Foundation; let id = CGMainDisplayID(); if let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() { print(id, CFUUIDCreateString(nil, uuid)!) }'` and confirm the numeric ID matches the inspected main.
+  Copy the exact uppercase UUID printed there, not the numeric ID, and run `defaults write org.nixos.virtual-display MigrationDisplayUUID -string <uuid>` as the primary user without `sudo`.
+  Keep the UUID and serial private and out of the configuration and shared logs.
+
 Set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` settings in [`flake.nix`](flake.nix), then use that profile for the next generation.
 On the personal M5, select the headless profile explicitly with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.
 `nixswitch` selects the daily profile because the LocalHostName stays `basnijholt-macbook-pro-m5`.
 The managed login agent is installed only for the primary user, and the profile does not change anyone's own login items.
 Without opt-in, the default BetterDisplay job is unchanged.
-The native agent starts with no online displays or with just one awake, usable, independent built-in main, never with an external or another virtual display.
-After open-lid login, let the lid close and reopen naturally without a timer or a manual zero-display gap.
-The verified display may be alone as main or paired only with the independent built-in panel, with valid geometry, no overlap, and either display as main.
-During a lid transition, an awake owned display may remain ready while the panel is inactive or asleep; if the owned display sleeps, it can retain but not establish verification in an otherwise valid layout.
-A handled `SIGINT` or `SIGTERM` stops `hold` cleanly without a launchd retry.
-A crash or verification loss, even from a transient invalid lid-transition snapshot, triggers a launchd retry subject to the 30-second throttle.
-Verify login and remote control through both lid transitions under supervision, and test owner loss, retry, recovery, and rollback only with the physical panel available.
-A rebuild or user switch can interrupt ownership or a pending retry, so confirm the primary user is active in Aqua and the intended login agent is loaded, then check `inspect` and `log show --last 10m --process virtual-display` before starting anything.
-For supervised rollback, follow the same preflight before returning to the known-good generation, then restore BetterDisplay's start path only once the native owner is no longer active or scheduled to restart.
+The agent runs `serve <primary-user>` and creates only on the intended Aqua console after successfully enumerating no online displays, one valid built-in main, or the sole pinned BetterDisplay main described above.
+The pinned main must also be awake, independent, unmoved at `(0,0)`, and match the observed 5K mode and refresh; other external and virtual displays are refused.
+Check `inspect` locally and `log show --last 10m --process virtual-display` for `serve: verified additive pair` before accepting additive startup, and independently check both the original desktop and Screen Sharing.
+After additive startup, remove only the pin with `defaults delete org.nixos.virtual-display MigrationDisplayUUID` as the primary user.
+The pin permits addition only, and removing it does not affect an existing owner but does prevent a restart beside BetterDisplay.
+An additive pair report is not permission to promote the native display, stop either provider, or change login settings, and the helper does none of those things.
+
+With verified independent access and a usable fallback, supervise any manual migration and verify the resulting desktop before relying on it remotely.
+The fresh verifier distinguishes the unchanged additive pair, a sole native main, a disjoint native and built-in pair with either display as main, and an unverified or degraded layout.
+During lid transitions the built-in panel may be inactive or asleep, and a sleeping native display can retain but not establish verification of an otherwise valid native layout.
+Let the lid close and reopen naturally without a timer or a manual zero-display gap, and verify login and remote control through both transitions under supervision.
+The agent retains an acquired display on mode setup, console, layout, sleep, or verifier failure; loss of the verifier ends layout reporting until the owner is restarted.
+A handled `SIGINT` or `SIGTERM` stops `serve` cleanly without a launchd retry; a failed start or crash triggers an unsuccessful-exit retry subject to the 30-second throttle.
+A rebuild, user switch, logout, or abrupt owner exit can remove the native desktop immediately or interrupt a pending retry, and the retry may be blocked by the current layout or console.
+Test owner loss, retry, and rollback only with the physical panel available, and independently verify a usable fallback desktop and separate recovery access before stopping or rolling back.
+For supervised rollback, stop the native owner before returning to the known-good generation, then restore BetterDisplay's original start path only once the native job is no longer active or scheduled to restart.
 
 The helper depends on private macOS display APIs that can change or disappear, and a synthetic mode check does not establish real WindowServer, Screen Sharing, closed-lid, or post-login behavior.
-The helper does not provide privacy or enforce session locking.
+The helper does not provide privacy, enforce session locking, or guarantee authentication or recovery.
 Do not rely on closing the lid or losing the virtual display to lock the session; reopening the lid may expose an unlocked session on the built-in panel.
 Do not use this as a daily panel-standby feature or as a way to disconnect the last physical output.
 Actual panel standby, continuous charging and USB input over the display cable, usable remote control beyond 900 seconds, authenticated return, and safe recovery after owner loss remain unproven for a daily handoff.
