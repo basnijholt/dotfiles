@@ -12,10 +12,10 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from xml.parsers.expat import ExpatError
 
-ATTACHMENT_REASONS = {
-    "external_displays": "external display attached",
-    "external_inputs": "external keyboard or mouse attached",
-    "thunderbolt_docks": "Thunderbolt dock attached",
+ATTACHMENT_LABELS = {
+    "external_displays": "external display",
+    "external_inputs": "external keyboard or mouse",
+    "thunderbolt_docks": "Thunderbolt dock",
 }
 
 
@@ -111,21 +111,27 @@ def evaluate_transition(prev: HardwareState | None, curr: HardwareState) -> tupl
     )
     attachment_reason = state.pending_attachment
     startup_reason = state.pending_startup_attachment
-    for key, reason in ATTACHMENT_REASONS.items():
+    detachment_reason = None
+    for key, label in ATTACHMENT_LABELS.items():
         before = getattr(prev, key, None)
         after = getattr(curr, key)
-        if not after:
+        if after is None:
             continue
         if before is None:
-            startup_reason = startup_reason or reason
+            if after:
+                startup_reason = startup_reason or f"{label} attached"
         elif after - before:
-            attachment_reason = attachment_reason or reason
-    # First observations need a closed lid; later additions do not.
+            attachment_reason = attachment_reason or f"{label} attached"
+        elif before - after:
+            detachment_reason = detachment_reason or f"{label} detached"
+    # Prefer additions to detachments in the same sample.
+    attachment_reason = attachment_reason or detachment_reason
+    # First observations need a closed lid; later changes do not.
     if state.lid_closed is True:
         attachment_reason = attachment_reason or startup_reason
     if state.lid_closed is not None or curr.screen_locked is True or attachment_reason is not None:
         startup_reason = None
-    # Remember additions across an unknown console state until we can decide whether to lock.
+    # Remember changes across an unknown console state until we can decide whether to lock.
     state = replace(
         state,
         pending_attachment=attachment_reason if curr.screen_locked is None else None,
@@ -299,7 +305,7 @@ def main() -> None:
         prev, reason = evaluate_transition(prev, curr)
         if observe_only:
             counts = {}
-            for key in ATTACHMENT_REASONS:
+            for key in ATTACHMENT_LABELS:
                 devices = getattr(curr, key)
                 counts[key] = None if devices is None else len(devices)
             logging.info("%s attachment_counts=%s", curr, counts)
