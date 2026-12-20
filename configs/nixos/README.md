@@ -107,8 +107,7 @@ See [SCRATCH.md](SCRATCH.md) for the offline guest cutover, archive verification
 ## Muse Glimmer Turbo on `pc`
 
 Select `muse-glimmer:1.5-30b-turbo` explicitly in llama-swap for the text-only Docker backend on GPU 0; it swaps normally and unloads after the shared one-hour idle TTL.
-Have the tested local image `local/glimmer-turbo:3e5dfe8-n4xrglrr` (ID `sha256:2ac8c63d7e70f8dd60d3fb17af660ac747f23d3c6a24e900811a721b76ba9450`) present in Docker with NVIDIA CDI device `nvidia.com/gpu=0` available; the launcher never pulls and weekly pruning excludes the image by its `turbo.sha` label.
-Stage the readable target and draft GGUFs from the [pinned upstream `versions.env`](https://github.com/NevermindNilas/glimmer-turbo/blob/3e5dfe8808c09177b22c5d15e392531f2af3c576/versions.env) under `/home/basnijholt/.local/share/glimmer-turbo/models/` (not symlinks outside that mount).
+Follow the [ai-lab Glimmer Turbo instructions](https://github.com/basnijholt/ai-lab#glimmer-turbo) to stage the weights and install the launcher at `/var/lib/glimmer-turbo/current/bin/glimmer-turbo`.
 
 ## Primary NAS (nas)
 

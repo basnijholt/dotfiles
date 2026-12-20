@@ -8,15 +8,7 @@
 
 let
   vllmSwap = "/var/lib/vllm-swap/current/bin/vllm-swap";
-  glimmerTurbo = pkgs.writeShellApplication {
-    name = "glimmer-turbo";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.socat
-      pkgs.util-linux
-    ];
-    text = builtins.readFile ./glimmer-turbo.sh;
-  };
+  glimmerTurbo = "/var/lib/glimmer-turbo/current/bin/glimmer-turbo";
 
   # Strata holds ~30–36 GiB of host RAM and llama-swap reloads it on demand.
   # User units at adj 200 otherwise outrank even a 30 GiB Strata process at adj 0.
@@ -53,6 +45,7 @@ let
 in
 {
   imports = [
+    ./glimmer-turbo.nix
     ./strata.nix
     ./vllm-swap.nix
   ];
@@ -117,7 +110,7 @@ in
       "muse-glimmer:1.5-30b-turbo":
         name: "Muse Glimmer 1.5 30B · Turbo (Docker)"
         description: "Opt-in text-only DFlash profile with 256K context on GPU 0."
-        cmd: "${lib.getExe glimmerTurbo} ''${PORT}"
+        cmd: "${glimmerTurbo} ''${PORT}"
         proxy: "http://127.0.0.1:''${PORT}"
         capabilities:
           in: [text]
@@ -982,29 +975,23 @@ in
           - "embeddinggemma-2"
   '';
 
-  # Keep the locally built Turbo image even when the model is unloaded.
-  virtualisation.docker.autoPrune.flags = [
-    "--all"
-    "--filter=label!=turbo.sha=3e5dfe8808c09177b22c5d15e392531f2af3c576"
-  ];
-
   systemd.services.llama-swap = {
     description = "llama-swap - OpenAI compatible proxy with automatic model swapping";
     after = [ "network.target" ];
     wantedBy = [ "multi-user.target" ];
     reloadTriggers = [ config.environment.etc."llama-swap/config.yaml".source ];
+    # Keep the system profile as a fallback without overriding NixOS's generated PATH.
+    path = lib.mkAfter [ "/run/current-system/sw" ];
     serviceConfig = {
       Type = "simple";
       User = "basnijholt";
       Group = "users";
       ExecStart = "${pkgs.llama-swap}/bin/llama-swap --config /etc/llama-swap/config.yaml --listen 0.0.0.0:9292";
       ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
-      ExecStopPost = lib.mkBefore [ "-${lib.getExe glimmerTurbo} cleanup" ];
       Restart = "always";
       RestartSec = 10;
       # Environment for CUDA support
       Environment = [
-        "PATH=/run/current-system/sw/bin"
         "LD_LIBRARY_PATH=/run/opengl-driver/lib:/run/opengl-driver-32/lib"
         # llama-swap can use both GPUs (0,1), but Ollama is restricted to GPU 0
       ];
