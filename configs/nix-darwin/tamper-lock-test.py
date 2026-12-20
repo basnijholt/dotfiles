@@ -6,7 +6,7 @@ import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SPEC = importlib.util.spec_from_file_location("tamper_lock", Path(__file__).with_name("tamper-lock.py"))
 assert SPEC and SPEC.loader
@@ -269,11 +269,29 @@ class AttachmentTests(unittest.TestCase):
 
 
 class PhysicalIdleTests(unittest.TestCase):
+    docked = tamper_lock.HardwareState(False, True, True, external_displays=frozenset({101}))
+    undocked = replace(docked, external_displays=frozenset())
+
     def setUp(self):
         self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=1000))
         self.console = self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
         self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
         self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
+        self.samples = self.enterContext(patch.object(tamper_lock, "HardwareSample", side_effect=self.manual_sample))
+
+    @staticmethod
+    def manual_sample(epoch, started):
+        sample = Mock(epoch=epoch, started=started, state=None)
+        sample.is_alive.return_value = True
+        return sample
+
+    def poll_at(self, now, completed=None, *, locked=False):
+        if completed is not None:
+            self.idle.sample.state = completed
+            self.idle.sample.is_alive.return_value = False
+        self.clock.return_value = now
+        self.console.return_value = locked
+        self.idle.poll_hardware()
 
     def input_at(self, now):
         self.clock.return_value = now
@@ -356,11 +374,74 @@ class PhysicalIdleTests(unittest.TestCase):
         cdll.assert_not_called()
         self.lock.assert_not_called()
 
+    def test_hardware_starts_at_idle_and_uses_existing_dock_as_baseline(self):
+        self.poll_at(1599)
+        self.samples.assert_not_called()
+        self.poll_at(1600)
+        self.poll_at(1601, replace(self.docked, lid_closed=None))
+        self.poll_at(1602, self.docked)
+        self.poll_at(1603, replace(self.docked, external_displays=None))
+        self.lock.assert_not_called()  # Neither lid recovery nor a failed device probe is an edge.
+        self.poll_at(1604, self.undocked)
+        self.lock.assert_called_once_with()
+        self.input_at(1604)
+        self.lock.assert_called_once_with()
+
+    def test_hardware_dry_run_reports_attachment(self):
+        self.idle.dry_run = True
+        self.poll_at(1600)
+        self.poll_at(1601, self.undocked)
+        with self.assertLogs(level="INFO") as log:
+            self.poll_at(1602, self.docked)
+        self.assertIn("Would lock: external display attached", log.output[0])
+        self.lock.assert_not_called()
+
+    def test_slow_unrelated_probe_does_not_hide_persistent_ac_loss(self):
+        powered = replace(self.docked, thunderbolt_docks=frozenset({102}))
+        unplugged = replace(powered, ac_connected=False)
+        self.poll_at(1600)
+        self.poll_at(1601, powered)
+        self.poll_at(1607, replace(unplugged, thunderbolt_docks=None))  # Unrelated probe timeout.
+        self.lock.assert_not_called()
+        with self.assertLogs(level="INFO") as log:
+            self.poll_at(1608, unplugged)
+        self.assertIn("Locking: AC power disconnected", log.output[0])
+        self.lock.assert_called_once_with()
+
+    def test_unreadable_console_discards_sweep_but_not_baseline(self):
+        self.poll_at(1600)
+        self.poll_at(1601, self.docked)
+        self.poll_at(1602, locked=None)
+        self.assertEqual(self.samples.call_count, 2)
+        self.poll_at(1603, self.undocked)  # Started before the gap; do not act on it even after recovery.
+        self.lock.assert_not_called()
+        self.poll_at(1604, self.undocked)
+        self.lock.assert_called_once_with()
+
+    def test_hardware_waits_for_new_idle_after_native_unlock(self):
+        self.poll_at(1600)
+        self.poll_at(1601, self.docked)
+        self.poll_at(1602, self.undocked, locked=True)
+        self.poll_at(1700)
+        self.poll_at(2299)
+        self.assertEqual(self.samples.call_count, 2)
+        self.poll_at(2300)
+        self.poll_at(2301, self.undocked)
+        self.lock.assert_not_called()
+
+    def test_lock_seen_only_by_slow_worker_restarts_idle(self):
+        self.poll_at(1600)
+        self.poll_at(1601, self.docked)
+        self.poll_at(1607, replace(self.undocked, screen_locked=True))
+        self.poll_at(1608)  # First live unlocked check after the worker's lock observation.
+        self.poll_at(2207)
+        self.assertEqual(self.samples.call_count, 2)
+        self.poll_at(2208)
+        self.poll_at(2209, self.undocked)
+        self.lock.assert_not_called()
+
 
 class HIDTests(unittest.TestCase):
-    docked = tamper_lock.HardwareState(False, True, True, external_displays=frozenset({101}))
-    undocked = replace(docked, external_displays=frozenset())
-
     def setUp(self):
         self.api = self.enterContext(patch.object(tamper_lock.ctypes, "CDLL")).return_value
         self.enterContext(patch.object(tamper_lock.ctypes.c_void_p, "in_dll"))
@@ -391,105 +472,45 @@ class HIDTests(unittest.TestCase):
         callback = self.api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
         callback(None, result, None, 1)
 
-    def hardware_flow(self, flow, read, *, dry_run=False):
-        workers = []
-        start = threading.Thread.start
-
-        def track(worker):
-            workers.append(worker)
-            start(worker)
-
-        steps = flow(workers)
-        self.api.CFRunLoopRunInMode.side_effect = lambda *_: next(steps, 1)
-        with (
-            patch.object(threading.Thread, "start", track),
-            patch.object(tamper_lock, "read_hardware_state", side_effect=read),
-        ):
-            tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=dry_run))
-        return workers
-
-    def finish_sample(self, workers, count):
-        self.assertEqual(len(workers), count)
-        workers[-1].join(timeout=5)
-        self.assertFalse(workers[-1].is_alive())
-
-    def test_hardware_return_requires_fresh_unlocked_idle(self):
-        def flow(workers):
-            for now in (1599, 1600):
-                self.assertFalse(workers)
-                self.clock.return_value = now
-                yield 3
-            for count, now in ((1, 1601), (2, 1602), (3, 1605)):
-                self.finish_sample(workers, count)
-                self.lock.assert_not_called()  # Already docked, including when the lid probe recovers.
-                self.clock.return_value = now
-                yield 3
-            self.finish_sample(workers, 4)  # The delayed detachment did not trigger a lock.
-            for locked, now in ((None, 1606), (True, 1700), (False, 2000), (False, 2599), (False, 2600)):
-                self.assertEqual(len(workers), 4)
-                self.lock.assert_not_called()
-                self.console.return_value, self.clock.return_value = locked, now
-                yield 3
-            for count in (5, 6, 7):
-                self.finish_sample(workers, count)
-                self.lock.assert_not_called()  # Fresh baseline; an unreadable display probe is not removal.
-                self.clock.return_value += 1
-                yield 3
-            self.emit(7)
-
-        for dry_run in (False, True):
-            with self.subTest(dry_run=dry_run):
-                self.clock.return_value = 1000
-                self.lock.reset_mock()
-                before, after = (self.undocked, self.docked) if dry_run else (self.docked, self.undocked)
-                samples = iter((
-                    replace(self.docked, lid_closed=None), self.docked, self.undocked, self.undocked,
-                    before, replace(before, external_displays=None), after,
-                ))
-                with self.assertLogs(level="INFO") as log:
-                    self.hardware_flow(flow, lambda: next(samples), dry_run=dry_run)
-                action = "Would lock: external display attached" if dry_run else "Locking: external display detached"
-                self.assertEqual([record.getMessage() for record in log.records if record.levelname == "INFO"], [action])
-                self.assertEqual(self.lock.call_count, int(not dry_run))
-
     def test_slow_sample_does_not_block_input_or_act_after_stop(self):
-        gate = threading.Event()
-        samples = iter((self.docked, self.undocked, self.docked, self.undocked))
+        entered, release = threading.Event(), threading.Event()
+        worker = None
 
         def read():
-            sample = next(samples)
-            if sample == self.undocked:
-                gate.wait(timeout=5)
-            return sample
+            nonlocal worker
+            worker = threading.current_thread()
+            entered.set()
+            release.wait(timeout=5)
+            return PhysicalIdleTests.undocked
 
-        def flow(workers):
+        def arm():
             self.clock.return_value = 1600
-            yield 3
-            self.finish_sample(workers, 1)
-            self.clock.return_value = 1601
-            yield 3
+            return 3
+
+        def input_while_reading():
+            self.assertTrue(entered.wait(timeout=5))
             self.emit(7)
             self.lock.assert_called_once_with()
-            self.clock.return_value = 2201
-            yield 3
-            gate.set()
-            self.finish_sample(workers, 2)
-            gate.clear()
-            self.clock.return_value = 2202
-            yield 3
-            self.finish_sample(workers, 3)
-            self.clock.return_value = 2203
-            yield 3
+            self.clock.return_value = 2200  # Eligible again, but the former read still occupies the slot.
+            return 3
 
+        ticks = iter((arm, input_while_reading, lambda: 1))
+        self.api.CFRunLoopRunInMode.side_effect = lambda *_: next(ticks)()
         try:
-            with self.assertLogs(level="WARNING"):
-                workers = self.hardware_flow(flow, read)
+            with (
+                patch.object(tamper_lock, "HardwareSample", wraps=tamper_lock.HardwareSample) as samples,
+                patch.object(tamper_lock, "read_hardware_state", side_effect=read),
+                self.assertLogs(level="WARNING"),
+            ):
+                self.run_monitor()
+            samples.assert_called_once()
             self.api.IOHIDManagerClose.assert_called_once()
-            self.assertEqual(len(workers), 4)
-            self.assertTrue(workers[-1].is_alive())  # Stop did not wait on the reader.
+            self.assertTrue(worker.is_alive())  # Stop did not wait on the reader.
         finally:
-            gate.set()
-        self.finish_sample(workers, 4)
+            release.set()
+            if worker is not None:
+                worker.join(timeout=5)
+        self.assertFalse(worker.is_alive())
         self.lock.assert_called_once_with()
 
     def test_no_input_monitoring_access_never_opens_manager(self):

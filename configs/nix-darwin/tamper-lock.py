@@ -193,10 +193,10 @@ class PhysicalIdle:
         self.hardware: HardwareState | None = None
         self.sample: HardwareSample | None = None
 
-    def check_console(self) -> bool:
+    def check_console(self) -> bool | None:
         locked = read_screen_locked()
         if locked is None:
-            return False
+            return None
         was_locked, self.was_locked = self.was_locked, locked
         if was_locked and not locked:
             # Authentication (including Touch ID) may not deliver a HID value.
@@ -211,35 +211,39 @@ class PhysicalIdle:
         if elapsed >= self.seconds and self.check_console():
             self.request_lock("physical input resumed after idle")
 
-    def invalidate_hardware(self) -> None:
+    def invalidate_hardware(self, *, keep_baseline: bool = False) -> None:
         self.hardware_epoch += 1
-        self.hardware = None
+        if not keep_baseline:
+            self.hardware = None
 
     def poll_hardware(self) -> None:
         unlocked = self.check_console()  # Keep noticing native lock/unlock without HID input.
         now = time.monotonic()
-        eligible = unlocked and now - self.last_input >= self.seconds
+        eligible = unlocked is True and now - self.last_input >= self.seconds
         if not eligible:
-            self.invalidate_hardware()
+            # An unreadable console pauses polling and retires the sweep, but is not a lock.
+            self.invalidate_hardware(keep_baseline=unlocked is None)
         if self.sample is not None:
             if self.sample.is_alive():
                 return  # Keep at most one read in flight, even if its epoch has ended.
             sample, self.sample = self.sample, None
-            if sample.epoch == self.hardware_epoch:
-                # Allow a normal one-second loop tick, but do not replay delayed snapshots.
-                curr = sample.state if now - sample.started <= 2.0 else None
-                if curr is not None and curr.screen_locked is False:
-                    self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
-                    if reason:
-                        self.last_input = now  # Consume this interval before any returning input.
-                        self.invalidate_hardware()
-                        self.request_lock(reason)
-                        return
-                else:
+            curr = sample.state
+            if curr is not None and curr.screen_locked is True:
+                # A real lock observation breaks continuity even if the sweep ran long.
+                self.was_locked = True
+                self.invalidate_hardware()
+                return
+            # Ignore a late or unverified sweep without losing the loop's established baseline.
+            if (
+                sample.epoch == self.hardware_epoch and now - sample.started <= 2.0
+                and curr is not None and curr.screen_locked is False
+            ):
+                self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
+                if reason:
+                    self.last_input = now  # Consume this interval before any returning input.
                     self.invalidate_hardware()
-                    if curr is not None and curr.screen_locked is True:
-                        self.last_input = now  # The worker saw a lock the loop did not.
-                        return
+                    self.request_lock(reason)
+                    return
         if eligible:
             self.sample = HardwareSample(self.hardware_epoch, now)
             self.sample.start()
