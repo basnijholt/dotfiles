@@ -81,15 +81,14 @@ typedef struct {
 } Display;
 
 typedef struct { Display screens[8]; uint32_t count; CGDirectDisplayID primary; CGError error; } Layout;
-enum { maxOriginals = 2 };
-typedef struct { CGDirectDisplayID owned, primary; uint32_t count; Display originals[maxOriginals]; } Goal;
+typedef struct { CGDirectDisplayID owned; Display original; } Goal;
 _Static_assert(sizeof(Goal) <= PIPE_BUF, "verifier handshake must fit one atomic pipe write");
 typedef enum { Waiting, Ready, HeldAsleep, Done, Failed } Check;
 typedef enum { Starting, Verified, Releasing } Phase;
 
 static Goal makeGoal(CGDirectDisplayID owned, CGDirectDisplayID trialMain, const Layout *before) {
-    Goal goal = {.owned = owned, .primary = trialMain, .count = trialMain ? before->count : 0};
-    for (uint32_t i = 0; i < goal.count; i++) goal.originals[i] = before->screens[i];
+    Goal goal = {.owned = owned};
+    if (trialMain) goal.original = before->screens[0];
     return goal;
 }
 
@@ -138,31 +137,20 @@ static bool validOriginal(Display d) {
            d.width && d.height && d.pixelsWide && d.pixelsHigh && isfinite(d.hz) && d.hz >= 0;
 }
 
-static bool disjoint(Display a, Display b) { return CGRectIsEmpty(CGRectIntersection(a.bounds, b.bounds)); }
-
 static bool canStart(Layout l, CGDirectDisplayID primary) {
     if (l.error != kCGErrorSuccess) return false;
-    if (!primary) {
-        Display d = l.screens[0];
-        return !l.count || (l.count == 1 && d.id == l.primary && awake(d) && builtinDesktop(d));
-    }
-    if (l.primary != primary || !l.count || l.count > maxOriginals) return false;
-    bool foundMain = false;
-    for (uint32_t i = 0; i < l.count; i++) {
-        Display d = l.screens[i];
-        if (!validOriginal(d)) return false;
-        foundMain |= d.id == primary;
-        for (uint32_t j = 0; j < i; j++)
-            if (d.id == l.screens[j].id || !disjoint(d, l.screens[j])) return false;
-    }
-    return foundMain;
+    if (!primary && !l.count) return true;
+    Display d = l.screens[0];
+    return l.count == 1 && d.id == l.primary &&
+           (primary ? d.id == primary && validOriginal(d) : awake(d) && builtinDesktop(d));
 }
 
 static bool sameOriginal(Display d, Display original) {
-    return d.vendor == original.vendor && d.model == original.model && d.serial == original.serial &&
-           d.builtin == original.builtin && CGRectEqualToRect(d.bounds, original.bounds) &&
+    return validOriginal(d) && d.id == original.id && d.vendor == original.vendor &&
+           d.model == original.model && d.serial == original.serial && d.builtin == original.builtin &&
+           CGRectEqualToRect(d.bounds, original.bounds) &&
            d.width == original.width && d.height == original.height &&
-           d.pixelsWide == original.pixelsWide && d.pixelsHigh == original.pixelsHigh && d.hz == original.hz && validOriginal(d);
+           d.pixelsWide == original.pixelsWide && d.pixelsHigh == original.pixelsHigh && d.hz == original.hz;
 }
 
 static bool holdLayout(Layout l, Display owned) {
@@ -175,34 +163,28 @@ static bool holdLayout(Layout l, Display owned) {
 }
 
 static Check check(Goal g, Layout l, Phase phase, bool expired) {
-    bool trial = g.count != 0;
+    bool trial = g.original.id != 0;
     if (l.error != kCGErrorSuccess) return !trial && phase == Starting && !expired ? Waiting : Failed;
-    Display owned = {0};
-    for (uint32_t i = 0; i < l.count; i++)
-        if (l.screens[i].id == g.owned) owned = l.screens[i];
-    if (trial && l.primary != g.primary) return Failed;
-    bool desktop = expectedDesktop(owned);
-    bool additive = desktop && l.count == g.count + 1;
-    for (uint32_t i = 0; i < g.count; i++) {
-        Display original = g.originals[i];
-        if (original.id == g.owned) return Failed;
-        unsigned matches = 0;
-        for (uint32_t j = 0; j < l.count; j++) {
-            Display d = l.screens[j];
-            if (d.id != original.id) continue;
-            if (!sameOriginal(d, original)) return Failed;
-            matches++;
+    Display owned = {0}, original = {0};
+    for (uint32_t i = 0; i < l.count; i++) {
+        Display d = l.screens[i];
+        if (d.id == g.owned) owned = d;
+        if (trial && d.id == g.original.id) {
+            if (original.id) return Failed;
+            original = d;
         }
-        if (matches != 1) return Failed;
-        additive = additive && disjoint(owned, original);
     }
+    if (trial && (g.owned == g.original.id || l.primary != g.original.id ||
+                  !sameOriginal(original, g.original))) return Failed;
     if (phase == Releasing) {
         if (!trial) return Failed;
-        if (l.count == g.count) return Done;
-        if (l.count != g.count + 1 || !owned.id) return Failed;
+        if (l.count == 1) return Done;
+        if (l.count != 2 || !owned.id) return Failed;
         return expired ? Failed : Waiting;
     }
-    if ((phase == Verified || !expired) && desktop && (trial ? additive : holdLayout(l, owned))) {
+    if ((phase == Verified || !expired) && expectedDesktop(owned) &&
+        (trial ? (l.count == 2 && CGRectIsEmpty(CGRectIntersection(owned.bounds, original.bounds)))
+               : holdLayout(l, owned))) {
         if (awake(owned)) return Ready;
         // Sleep can preserve verification of an otherwise valid hold layout, but cannot establish it.
         if (!trial && phase == Verified && owned.asleep) return HeldAsleep;
@@ -251,7 +233,6 @@ static int watch(int channel, bool (*onConsole)(void), Layout (*snapshot)(void))
     signal(SIGALRM, SIG_DFL);
     alarm(startupSeconds);
     if (read(channel, &goal, sizeof(goal)) != sizeof(goal) || !goal.owned ||
-        goal.count > maxOriginals || (goal.count == 0) != (goal.primary == 0) ||
         fcntl(channel, F_SETFL, O_NONBLOCK) == -1) return error("missing verifier handshake");
     Phase phase = Starting;
     double until = now() + startupSeconds;
@@ -266,7 +247,7 @@ static int watch(int channel, bool (*onConsole)(void), Layout (*snapshot)(void))
         ssize_t n = read(channel, &unused, 1);
         if (n > 0 || (n < 0 && errno != EAGAIN)) return error("invalid verifier handshake");
         if (n == 0 && phase != Releasing) {
-            if (!goal.count || phase == Starting) return error("owner closed the verifier channel unexpectedly");
+            if (!goal.original.id || phase == Starting) return error("owner closed the verifier channel unexpectedly");
             phase = Releasing;
             until = now() + 3;
         }

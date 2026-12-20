@@ -60,13 +60,14 @@ Build just the executable with `nix build --no-link --print-out-paths .#darwinCo
 Keep the Mac on AC with the lid open and the physical panel usable throughout the trial; do not use the trial to test closed-lid behavior.
 From Terminal in the active Aqua console, run `<store-path>/bin/virtual-display inspect` and note the `main` display's numeric ID.
 Read the display listing rather than relying on the exit status, since `inspect` exits nonzero when no verified `Nix 5K` is present.
-The trial requires exactly one or two online displays, all awake, usable, independent, nonoverlapping and not `Nix 5K`.
-Run `<store-path>/bin/virtual-display trial <main-id>` there to add a temporary extension without turning off or replacing either original, such as an awake built-in main alongside a BetterDisplay desktop.
-The trial releases only its own display after about 12 seconds, verifies that exactly the original display set remains unchanged, and has a 20-second hard process deadline.
-The verifier samples the main ID and each original display's ID, identity, awake and independent usability, logical and backing dimensions, geometry, and refresh; it does not check continuously or compare mode IDs.
-Watch every original desktop and stop the trial and use local recovery if any is disturbed.
+The trial requires exactly one online display: the requested awake, usable, independent main, which must not be `Nix 5K`.
+The helper refuses a second online display before creation because WindowServer can move an existing extension before the verifier can object.
+Run `<store-path>/bin/virtual-display trial <main-id>` there to add a temporary extension without replacing the current main.
+The trial releases only its own display after about 12 seconds, verifies that only the unchanged original main remains, and has a 20-second hard process deadline.
+The verifier samples the main's ID, identity, built-in status, awake and independent usability, logical and backing dimensions, geometry, and refresh; it does not check continuously or compare mode IDs.
+Watch the original desktop and stop the trial and use local recovery if it is disturbed.
 The trial does not attempt to restore macOS layout changes, so confirm the original layout is usable again.
-Do not migrate if the trial fails or disturbs any original desktop, even briefly.
+Do not migrate if the trial fails or disturbs the original desktop, even briefly.
 
 For a supervised additive `hold` proof, leave the lid open, disable BetterDisplay's own automatic start, and quit it without uninstalling it.
 Use `inspect` to confirm that only the awake, independent built-in main remains before starting the native owner.

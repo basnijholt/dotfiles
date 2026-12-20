@@ -14,10 +14,11 @@ Use Apple frameworks directly, without importing third-party source, buying a li
 A private API failure must be visible and must not cause a tight restart loop.
 
 Use the same packaged executable for a bounded, supervised extension trial with the lid open and the physical panel usable.
-Require exactly one or two online displays, all awake, usable, independent, nonoverlapping and not `Nix 5K`, with distinct nonzero IDs and the requested main present.
-Throughout the trial, verify the same main ID and match each original by ID, identity, geometry, mode, refresh and awake independent usability.
-Verify the extension only when the exact original set and the disjoint owned display are present.
-Release only the owned display and report success only when exactly the unchanged original set remains.
+Require exactly one online display: the requested awake, usable, independent main, which must not be `Nix 5K`.
+Refuse a second display before creation because WindowServer can move an existing extension before the verifier can object.
+Throughout the trial, check the original main's ID, identity, built-in status, geometry, mode, refresh and awake independent usability.
+Verify the extension only when the unchanged main and the disjoint owned display are the only online displays.
+Release only the owned display and report success only when the unchanged original main is the sole display.
 The helper verifies the recovered layout but does not restore it if macOS rearranges it.
 
 The dedicated `hold` can start with zero online displays or just an awake, independent, usable built-in main.

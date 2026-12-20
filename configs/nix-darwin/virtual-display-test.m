@@ -64,6 +64,12 @@ int main(int argc, char **argv) {
     assert(!canStart(empty, old.id));
     assert(!canStart(prior, old.id + 1));
     assert(canStart(prior, old.id));
+    Layout badMode = prior;
+    badMode.screens[0].width = 0;
+    assert(!canStart(badMode, old.id));
+    badMode = prior;
+    badMode.screens[0].pixelsHigh = 0;
+    assert(!canStart(badMode, old.id));
     prior.screens[0].asleep = true;
     assert(!canStart(prior, old.id));
     assert(!canStart(prior, 0));
@@ -126,6 +132,7 @@ int main(int argc, char **argv) {
         assert(check(hold, invalid, Verified, false) == Failed);
         Layout alone = {{badPanels[i]}, 1, badPanels[i].id, kCGErrorSuccess};
         assert(!canStart(alone, 0));
+        if (i) assert(!canStart(alone, old.id));
     }
     Layout invalid = transitioning;
     invalid.screens[0].bounds.origin.x++;
@@ -149,7 +156,12 @@ int main(int argc, char **argv) {
     invalid.count++;
     assert(check(hold, invalid, Verified, false) == Failed);
     Layout nonBuiltin = {{badPanels[0]}, 1, old.id, kCGErrorSuccess};
+    nonBuiltin.screens[0].hz = 0; // An unspecified original refresh rate is valid.
     assert(canStart(nonBuiltin, old.id)); // Trial still accepts an existing non-Nix main.
+    Display secondary = nonBuiltin.screens[0];
+    secondary.id++;
+    secondary.bounds.origin.x = -1920;
+    assert(!canStart((Layout){{secondary, old}, 2, old.id, kCGErrorSuccess}, old.id));
 
     // A verified sole display can still be online with the same mode while asleep.
     Layout sleeping = headless;
@@ -203,6 +215,10 @@ int main(int argc, char **argv) {
     extended.primary = old.id;
     extended.screens[0].pixelsWide = 1920;
     assert(check(trial, extended, Verified, false) == Failed);
+    invalidTrial = extended;
+    invalidTrial.screens[0] = old;
+    invalidTrial.screens[0].builtin = false;
+    assert(check(trial, invalidTrial, Verified, false) == Failed);
     extended.screens[0] = old;
     extended.screens[0].mirrored = true;
     assert(check(trial, extended, Verified, false) == Failed);
@@ -212,68 +228,12 @@ int main(int argc, char **argv) {
     assert(check(trial, extended, Releasing, true) == Failed);
     assert(check(trial, prior, Releasing, false) == Done);
     assert(check(trial, prior, Verified, false) == Failed);
+    invalidTrial.count = 1; // Only the original ID remains, but its identity changed.
+    assert(check(trial, invalidTrial, Releasing, false) == Failed);
+    assert(check(trial, (Layout){{old, secondary}, 2, old.id, kCGErrorSuccess}, Releasing, false) == Failed);
+    assert(check(trial, (Layout){{old, old}, 2, old.id, kCGErrorSuccess}, Releasing, false) == Failed);
+    assert(check(trial, (Layout){{old, extended.screens[1], secondary}, 3, old.id, kCGErrorSuccess}, Releasing, false) == Failed);
 
-    Display secondary = {23, 4, 5, 6, CGRectMake(-1280, 0, 1280, 800),
-                         1280, 800, 2560, 1600, 0, true, false, false, true, false};
-    Layout originals = {{secondary, old}, 2, old.id, kCGErrorSuccess};
-    assert(canStart(originals, old.id)); // The main is not enumerated first.
-    assert(canStart((Layout){{old, secondary}, 2, old.id, kCGErrorSuccess}, old.id));
-    assert(!canStart(originals, 0)); // Only trial can start with another desktop present.
-    assert(!canStart(originals, secondary.id));
-    assert(!canStart((Layout){{secondary, old}, 2, owned.id, kCGErrorSuccess}, owned.id));
-    Display extra = secondary;
-    extra.id++;
-    extra.bounds.origin.x -= 1280;
-    assert(!canStart((Layout){{old, secondary, extra}, 3, old.id, kCGErrorSuccess}, old.id));
-    for (size_t i = 1; i < sizeof(badPanels) / sizeof(*badPanels); i++)
-        assert(!canStart((Layout){{badPanels[i]}, 1, old.id, kCGErrorSuccess}, old.id));
-    Display badSeconds[] = {secondary, secondary, secondary, secondary, secondary, secondary, secondary, secondary};
-    badSeconds[0].id = old.id;
-    badSeconds[1].id = 0;
-    badSeconds[2].bounds.origin.x++;
-    badSeconds[3].bounds.origin.y = NAN;
-    badSeconds[4].asleep = true;
-    badSeconds[5].mirrored = true;
-    badSeconds[6].usable = false;
-    badSeconds[7] = extended.screens[1]; // Existing Nix display, even without overlap.
-    for (size_t i = 0; i < sizeof(badSeconds) / sizeof(*badSeconds); i++)
-        assert(!canStart((Layout){{old, badSeconds[i]}, 2, old.id, kCGErrorSuccess}, old.id));
-
-    Goal dual = makeGoal(owned.id, old.id, &originals);
-    Layout added = {{old, extended.screens[1], secondary}, 3, old.id, kCGErrorSuccess};
-    assert(check(dual, originals, Starting, false) == Waiting);
-    assert(check(dual, added, Starting, false) == Ready);
-    assert(check(dual, added, Verified, true) == Ready);
-    assert(check(dual, added, Releasing, false) == Waiting);
-    assert(check(dual, added, Releasing, true) == Failed);
-    assert(check(dual, originals, Releasing, false) == Done);
-    assert(check(dual, (Layout){{old, secondary}, 2, old.id, kCGErrorSuccess}, Releasing, false) == Done);
-    Layout invalidDual = added;
-    invalidDual.screens[1].bounds.origin.x = -2560; // Overlap only with the secondary.
-    assert(check(dual, invalidDual, Starting, false) == Waiting);
-    assert(check(dual, invalidDual, Verified, false) == Failed);
-    Display changed[] = {extra, secondary, secondary, secondary, secondary, secondary, secondary};
-    changed[1].builtin = true;
-    changed[2].serial++;
-    changed[3].pixelsHigh--;
-    changed[4].hz = 60;
-    changed[5].bounds.origin.x--;
-    changed[6].active = false;
-    for (Phase phase = Starting; phase <= Releasing; phase++) {
-        assert(check(dual, extended, phase, false) == Failed); // Missing secondary, not even recovered at release.
-        for (size_t i = 0; i < sizeof(changed) / sizeof(*changed); i++) {
-            Layout changedLayout = added;
-            changedLayout.screens[2] = changed[i];
-            assert(check(dual, changedLayout, phase, false) == Failed);
-        }
-    }
-    invalidDual = added;
-    invalidDual.screens[1] = extra;
-    assert(check(dual, invalidDual, Verified, false) == Failed);
-    assert(check(dual, invalidDual, Releasing, false) == Failed);
-    invalidDual.screens[1] = secondary;
-    assert(check(dual, invalidDual, Releasing, false) == Failed);
-    expectRelease(dual, added, originals, false, 0);
     expectRelease(trial, extended, prior, false, 0);
     expectRelease(trial, extended, prior, true, 1);
     expectRelease(hold, (Layout){{owned}, 1, owned.id, kCGErrorSuccess}, empty, false, 1);
