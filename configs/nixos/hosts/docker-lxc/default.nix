@@ -4,16 +4,11 @@
   imports = [
     ../dev-lxc/default.nix
     ../../optional/lxc-container.nix
-    ../../optional/docker-storage.nix
     ./packages.nix
+    ./storage.nix
     ./rclone-b2-backup.nix
     ./github-backup-sync.nix
   ];
-
-  services.dockerStorage = {
-    runtime = "ssd/scratch/docker";
-    volumes = "ssd/docker/volumes";
-  };
 
   networking.hostName = lib.mkForce "docker-lxc";
   networking.firewall.allowedTCPPorts = [ 9001 ];

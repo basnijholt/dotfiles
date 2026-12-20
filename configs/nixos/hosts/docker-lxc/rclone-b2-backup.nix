@@ -29,7 +29,7 @@
         --stats-one-line \
         --transfers 4 \
         --fast-list
-    '' + lib.optionalString config.services.dockerStorage.enable ''
+    '' + lib.optionalString config.local.dockerStorageSplit ''
       mirror=/mnt/tank/backups/ssd/docker/volumes
       read -r id source type vfs fs <<< "$(${pkgs.util-linux}/bin/findmnt --nocanonicalize -rn -M "$mirror" -o ID,SOURCE,FSTYPE,VFS-OPTIONS,FS-OPTIONS)"
       db=$mirror/metadata.db
