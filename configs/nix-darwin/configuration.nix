@@ -110,10 +110,6 @@
       TrackpadFourFingerHorizSwipeGesture = 2;
       TrackpadFourFingerVertSwipeGesture = 2;
     };
-    # KeepingYouAwake only keeps the system awake (caffeinate -i, not -di), so
-    # displays still turn off when idle and the screen still locks.
-    CustomUserPreferences."info.marcel-dierkes.KeepingYouAwake"."info.marcel-dierkes.KeepingYouAwake.AllowDisplaySleep" =
-      true;
   };
 
   # Remote Login (SSH) on every Mac. On macOS 26 this also lets FileVault be
@@ -132,6 +128,15 @@
     ''
       # Configure Terminal.app to use Option as Meta key (for Alt+Arrow word navigation)
       ${asUser} defaults write com.apple.Terminal useOptionAsMetaKey -bool true
+
+      # Let displays sleep while KeepingYouAwake keeps the system awake.
+      # macOS denies access to the app container from the system launchd domain.
+      launchdManager=$(/bin/launchctl managername)
+      if [ "$launchdManager" = System ]; then
+        echo "Deferring KeepingYouAwake defaults in the system launchd domain; run a manual darwin-rebuild switch from Terminal or SSH." >&2
+      else
+        ${asUser} defaults write info.marcel-dierkes.KeepingYouAwake info.marcel-dierkes.KeepingYouAwake.AllowDisplaySleep -bool true
+      fi
 
       # Start the screensaver (which locks the screen) after an idle timeout. Needed
       # on hosts that never turn the display off but still want to lock when idle.

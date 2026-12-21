@@ -42,6 +42,9 @@ Before publishing the signed `main` update, manually switch the M2 from its loca
 The old target also lacks `services.comin.machineId`, which prevents comin from evaluating it.
 The pinned upstream v0.15.0 source still reports v0.14.0 in `comin --version`.
 
+System-domain activations (boot and Comin) defer the KeepingYouAwake preference because macOS denies access to its app container in that context.
+To bootstrap the preference, run the switch manually from Terminal (Aqua) or SSH (Background).
+
 Comin tracks only Bas-signed commits on `main` and switches the M1 and M2 automatically.
 Both personal M5 profiles, the work M5, and Marcella's Mac require manual approval because desktop Homebrew activation runs `--force-cleanup --zap`.
 The live personal M5 also has a newer local lock with an Input Monitoring grant tied to its Python executable.
