@@ -9,7 +9,12 @@
 #   otherwise the request can leave over Wi-Fi and be denied by the NFS export ACLs.
 # - soft: Return errors instead of hanging when NAS unreachable
 # - NFSv4 handles reconnection automatically when NAS comes back
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   # systemctl maps each path to its .mount unit.
@@ -79,6 +84,25 @@ in
     device = "nas.local:/mnt/tank/frigate";
     fsType = "nfs";
     options = nfsOptions;
+  };
+
+  # Docker restores containers before Compose runs. A bind made before NFS
+  # arrives keeps pointing at the local directory even after the mount succeeds.
+  # Fail fast so boot can continue while nfs-mounts-retry brings the NAS back.
+  systemd.services.docker = {
+    preStart = lib.mkBefore ''
+      for mount in /mnt/data /opt/stacks; do
+        if ! ${pkgs.util-linux}/bin/findmnt --nocanonicalize -t nfs,nfs4 -M "$mount" >/dev/null; then
+          echo "Waiting for NFS mount $mount before starting Docker" >&2
+          exit 1
+        fi
+      done
+    '';
+    serviceConfig = {
+      Restart = "on-failure";
+      RestartSec = 30;
+    };
+    startLimitIntervalSec = 0;
   };
 
   # A mount unit tries once, and bg only retries after a timeout, not an error
