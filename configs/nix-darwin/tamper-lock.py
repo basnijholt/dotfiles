@@ -334,7 +334,7 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
                 raise RuntimeError(f"could not open physical HID devices ({uint(open_result).value:#010x})")
             cleanup.callback(close, manager, 0)
 
-            # The built-in trackpad can deliver pointer events without HID values.
+            # The built-in trackpad sends the HID manager nothing, so watch its pointer events instead.
             try:
                 cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
                 tap_callback = ctypes.CFUNCTYPE(ptr, ptr, uint, ptr, ptr)
@@ -356,7 +356,7 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
 
                 # Only pointer events: button down, movement, left drag, scroll, and gestures.
                 mask = sum(1 << kind for kind in (1, 3, 5, 6, 22, 29))
-                tap = create_tap(0, 0, 1, mask, on_pointer, None)  # HID, head insert, listen only.
+                tap = create_tap(0, 0, 1, mask, on_pointer, None)  # HID (works without root), head insert, listen only.
                 if not tap:
                     raise RuntimeError("could not create tap")
                 cleanup.callback(release, tap)

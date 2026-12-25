@@ -64,8 +64,10 @@ Once the session is unlocked and physically idle for ten minutes, the guard also
 The first observation of each device class establishes a baseline, so being already docked does not itself trigger a lock.
 Brief hardware changes between polls can be missed, and a frame or input can get through before the lock.
 This best-effort lock is intended for docked use and supplements the normal macOS auto-lock.
-When the pointer event tap is available, clicks, movement, scrolling, and gestures on the built-in trackpad count as physical input and reset the idle timer.
-Unreadable physical devices, virtual devices, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.
+Clicks, movement, scrolling, and gestures on the built-in trackpad count as physical input, read through a listen-only event tap because the trackpad reports nothing to the HID manager.
+Pointer events that an agent or another program posts do not count.
+Unreadable physical devices, virtual keyboards, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.
+If the event tap cannot open, the agent logs one warning and only keyboards and external mice count.
 If the HID manager cannot open, the agent logs one warning and the normal macOS auto-lock stays in effect.
 
 If the physical-idle lock is unavailable, check `~/Library/Logs/tamper-lock.log`.
