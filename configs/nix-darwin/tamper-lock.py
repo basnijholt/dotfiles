@@ -12,8 +12,8 @@ import plistlib
 import subprocess
 import sys
 import time
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from threading import Thread
 from xml.parsers.expat import ExpatError
@@ -88,15 +88,26 @@ def read_attachments(class_name: str, matches: Callable[[dict], bool]) -> frozen
     return frozenset(attached)
 
 
+kHIDPage_GenericDesktop = 0x01
+kHIDUsage_GD_Mouse = 0x02
+kHIDUsage_GD_Keyboard = 0x06
+MOUSE_KEYBOARD_USAGES = (kHIDUsage_GD_Mouse, kHIDUsage_GD_Keyboard)
+
+
 def is_external_input(entry: dict) -> bool:
     if entry.get("Built-In") or entry.get("Transport") not in ("USB", "Bluetooth", "Bluetooth Low Energy", "BluetoothLowEnergy"):
         return False
-    # Generic Desktop usage 2 is a mouse and 6 is a keyboard; composite interfaces can list either in usage pairs.
-    if entry.get("PrimaryUsagePage") == 1 and entry.get("PrimaryUsage") in (2, 6):
+    if (
+        entry.get("PrimaryUsagePage") == kHIDPage_GenericDesktop
+        and entry.get("PrimaryUsage") in MOUSE_KEYBOARD_USAGES
+    ):
         return True
+    # Composite interfaces can advertise the device type in their usage pairs instead.
     pairs = entry.get("DeviceUsagePairs")
     return isinstance(pairs, list) and any(
-        isinstance(pair, dict) and pair.get("DeviceUsagePage") == 1 and pair.get("DeviceUsage") in (2, 6)
+        isinstance(pair, dict)
+        and pair.get("DeviceUsagePage") == kHIDPage_GenericDesktop
+        and pair.get("DeviceUsage") in MOUSE_KEYBOARD_USAGES
         for pair in pairs
     )
 
@@ -295,118 +306,180 @@ def bind(library, name, restype, *argtypes):
     return fn
 
 
-def run_physical_idle(idle: PhysicalIdle) -> None:
+@contextmanager
+def watch_hid_input(hid, cf, current_loop, mode, on_input: Callable[[], None]) -> Iterator[None]:
     ptr, uint, index = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_long
     boolean, status = ctypes.c_ubyte, ctypes.c_int
     callback_type = ctypes.CFUNCTYPE(None, ptr, status, ptr, ptr)
+    data_create = bind(cf, "CFDataCreate", ptr, ptr, ctypes.c_char_p, index)
+    plist_create = bind(cf, "CFPropertyListCreateWithData", ptr, ptr, ptr, ctypes.c_ulong, ptr, ptr)
+    release = bind(cf, "CFRelease", None, ptr)
+    create = bind(hid, "IOHIDManagerCreate", ptr, ptr, uint)
+    match = bind(hid, "IOHIDManagerSetDeviceMatchingMultiple", None, ptr, ptr)
+    register = bind(hid, "IOHIDManagerRegisterInputValueCallback", None, ptr, callback_type, ptr)
+    schedule = bind(hid, "IOHIDManagerScheduleWithRunLoop", None, ptr, ptr, ptr)
+    unschedule = bind(hid, "IOHIDManagerUnscheduleFromRunLoop", None, ptr, ptr, ptr)
+    open_manager = bind(hid, "IOHIDManagerOpen", status, ptr, uint)
+    close = bind(hid, "IOHIDManagerClose", status, ptr, uint)
+    element_of = bind(hid, "IOHIDValueGetElement", ptr, ptr)
+    page_of = bind(hid, "IOHIDElementGetUsagePage", uint, ptr)
+    usage_of = bind(hid, "IOHIDElementGetUsage", uint, ptr)
+    relative = bind(hid, "IOHIDElementIsRelative", boolean, ptr)
+    integer = bind(hid, "IOHIDValueGetIntegerValue", index, ptr)
+
+    kHIDPage_KeyboardOrKeypad = 0x07
+    kHIDPage_Button = 0x09
+    kHIDPage_Consumer = 0x0C
+    kHIDUsage_GD_X = 0x30
+    kHIDUsage_GD_Y = 0x31
+    kHIDUsage_GD_Wheel = 0x38
+    kHIDUsage_Csmr_ACPan = 0x238
+    press_pages = (kHIDPage_KeyboardOrKeypad, kHIDPage_Button)
+    motion_usages = {
+        kHIDPage_GenericDesktop: (kHIDUsage_GD_X, kHIDUsage_GD_Y, kHIDUsage_GD_Wheel),
+        kHIDPage_Consumer: (kHIDUsage_Csmr_ACPan,),
+    }
+
+    @callback_type
+    def on_value(_context, result, _sender, value):
+        if result or not value:
+            return
+        element = element_of(value)
+        page = page_of(element)
+        # Recognize presses without reading individual key or button IDs.
+        relevant = page in press_pages or (
+            page in motion_usages and relative(element) and usage_of(element) in motion_usages[page]
+        )
+        if relevant and integer(value):
+            on_input()
+
+    # Match physical mouse/keyboard collections only, not device-arrival events.
+    matching = plistlib.dumps([
+        {"DeviceUsagePage": kHIDPage_GenericDesktop, "DeviceUsage": usage, "Transport": transport}
+        for usage in MOUSE_KEYBOARD_USAGES
+        for transport in ("USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI")
+    ])
+    kCFPropertyListImmutable = 0
+    kIOHIDOptionsTypeNone = 0  # Observe only; do not seize devices.
+    with ExitStack() as cleanup:
+        data = data_create(None, matching, len(matching))
+        if not data:
+            raise RuntimeError("could not create HID matching data")
+        cleanup.callback(release, data)
+        matches = plist_create(None, data, kCFPropertyListImmutable, None, None)
+        if not matches:
+            raise RuntimeError("could not parse HID matches")
+        cleanup.callback(release, matches)
+        manager = create(None, kIOHIDOptionsTypeNone)
+        if not manager:
+            raise RuntimeError("could not create HID manager")
+        cleanup.callback(release, manager)
+        match(manager, matches)
+        register(manager, on_value, None)
+        schedule(manager, current_loop, mode)
+        cleanup.callback(unschedule, manager, current_loop, mode)
+        open_result = open_manager(manager, kIOHIDOptionsTypeNone)
+        if open_result:
+            raise RuntimeError(f"could not open physical HID devices ({uint(open_result).value:#010x})")
+        cleanup.callback(close, manager, kIOHIDOptionsTypeNone)
+        yield  # The suspended generator owns on_value until the manager is torn down.
+
+
+@contextmanager
+def watch_pointer_events(cf, current_loop, mode, on_input: Callable[[], None]) -> Iterator[None]:
+    ptr, uint, index = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_long
+    cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    callback_type = ctypes.CFUNCTYPE(ptr, ptr, uint, ptr, ptr)
+    create_tap = bind(cg, "CGEventTapCreate", ptr, uint, uint, uint, ctypes.c_uint64, callback_type, ptr)
+    event_field = bind(cg, "CGEventGetIntegerValueField", ctypes.c_int64, ptr, uint)
+    enable = bind(cg, "CGEventTapEnable", None, ptr, ctypes.c_bool)
+    invalidate = bind(cf, "CFMachPortInvalidate", None, ptr)
+    release = bind(cf, "CFRelease", None, ptr)
+
+    kCGEventTapDisabledByTimeout = 0xFFFFFFFE
+    kCGEventTapDisabledByUserInput = 0xFFFFFFFF
+    kCGEventSourceUnixProcessID = 41
+    kCGEventSourceUserData = 42
+    kCGEventSourceStateID = 45
+    kCGEventSourceStateHIDSystemState = 1
+    kCGEventMouseMoved = 5
+    kCGMouseEventDeltaX = 4
+    kCGMouseEventDeltaY = 5
+
+    @callback_type
+    def on_pointer(_proxy, kind, event, _context):
+        if kind in (kCGEventTapDisabledByTimeout, kCGEventTapDisabledByUserInput):
+            enable(tap, True)
+            return event
+        # Synthetic events carry the poster's PID, its user data, or a non-hardware state.
+        physical = (
+            event_field(event, kCGEventSourceUnixProcessID) == event_field(event, kCGEventSourceUserData) == 0
+            and event_field(event, kCGEventSourceStateID) == kCGEventSourceStateHIDSystemState
+        )
+        if physical and (
+            kind != kCGEventMouseMoved or event_field(event, kCGMouseEventDeltaX) or event_field(event, kCGMouseEventDeltaY)
+        ):
+            on_input()
+        return event
+
+    kCGEventLeftMouseDown = 1
+    kCGEventRightMouseDown = 3
+    kCGEventLeftMouseDragged = 6
+    kCGEventScrollWheel = 22
+    NSEventTypeGesture = 29  # No public CGEventType name for gestures.
+    pointer_events = (
+        kCGEventLeftMouseDown, kCGEventRightMouseDown, kCGEventMouseMoved,
+        kCGEventLeftMouseDragged, kCGEventScrollWheel, NSEventTypeGesture,
+    )
+    mask = sum(1 << kind for kind in pointer_events)
+    kCGHIDEventTap = 0  # Works without root.
+    kCGHeadInsertEventTap = 0
+    kCGEventTapOptionListenOnly = 1
+    with ExitStack() as cleanup:
+        tap = create_tap(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, on_pointer, None)
+        if not tap:
+            raise RuntimeError("could not create tap")
+        cleanup.callback(release, tap)
+        cleanup.callback(invalidate, tap)
+        create_source = bind(cf, "CFMachPortCreateRunLoopSource", ptr, ptr, ptr, index)
+        source_order = 0
+        source = create_source(None, tap, source_order)
+        if not source:
+            raise RuntimeError("could not create run loop source")
+        cleanup.callback(release, source)
+        bind(cf, "CFRunLoopAddSource", None, ptr, ptr, ptr)(current_loop, source, mode)
+        yield  # The run loop may call on_pointer until the tap is invalidated.
+
+
+def run_physical_idle(idle: PhysicalIdle) -> None:
+    ptr, uint = ctypes.c_void_p, ctypes.c_uint32
+    kIOHIDRequestTypeListenEvent = 1
+    kIOHIDAccessTypeGranted = 0
     try:
         hid = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
-        if bind(hid, "IOHIDCheckAccess", uint, uint)(1) != 0:  # kIOHIDRequestTypeListenEvent
+        check_access = bind(hid, "IOHIDCheckAccess", uint, uint)
+        if check_access(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted:
             raise RuntimeError(
                 f"Input Monitoring not allowed for {sys.executable}. Check System Settings > Privacy & Security, "
                 "then restart the LaunchAgent."
             )
         cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-        data_create = bind(cf, "CFDataCreate", ptr, ptr, ctypes.c_char_p, index)
-        plist_create = bind(cf, "CFPropertyListCreateWithData", ptr, ptr, ptr, ctypes.c_ulong, ptr, ptr)
-        release = bind(cf, "CFRelease", None, ptr)
         current_loop = bind(cf, "CFRunLoopGetCurrent", ptr)()
         mode = ptr.in_dll(cf, "kCFRunLoopDefaultMode")
-        run = bind(cf, "CFRunLoopRunInMode", status, ptr, ctypes.c_double, boolean)
-        create = bind(hid, "IOHIDManagerCreate", ptr, ptr, uint)
-        match = bind(hid, "IOHIDManagerSetDeviceMatchingMultiple", None, ptr, ptr)
-        register = bind(hid, "IOHIDManagerRegisterInputValueCallback", None, ptr, callback_type, ptr)
-        schedule = bind(hid, "IOHIDManagerScheduleWithRunLoop", None, ptr, ptr, ptr)
-        unschedule = bind(hid, "IOHIDManagerUnscheduleFromRunLoop", None, ptr, ptr, ptr)
-        open_manager = bind(hid, "IOHIDManagerOpen", status, ptr, uint)
-        close = bind(hid, "IOHIDManagerClose", status, ptr, uint)
-        element_of = bind(hid, "IOHIDValueGetElement", ptr, ptr)
-        page_of = bind(hid, "IOHIDElementGetUsagePage", uint, ptr)
-        usage_of = bind(hid, "IOHIDElementGetUsage", uint, ptr)
-        relative = bind(hid, "IOHIDElementIsRelative", boolean, ptr)
-        integer = bind(hid, "IOHIDValueGetIntegerValue", index, ptr)
-
-        @callback_type
-        def on_value(_context, result, _sender, value):
-            if result or not value:
-                return
-            element = element_of(value)
-            page = page_of(element)
-            # Check for a press, relative X/Y, or vertical/horizontal scrolling without reading key or button IDs.
-            relevant = page in (7, 9) or (
-                page in (1, 12) and relative(element)
-                and (page, usage_of(element)) in ((1, 0x30), (1, 0x31), (1, 0x38), (12, 0x238))
-            )
-            if relevant and integer(value):
-                idle.input()
-
-        # Match physical mouse/keyboard collections only, not device-arrival events.
-        matching = plistlib.dumps([
-            {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
-            for usage in (2, 6)
-            for transport in ("USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI")
-        ])
+        run = bind(cf, "CFRunLoopRunInMode", ctypes.c_int, ptr, ctypes.c_double, ctypes.c_ubyte)
+        kCFRunLoopRunTimedOut = 3
         with ExitStack() as cleanup:
-            data = data_create(None, matching, len(matching))
-            if not data:
-                raise RuntimeError("could not create HID matching data")
-            cleanup.callback(release, data)
-            matches = plist_create(None, data, 0, None, None)
-            if not matches:
-                raise RuntimeError("could not parse HID matches")
-            cleanup.callback(release, matches)
-            manager = create(None, 0)
-            if not manager:
-                raise RuntimeError("could not create HID manager")
-            cleanup.callback(release, manager)
-            match(manager, matches)
-            register(manager, on_value, None)  # Keep the callback alive through the run loop.
-            schedule(manager, current_loop, mode)
-            cleanup.callback(unschedule, manager, current_loop, mode)
-            open_result = open_manager(manager, 0)  # Observe only; do not seize devices.
-            if open_result:
-                raise RuntimeError(f"could not open physical HID devices ({uint(open_result).value:#010x})")
-            cleanup.callback(close, manager, 0)
-
+            cleanup.enter_context(watch_hid_input(hid, cf, current_loop, mode, idle.input))
             # The built-in trackpad sends the HID manager nothing, so watch its pointer events instead.
             try:
-                cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
-                tap_callback = ctypes.CFUNCTYPE(ptr, ptr, uint, ptr, ptr)
-                create_tap = bind(cg, "CGEventTapCreate", ptr, uint, uint, uint, ctypes.c_uint64, tap_callback, ptr)
-                event_field = bind(cg, "CGEventGetIntegerValueField", ctypes.c_int64, ptr, uint)
-                enable = bind(cg, "CGEventTapEnable", None, ptr, ctypes.c_bool)
-                invalidate = bind(cf, "CFMachPortInvalidate", None, ptr)
-
-                @tap_callback
-                def on_pointer(_proxy, kind, event, _context):
-                    if kind in (0xFFFFFFFE, 0xFFFFFFFF):  # Tap disabled by timeout or user input.
-                        enable(tap, True)
-                        return event
-                    # Synthetic events carry the poster's PID (41), its user data (42) or a non-hardware state (45).
-                    physical = event_field(event, 41) == event_field(event, 42) == 0 and event_field(event, 45) == 1
-                    if physical and (kind != 5 or event_field(event, 4) or event_field(event, 5)):  # Skip zero-delta moves.
-                        idle.input()
-                    return event
-
-                # Only pointer events: button down, movement, left drag, scroll, and gestures.
-                mask = sum(1 << kind for kind in (1, 3, 5, 6, 22, 29))
-                tap = create_tap(0, 0, 1, mask, on_pointer, None)  # HID (works without root), head insert, listen only.
-                if not tap:
-                    raise RuntimeError("could not create tap")
-                cleanup.callback(release, tap)
-                cleanup.callback(invalidate, tap)
-                source = bind(cf, "CFMachPortCreateRunLoopSource", ptr, ptr, ptr, index)(None, tap, 0)
-                if not source:
-                    raise RuntimeError("could not create run loop source")
-                cleanup.callback(release, source)
-                bind(cf, "CFRunLoopAddSource", None, ptr, ptr, ptr)(current_loop, source, mode)
+                cleanup.enter_context(watch_pointer_events(cf, current_loop, mode, idle.input))
             except (OSError, AttributeError, ctypes.ArgumentError, RuntimeError) as exc:
                 logging.warning("Physical pointer event tap unavailable (%s); continuing with HID input only", exc)
 
             cleanup.callback(idle.invalidate_hardware)  # No join: pending reads cannot act on their own.
             while True:
                 idle.poll_hardware()
-                if run(mode, 1.0, False) != 3:  # kCFRunLoopRunTimedOut
+                if run(mode, 1.0, False) != kCFRunLoopRunTimedOut:
                     raise RuntimeError("HID run loop stopped")
     except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
         logging.warning("Physical idle monitoring unavailable: %s", exc)

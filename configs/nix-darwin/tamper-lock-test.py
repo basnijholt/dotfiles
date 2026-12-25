@@ -8,7 +8,7 @@ import unittest
 import weakref
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 SPEC = importlib.util.spec_from_file_location("tamper_lock", Path(__file__).with_name("tamper-lock.py"))
 assert SPEC and SPEC.loader
@@ -674,6 +674,18 @@ class HIDTests(unittest.TestCase):
         self.assertEqual(len(log.output), 1)
         self.assertIn("event tap", log.output[0])
         self.lock.assert_called_once_with()
+
+    def test_partial_tap_is_cleaned_up_before_the_run_loop(self):
+        self.api.CFMachPortCreateRunLoopSource.return_value = None
+
+        def check_cleanup():
+            cleanup = [
+                entry for entry in self.api.method_calls if entry[0] in ("CFMachPortInvalidate", "CFRelease")
+            ]
+            self.assertEqual(cleanup, [call.CFMachPortInvalidate(2), call.CFRelease(2)])
+
+        with self.assertLogs(level="WARNING"):
+            self.observe(check_cleanup)
 
     def test_event_tap_is_listen_only_and_excludes_keyboards(self):
         self.observe(lambda: None)
