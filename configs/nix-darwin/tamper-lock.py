@@ -1,7 +1,7 @@
 """Lock a Mac on hardware changes or physical input.
 
 Headless mode checks the hardware every second and locks on changes.
-Physical idle mode locks on the first physical input or hardware change after an idle interval.
+Physical idle mode waits until nobody has touched the Mac for a set time, then locks on the next touch or hardware change.
 """
 
 import argparse
@@ -273,7 +273,7 @@ class PhysicalIdle:
             self.sample.start()
 
     def apply_sample(self, sample: HardwareSample, now: float) -> bool:
-        """Return whether the finished sample ended the current idle interval."""
+        """Return whether the sample showed or caused a lock, so this poll must not start another one."""
         curr = sample.state
         if curr is not None and curr.screen_locked is True:
             # A real lock observation breaks continuity even if the sweep ran long.
