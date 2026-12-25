@@ -104,7 +104,10 @@ Never stop either display provider or roll back with the lid closed.
 Leave BetterDisplay installed but turn off its own automatic start and quit the app, since replacing its launch agent does not quit it.
 Use `inspect` to confirm that only the awake, usable, independent built-in main remains before switching.
 Comin automatically applies Bas-signed commits on `main`, so make the first switch by hand before merging the opt-in.
-Run `comin suspend` first and `comin resume` after merging the opt-in, because any other commit on `main` would switch the agent back to BetterDisplay in between.
+Until the opt-in is on `main`, another deployment could switch the agent back to BetterDisplay.
+Before switching, wait until `comin status` shows no running deployment and run `comin suspend`.
+After merging, keep the lid open, wait until `comin status` shows the merged commit, run `comin resume`, and check that `serve` still runs once Comin has deployed it.
+If Comin restarted in the meantime and `comin resume` reports that it is not suspended, run `comin suspend` and then `comin resume`.
 In your local checkout, set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` in [`flake.nix`](flake.nix) and run `sudo darwin-rebuild switch --flake .#<profile>` from this directory.
 On the personal M5, select the headless profile explicitly with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.
 `nixswitch` still selects the daily profile on that Mac.
