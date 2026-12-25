@@ -444,13 +444,15 @@ class PhysicalIdleTests(unittest.TestCase):
 class HIDTests(unittest.TestCase):
     def setUp(self):
         self.api = self.enterContext(patch.object(tamper_lock.ctypes, "CDLL")).return_value
-        self.enterContext(patch.object(tamper_lock.ctypes.c_void_p, "in_dll"))
+        self.mode = self.enterContext(patch.object(tamper_lock.ctypes.c_void_p, "in_dll")).return_value
         self.console = self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
         self.enterContext(patch.object(tamper_lock, "read_hardware_state", side_effect=AssertionError("unstubbed probe")))
         self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=1000))
         self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
         self.api.IOHIDCheckAccess.return_value = self.api.IOHIDManagerOpen.return_value = 0
         self.api.CFRunLoopRunInMode.return_value = 1  # Prevent a hang if a failed open still enters the loop.
+        self.api.CGEventTapCreate.return_value = 2
+        self.api.CFMachPortCreateRunLoopSource.return_value = 3
 
     def run_monitor(self):
         tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=False))
@@ -471,6 +473,13 @@ class HIDTests(unittest.TestCase):
         self.api.IOHIDValueGetIntegerValue.return_value = amount
         callback = self.api.IOHIDManagerRegisterInputValueCallback.call_args.args[1]
         callback(None, result, None, 1)
+
+    def emit_pointer(self, kind, *, pid=0, state=1, user_data=0, dx=0, dy=0):
+        fields = {4: dx, 5: dy, 41: pid, 42: user_data, 45: state}
+        self.api.CGEventGetIntegerValueField.side_effect = lambda _event, field: fields[field]
+        args = self.api.CGEventTapCreate.call_args
+        self.assertIsNotNone(args, "CGEventTapCreate was not called")
+        args.args[4](None, kind, 1, None)
 
     def test_slow_sample_does_not_block_input_or_act_after_stop(self):
         entered, release = threading.Event(), threading.Event()
@@ -579,6 +588,82 @@ class HIDTests(unittest.TestCase):
                 self.lock.assert_called_once_with()
                 if axis is None:
                     self.api.IOHIDElementGetUsage.assert_not_called()
+
+    def test_each_physical_pointer_event_locks_at_threshold(self):
+        for kind, dx, dy in ((1, 0, 0), (3, 0, 0), (5, -1, 0), (5, 0, 1), (6, 0, 0), (22, 0, 0), (29, 0, 0)):
+            with self.subTest(kind=kind, dx=dx, dy=dy):
+                self.clock.return_value = 1000
+                self.lock.reset_mock()
+
+                def resume():
+                    self.clock.return_value = 1600
+                    self.emit_pointer(kind, dx=dx, dy=dy)
+
+                self.observe(resume)
+                self.lock.assert_called_once_with()
+
+    def test_trackpad_activity_prevents_false_lock_on_keyboard_input(self):
+        def activity():
+            self.clock.return_value = 1599
+            self.emit_pointer(22)
+            self.clock.return_value = 1600
+            self.emit(7)
+
+        self.observe(activity)
+        self.lock.assert_not_called()
+
+    def test_synthetic_events_and_zero_delta_moves_neither_lock_nor_reset_idle(self):
+        def activity():
+            for now in (1599, 1600):
+                self.clock.return_value = now
+                self.emit_pointer(1, pid=123)
+                self.emit_pointer(22, state=0)
+                self.emit_pointer(29, user_data=42)  # MindRoom desktop control stamps events.
+                self.emit_pointer(5)
+                self.lock.assert_not_called()
+            self.emit(7)
+
+        self.observe(activity)
+        self.lock.assert_called_once_with()
+
+    def test_disabled_notices_reenable_tap_without_counting_as_input(self):
+        def activity():
+            for now, kind in ((1599, 0xFFFFFFFE), (1600, 0xFFFFFFFF)):
+                self.clock.return_value = now
+                self.emit_pointer(kind)
+                self.api.CGEventTapEnable.assert_called_once_with(2, True)
+                self.api.CGEventTapEnable.reset_mock()
+                self.lock.assert_not_called()
+            self.emit(7)
+
+        self.observe(activity)
+        self.lock.assert_called_once_with()
+
+    def test_failed_event_tap_warns_once_and_keyboard_still_locks(self):
+        self.api.CGEventTapCreate.return_value = None
+
+        def resume():
+            self.clock.return_value = 1600
+            self.emit(7)
+
+        with self.assertLogs(level="WARNING") as log:
+            self.observe(resume)
+        self.assertEqual(len(log.output), 1)
+        self.assertIn("event tap", log.output[0])
+        self.lock.assert_called_once_with()
+
+    def test_event_tap_is_listen_only_and_excludes_keyboards(self):
+        self.observe(lambda: None)
+        api = self.api
+        api.CGEventTapCreate.assert_called_once()
+        location, placement, options, mask, _, context = api.CGEventTapCreate.call_args.args
+        self.assertEqual((location, placement, options, context), (0, 0, 1, None))
+        self.assertEqual([kind for kind in range(64) if mask & (1 << kind)], [1, 3, 5, 6, 22, 29])
+        api.CFMachPortCreateRunLoopSource.assert_called_once_with(None, 2, 0)
+        api.CFRunLoopAddSource.assert_called_once_with(api.CFRunLoopGetCurrent.return_value, 3, self.mode)
+        api.CFMachPortInvalidate.assert_called_once_with(2)
+        api.CFRelease.assert_any_call(2)
+        api.CFRelease.assert_any_call(3)
 
 
 class LockTests(unittest.TestCase):

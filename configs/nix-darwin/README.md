@@ -59,12 +59,12 @@ After a self-reload, verify `/run/current-system` and the activation effects dir
 
 ## Physical-idle lock on the daily M5
 
-The daily M5 requests the native macOS lock on the first observed physical key press, mouse button press, relative movement, or scroll after ten minutes without that input.
+The daily M5 requests the native macOS lock on the first physical input it observes after ten idle minutes.
 Once the session is unlocked and physically idle for ten minutes, the guard also polls for a lid opening, AC power disconnecting, or an external display, keyboard, mouse, or Thunderbolt dock connecting or disconnecting.
 The first observation of each device class establishes a baseline, so being already docked does not itself trigger a lock.
 Brief hardware changes between polls can be missed, and a frame or input can get through before the lock.
 This best-effort lock is intended for docked use and supplements the normal macOS auto-lock.
-Activity using only the built-in trackpad, especially gestures and scrolling, is unverified and may not reset the idle timer.
+When the pointer event tap is available, clicks, movement, scrolling, and gestures on the built-in trackpad count as physical input and reset the idle timer.
 Unreadable physical devices, virtual devices, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.
 If the HID manager cannot open, the agent logs one warning and the normal macOS auto-lock stays in effect.
 
