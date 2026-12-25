@@ -1,4 +1,14 @@
 // SPDX-License-Identifier: MIT
+//
+// launchd runs serve in the primary user's Aqua session.
+// The serve process owns one Nix 5K display for its lifetime.
+// Once acquired, the display stays up even if setup or verification fails.
+// A stop signal ends the owner and releases the display.
+// The owner starts inspect --watch before creating the display and sends its ID.
+// A fresh exec can read the mode without using the process that created it.
+// The verifier reports layout changes but cannot release the display.
+// Closing the pipe tells the verifier the owner is going away.
+
 #import <ApplicationServices/ApplicationServices.h>
 #import <Foundation/Foundation.h>
 #include <dispatch/dispatch.h>
@@ -19,12 +29,12 @@
 #include <unistd.h>
 
 static const uint32_t vendor = 0x4e58, model = 0x0501, serial = 0x4e495835;
-enum { logicalWidth = 2560, logicalHeight = 1440, refresh = 60, startupSeconds = 5, trialSeconds = 12 };
+enum { logicalWidth = 2560, logicalHeight = 1440, refresh = 60, startupSeconds = 5 };
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "stop flag must be safe in a signal handler");
 static atomic_int stopping;
 static void stop(int sig) { stopping = sig; }
-// Only an explicit stop may exit while a retained owner is blocked in a private call.
-static void stopRetainedSetup(int sig) { (void)sig; _exit(0); }
+// Only an explicit stop may exit while the owner is blocked in a private call.
+static void stopDuringSetup(int sig) { (void)sig; _exit(0); }
 static void setStopHandler(void (*action)(int)) {
     struct sigaction handler = {.sa_handler = action};
     sigaction(SIGINT, &handler, NULL);
@@ -100,18 +110,7 @@ typedef struct {
 } Display;
 
 typedef struct { Display screens[8]; uint32_t count; CGDirectDisplayID primary; CGError error; } Layout;
-typedef enum { Legacy, Stage, Serve } OwnerMode;
-typedef struct { CGDirectDisplayID owned; Display original; OwnerMode mode; } Goal;
-_Static_assert(sizeof(Goal) <= PIPE_BUF, "verifier handshake must fit one atomic pipe write");
-typedef enum { Waiting, Ready, HeldAsleep, Done, Failed } Check;
-typedef enum { Starting, Verified, Releasing } Phase;
-typedef enum { UnknownLayout, Degraded, AdditivePair, NativeSole, NativePanel, NativeAsleep } RetainedState;
-
-static Goal makeGoal(CGDirectDisplayID owned, CGDirectDisplayID originalMain, const Layout *before) {
-    Goal goal = {.owned = owned};
-    if (originalMain) goal.original = before->screens[0];
-    return goal;
-}
+typedef enum { Unseen, Degraded, NativeSole, NativePanel, NativeAsleep } Verification;
 
 static Layout layout(void) {
     Layout l = {0};
@@ -133,130 +132,59 @@ static Layout layout(void) {
     return l;
 }
 
-static bool identity(Display d) { return d.vendor == vendor && d.model == model && d.serial == serial; }
+static bool isNixDisplay(Display d) { return d.vendor == vendor && d.model == model && d.serial == serial; }
 static bool awake(Display d) { return d.active && !d.asleep; }
-static bool independent(Display d) { return !d.mirrored && d.usable && !CGRectIsEmpty(d.bounds); }
-static bool usable(Display d) { return awake(d) && independent(d); }
+static bool independentDesktop(Display d) { return !d.mirrored && d.usable && !CGRectIsEmpty(d.bounds); }
 static bool validBounds(CGRect r) {
     return !CGRectIsInfinite(r) && r.size.width > 0 && r.size.height > 0 &&
            isfinite(r.origin.x) && isfinite(r.origin.y) &&
            isfinite(r.origin.x + r.size.width) && isfinite(r.origin.y + r.size.height);
 }
-static bool builtinDesktop(Display d) {
-    return d.id && d.builtin && !identity(d) && validBounds(d.bounds) && independent(d);
+static bool builtInDesktop(Display d) {
+    return d.id && d.builtin && !isNixDisplay(d) && validBounds(d.bounds) && independentDesktop(d);
 }
-static bool mode5K(Display d) {
-    return d.width == logicalWidth && d.height == logicalHeight &&
+static bool nativeDesktop(Display d) {
+    return d.id && !d.builtin && isNixDisplay(d) && validBounds(d.bounds) && independentDesktop(d) &&
+           d.width == logicalWidth && d.height == logicalHeight &&
            d.bounds.size.width == logicalWidth && d.bounds.size.height == logicalHeight &&
            d.pixelsWide == 2 * logicalWidth && d.pixelsHigh == 2 * logicalHeight && fabs(d.hz - refresh) <= 0.01;
 }
-static bool expectedDesktop(Display d) {
-    return d.id && !d.builtin && validBounds(d.bounds) && identity(d) && independent(d) && mode5K(d);
-}
-static bool ready(Display d) { return awake(d) && expectedDesktop(d); }
+static bool ready(Display d) { return awake(d) && nativeDesktop(d); }
 
-static bool validOriginal(Display d) {
-    return d.id && !identity(d) && validBounds(d.bounds) && usable(d) &&
-           d.width && d.height && d.pixelsWide && d.pixelsHigh && isfinite(d.hz) && d.hz >= 0;
-}
-
-static bool canStart(Layout l, CGDirectDisplayID primary) {
-    if (l.error != kCGErrorSuccess) return false;
-    if (!primary && !l.count) return true;
-    Display d = l.screens[0];
-    return l.count == 1 && d.id == l.primary &&
-           (primary ? d.id == primary && validOriginal(d) : awake(d) && builtinDesktop(d));
-}
-
-static bool pinMatches(CFPropertyListRef pin, CFUUIDRef uuid) {
-    if (!pin || CFGetTypeID(pin) != CFStringGetTypeID() || !uuid) return false;
-    CFStringRef canonical = CFUUIDCreateString(NULL, uuid);
-    bool match = canonical && CFEqual(pin, canonical);
-    if (canonical) CFRelease(canonical);
-    return match;
-}
-
-static bool hasMigrationPin(CGDirectDisplayID id) {
-    // Read only the exact per-user domain written by defaults, with no fallback search.
-    CFPropertyListRef pin = CFPreferencesCopyValue(CFSTR("MigrationDisplayUUID"), CFSTR("org.nixos.virtual-display"),
-                                                    kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    if (!pin) return false;
-    CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(id);
-    bool match = pinMatches(pin, uuid);
-    if (uuid) CFRelease(uuid);
-    CFRelease(pin);
-    return match;
-}
-
-static bool canServe(Layout l, bool (*pinned)(CGDirectDisplayID)) {
+static bool canServe(Layout l) {
     if (l.error != kCGErrorSuccess) return false;
     if (!l.count) return true;
     Display d = l.screens[0];
-    return l.count == 1 && d.id == l.primary && validOriginal(d) &&
-           (d.builtin || (d.vendor == 0x0896 && d.model == 0xceed && d.serial &&
-                          d.bounds.origin.x == 0 && d.bounds.origin.y == 0 && mode5K(d) && pinned(d.id)));
+    // CoreGraphics can report zero when the panel's refresh rate is unspecified.
+    return l.count == 1 && d.id == l.primary && awake(d) && builtInDesktop(d) &&
+           d.width && d.height && d.pixelsWide && d.pixelsHigh && isfinite(d.hz) && d.hz >= 0;
 }
 
-static bool sameOriginal(Display d, Display original) {
-    return validOriginal(d) && d.id == original.id && d.vendor == original.vendor &&
-           d.model == original.model && d.serial == original.serial && d.builtin == original.builtin &&
-           CGRectEqualToRect(d.bounds, original.bounds) &&
-           d.width == original.width && d.height == original.height &&
-           d.pixelsWide == original.pixelsWide && d.pixelsHigh == original.pixelsHigh && d.hz == original.hz;
+static bool verified(Verification state) {
+    return state == NativeSole || state == NativePanel || state == NativeAsleep;
 }
 
-static bool holdLayout(Layout l, Display owned) {
-    if (l.count == 1) return l.primary == owned.id;
-    if (l.count != 2) return false;
-    Display panel = l.screens[l.screens[0].id == owned.id ? 1 : 0];
-    return panel.id != owned.id && builtinDesktop(panel) &&
-           (l.primary == owned.id || l.primary == panel.id) &&
-           CGRectIsEmpty(CGRectIntersection(owned.bounds, panel.bounds));
-}
+static Verification verifyLayout(Layout l, CGDirectDisplayID owned, Verification previous) {
+    if (l.error != kCGErrorSuccess) return Degraded;
+    Display native = {0};
+    for (uint32_t i = 0; i < l.count; i++)
+        if (l.screens[i].id == owned) native = l.screens[i];
+    if (!nativeDesktop(native)) return Degraded;
 
-static Check check(Goal g, Layout l, Phase phase, bool expired) {
-    bool trial = g.original.id != 0;
-    if (l.error != kCGErrorSuccess) return !trial && phase == Starting && !expired ? Waiting : Failed;
-    Display owned = {0}, original = {0};
-    for (uint32_t i = 0; i < l.count; i++) {
-        Display d = l.screens[i];
-        if (d.id == g.owned) owned = d;
-        if (trial && d.id == g.original.id) {
-            if (original.id) return Failed;
-            original = d;
-        }
+    Verification awakeState;
+    if (l.count == 1 && l.primary == owned) {
+        awakeState = NativeSole;
+    } else if (l.count == 2) {
+        Display panel = l.screens[l.screens[0].id == owned ? 1 : 0];
+        if (panel.id == owned || !builtInDesktop(panel) ||
+            (l.primary != owned && l.primary != panel.id) ||
+            !CGRectIsEmpty(CGRectIntersection(native.bounds, panel.bounds))) return Degraded;
+        awakeState = NativePanel;
+    } else {
+        return Degraded;
     }
-    if (trial && (g.owned == g.original.id || l.primary != g.original.id ||
-                  !sameOriginal(original, g.original))) return Failed;
-    if (phase == Releasing) {
-        if (!trial) return Failed;
-        if (l.count == 1) return Done;
-        if (l.count != 2 || !owned.id) return Failed;
-        return expired ? Failed : Waiting;
-    }
-    if ((phase == Verified || !expired) && expectedDesktop(owned) &&
-        (trial ? (l.count == 2 && CGRectIsEmpty(CGRectIntersection(owned.bounds, original.bounds)))
-               : holdLayout(l, owned))) {
-        if (awake(owned)) return Ready;
-        // Sleep can preserve verification of an otherwise valid hold layout, but cannot establish it.
-        if (!trial && phase == Verified && owned.asleep) return HeldAsleep;
-    }
-    return phase == Verified || expired ? Failed : Waiting;
-}
-
-static RetainedState retainedState(Goal g, Layout l, Phase phase) {
-    if (g.original.id && check(g, l, Starting, false) == Ready) return AdditivePair;
-    g.original.id = 0; // Check the current native layout independently of the additive proof.
-    Check result = check(g, l, phase, false);
-    if (g.mode == Stage) return phase == Verified && l.count == 1 && result == Ready ? NativeSole : Degraded;
-    if (result == Ready) return l.count == 1 ? NativeSole : NativePanel;
-    return result == HeldAsleep ? NativeAsleep : Degraded;
-}
-
-static void retainedNote(OwnerMode mode, const char *message) {
-    char text[128];
-    snprintf(text, sizeof(text), "%s: %s", mode == Stage ? "stage" : "serve", message);
-    note(text);
+    if (awake(native)) return awakeState;
+    return native.asleep && verified(previous) ? NativeAsleep : Degraded;
 }
 
 static bool console(void) {
@@ -281,10 +209,10 @@ static int inspect(void) {
         Display d = l.screens[i];
         printf("%u%s%s%s [%04x:%04x:%08x] %zux%zu / %zux%zu @ %.2f Hz%s\n",
                d.id, d.id == l.primary ? " main" : "", d.builtin ? " built-in" : " non-built-in",
-               identity(d) ? " Nix 5K" : "",
+               isNixDisplay(d) ? " Nix 5K" : "",
                d.vendor, d.model, d.serial, d.width, d.height, d.pixelsWide, d.pixelsHigh, d.hz,
-               usable(d) ? "" : " (not an awake independent desktop)");
-        matches += identity(d);
+               awake(d) && independentDesktop(d) ? "" : " (not an awake independent desktop)");
+        matches += isNixDisplay(d);
         if (ready(d)) target = d;
     }
     if (!target.id || matches != 1 || l.count == sizeof(l.screens) / sizeof(*l.screens)) return 1;
@@ -293,17 +221,14 @@ static int inspect(void) {
     return 0;
 }
 
-// This exec has never created a display, so its view of the active mode is independent.
 static int watch(int channel, bool (*onConsole)(void), Layout (*snapshot)(void)) {
     const struct timespec steadyInterval = {.tv_sec = 1}, settleInterval = {.tv_nsec = 250000000};
-    Goal goal;
+    CGDirectDisplayID owned;
     signal(SIGALRM, SIG_DFL);
     alarm(startupSeconds);
-    if (read(channel, &goal, sizeof(goal)) != sizeof(goal) || !goal.owned ||
-        (goal.mode == Stage && !goal.original.id) ||
+    if (read(channel, &owned, sizeof(owned)) != sizeof(owned) || !owned ||
         fcntl(channel, F_SETFL, O_NONBLOCK) == -1) return error("missing verifier handshake");
-    Phase phase = Starting;
-    RetainedState last = UnknownLayout;
+    Verification last = Unseen;
     double until = now() + startupSeconds;
     pid_t owner = getppid();
     while (owner != 1 && getppid() == owner) {
@@ -314,40 +239,18 @@ static int watch(int channel, bool (*onConsole)(void), Layout (*snapshot)(void))
         // If the snapshot saw teardown, the owner's earlier close is already visible here.
         char unused;
         ssize_t n = read(channel, &unused, 1);
+        if (n == 0) return 0;
         if (n > 0 || (n < 0 && errno != EAGAIN)) return error("invalid verifier handshake");
-        if (goal.mode != Legacy) {
-            if (n == 0) return 0;
-            RetainedState state = retainedState(goal, l, phase);
-            if (state != last) {
-                retainedNote(goal.mode, state == AdditivePair ? "verified additive pair; original still usable main" :
-                   state == NativeSole ? "verified sole native main; original absent" :
-                   state == NativePanel ? "verified built-in pair" :
-                   state == NativeAsleep ? "native display asleep; retaining prior verification" :
-                                          "unverified/degraded layout; retaining native ownership");
-                last = state;
-            }
-            if (goal.mode == Serve) // A pinned pair is not proof of a native-only or built-in layout.
-                phase = state == NativeSole || state == NativePanel || state == NativeAsleep ? Verified : Starting;
-            else if (state == AdditivePair) phase = Verified; // Stage latches initial pair proof.
-            nanosleep(phase == Verified || now() >= until ? &steadyInterval : &settleInterval, NULL);
-            continue;
+
+        Verification state = verifyLayout(l, owned, last);
+        if (state != last) {
+            note(state == NativeSole ? "serve: verified sole native main" :
+                 state == NativePanel ? "serve: verified built-in pair" :
+                 state == NativeAsleep ? "serve: native display asleep; retaining prior verification" :
+                                        "serve: unverified/degraded layout; retaining native ownership");
+            last = state;
         }
-        if (n == 0 && phase != Releasing) {
-            if (!goal.original.id || phase == Starting) return error("owner closed the verifier channel unexpectedly");
-            phase = Releasing;
-            until = now() + 3;
-        }
-        switch (check(goal, l, phase, now() >= until)) {
-            case Done: note("trial released; original main preserved"); return 0;
-            case Failed: return error(phase == Starting ? "desktop failed verification" : "verified desktop or original layout lost");
-            case Ready:
-                if (phase == Starting) note("verified desktop at 2560x1440 / 5120x2880 @ 60 Hz");
-                phase = Verified;
-                break;
-            case HeldAsleep:
-            case Waiting: break;
-        }
-        nanosleep(phase == Verified ? &steadyInterval : &settleInterval, NULL);
+        nanosleep(verified(state) || now() >= until ? &steadyInterval : &settleInterval, NULL);
     }
     return error("display owner exited");
 }
@@ -379,33 +282,30 @@ static pid_t verifier(int readEnd, int writeEnd) {
     return result ? -1 : pid;
 }
 
-static pid_t openVerifier(int *writer, pid_t (*spawn)(int, int)) {
+static int serve(Layout before, id (*create)(id *), pid_t (*spawn)(int, int)) {
+    if (!canServe(before)) return error("existing display layout is not safe for this command");
+    setStopHandler(stop);
+    signal(SIGPIPE, SIG_IGN);
+    if (stopping) return 0;
+
+    // Preflight the verifier before risking any display creation.
     int channel[2];
-    if (pipe(channel)) { note("cannot open verifier channel"); return -1; }
+    if (pipe(channel)) return error("cannot open verifier channel");
     pid_t child = spawn(channel[0], channel[1]);
     close(channel[0]);
+    int writer = channel[1];
     if (child < 0) {
-        close(channel[1]);
-        note("cannot start verifier");
-    } else {
-        *writer = channel[1];
+        close(writer);
+        return error("cannot start verifier");
     }
-    return child;
-}
-
-static int runRetained(Goal goal, id (*create)(id *), pid_t (*spawn)(int, int)) {
-    // Preflight the verifier before risking any display creation.
-    int writer = -1;
-    pid_t child = openVerifier(&writer, spawn);
-    if (child < 0) return 1;
-    alarm(0); // Never time out an owner that might already have acquired a display in SPI.
-    setStopHandler(stopRetainedSetup);
+    alarm(0); // Never time out an owner that might already have acquired a display.
+    setStopHandler(stopDuringSetup);
     if (stopping) { close(writer); return 0; }
 
     // Observe verifier loss even if the main thread never returns from the private API.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
         while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
-        if (!stopping) retainedNote(goal.mode, "unverified/degraded; verifier unavailable");
+        if (!stopping) note("serve: unverified/degraded; verifier unavailable");
     });
     note("creating one Nix 5K desktop");
     __attribute__((objc_precise_lifetime)) id display;
@@ -416,87 +316,32 @@ static int runRetained(Goal goal, id (*create)(id *), pid_t (*spawn)(int, int)) 
         return error("CGVirtualDisplay creation failed");
     }
 
-    goal.owned = owned;
-    if (!owned) retainedNote(goal.mode, "unverified/degraded; mode setup failed; retaining native ownership");
-    if (!owned || write(writer, &goal, sizeof(goal)) != sizeof(goal)) {
+    if (!owned) note("serve: unverified/degraded; mode setup failed; retaining native ownership");
+    if (!owned || write(writer, &owned, sizeof(owned)) != sizeof(owned)) {
         close(writer);
         writer = -1;
     }
     while (!stopping) sleep(1);
-    if (writer >= 0) close(writer); // The retained verifier exits on EOF or owner exit.
+    if (writer >= 0) close(writer);
     return 0;
-}
-
-static int runOwner(CGDirectDisplayID originalMain, OwnerMode mode, double releaseAt, Layout before,
-                    bool (*pinned)(CGDirectDisplayID), id (*create)(id *), pid_t (*spawn)(int, int)) {
-    bool trial = originalMain && mode == Legacy;
-    if (mode == Serve ? !canServe(before, pinned) : !canStart(before, originalMain))
-        return error("existing display layout is not safe for this command");
-    setStopHandler(stop);
-    signal(SIGPIPE, SIG_IGN);
-    if (stopping) return trial ? error("trial cancelled") : 0;
-    if (mode == Serve && before.count && !before.screens[0].builtin) originalMain = before.primary;
-    Goal goal = makeGoal(0, originalMain, &before);
-    goal.mode = mode;
-    if (mode != Legacy) return runRetained(goal, create, spawn);
-
-    note("creating one Nix 5K desktop");
-    __attribute__((objc_precise_lifetime)) id display;
-    CGDirectDisplayID owned = setupDisplay(create, &display);
-    if (!owned) return error("CGVirtualDisplay creation or mode setup failed");
-    goal.owned = owned;
-    int writer = -1;
-    pid_t child = openVerifier(&writer, spawn);
-    if (child < 0) return 1;
-    if (write(writer, &goal, sizeof(goal)) != sizeof(goal)) {
-        close(writer);
-        return error("cannot start verifier");
-    }
-    if (!trial) alarm(0);
-    int status = 0;
-    pid_t ended = 0;
-    while (!stopping) {
-        ended = waitpid(child, &status, WNOHANG);
-        if (ended < 0 && errno == EINTR) { ended = 0; continue; }
-        if (ended) break;
-        if (trial && display && now() >= releaseAt) {
-            close(writer); // Announce release before WindowServer can see the display disappear.
-            display = nil;
-        }
-        usleep(100000);
-    }
-    if (stopping && ended == 0) kill(child, SIGTERM);
-    if (stopping && !trial) return 0;
-    if (trial && !display && ended == child && WIFEXITED(status) && WEXITSTATUS(status) == 0) return 0;
-    return error(stopping ? "trial cancelled" : "verifier stopped before successful completion");
-}
-
-static int own(CGDirectDisplayID originalMain, OwnerMode mode) {
-    double releaseAt = now() + trialSeconds;
-    signal(SIGALRM, SIG_DFL);
-    alarm(originalMain && mode == Legacy ? 20 : 10); // Bound preflight, and legacy trial/hold setup.
-    if (!console()) return error("requires the active Aqua console");
-    if (ownerLock() < 0) return error("cannot acquire the per-user owner lock"); // Held until process exit.
-    return runOwner(originalMain, mode, releaseAt, layout(), hasMigrationPin, createDisplay, verifier);
 }
 
 int main(int argc, char **argv) {
     @autoreleasepool {
         if (argc == 2 && !strcmp(argv[1], "inspect")) return inspect();
         if (argc == 3 && !strcmp(argv[1], "inspect") && !strcmp(argv[2], "--watch")) return watch(STDIN_FILENO, console, layout);
-        bool serve = argc == 3 && !strcmp(argv[1], "serve");
-        if (argc == 3 && (serve || !strcmp(argv[1], "hold")) && argv[2][0] && argv[2][0] != '-') {
+        if (argc == 3 && !strcmp(argv[1], "serve") && argv[2][0] && argv[2][0] != '-') {
             struct passwd *user = getpwnam(argv[2]);
-            if (!user || !user->pw_uid) return error(serve ? "serve requires a valid non-root user" : "hold requires a valid non-root user");
+            if (!user || !user->pw_uid) return error("serve requires a valid non-root user");
             // A direct invocation must also match the requested user.
-            return user->pw_uid == getuid() ? own(0, serve ? Serve : Legacy) : 0;
+            if (user->pw_uid != getuid()) return 0;
+            signal(SIGALRM, SIG_DFL);
+            alarm(10);
+            if (!console()) return error("requires the active Aqua console");
+            if (ownerLock() < 0) return error("cannot acquire the per-user owner lock"); // Held until process exit.
+            return serve(layout(), createDisplay, verifier);
         }
-        bool stage = argc == 3 && !strcmp(argv[1], "stage");
-        if (argc == 3 && (stage || !strcmp(argv[1], "trial")) && strspn(argv[2], "0123456789") == strlen(argv[2])) {
-            unsigned long id = strtoul(argv[2], NULL, 10);
-            if (id && id <= UINT32_MAX) return own((CGDirectDisplayID)id, stage ? Stage : Legacy);
-        }
-        fprintf(stderr, "usage: virtual-display {hold|serve} <primary-user> | inspect | trial <main-display-id> | stage <main-display-id>\n");
+        fprintf(stderr, "usage: virtual-display serve <primary-user> | inspect\n");
         return 2;
     }
 }
