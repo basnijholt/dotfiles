@@ -7,7 +7,7 @@
 // The owner starts inspect --watch before creating the display and sends its ID.
 // A fresh exec can read the mode without using the process that created it.
 // The verifier reports layout changes but cannot release the display.
-// Closing the pipe tells the verifier the owner is going away.
+// The verifier stops when it sees the pipe close, even if the owner keeps the display.
 
 #import <ApplicationServices/ApplicationServices.h>
 #import <Foundation/Foundation.h>
@@ -184,6 +184,7 @@ static Verification verifyLayout(Layout l, CGDirectDisplayID owned, Verification
         return Degraded;
     }
     if (awake(native)) return awakeState;
+    // Sleep preserves verification only if the previous state was verified.
     return native.asleep && verified(previous) ? NativeAsleep : Degraded;
 }
 

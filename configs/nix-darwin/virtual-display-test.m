@@ -245,9 +245,9 @@ static pid_t testVerifier(int reader, int writer) {
     ssize_t n = read(reader, &owned, sizeof(owned));
     if (n == 0 && ownerCase == FailSetup) _exit(0);
     if (n != sizeof(owned) || ownerCase == FailSetup || ownerCase == BlockSetup || owned != native.id) _exit(2);
-    if (ownerCase == LoseVerifier) raise(SIGALRM);
     static const char received[] = "test: verifier received display ID\n";
     (void)write(STDERR_FILENO, received, sizeof(received) - 1);
+    if (ownerCase == LoseVerifier) raise(SIGALRM);
     _exit(read(reader, &owned, 1) != 0);
 }
 
@@ -295,6 +295,10 @@ static void expectOwnerStop(const char *scenario, const char *trigger, int sig, 
     if (!eof || !sent || status) fprintf(stderr, "%s owner (signal %d): %s", scenario, sig, text);
     assert(eof && sent && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     assert((strstr(text, "display released on stop") != NULL) == released);
+    if (!strcmp(scenario, "lost")) {
+        const char *received = strstr(text, "verifier received display ID");
+        assert(received && strstr(received, trigger));
+    }
     if (!released) assert(strstr(text, "mode setup blocked") && !strstr(text, "verifier received display ID"));
 }
 

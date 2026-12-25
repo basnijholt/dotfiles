@@ -107,12 +107,16 @@ On the personal M5, select the headless profile explicitly with `sudo darwin-reb
 
 Check that the `serve` owner and its `inspect --watch` child are both running, then use `log show --last 10m --process virtual-display` to check their current reports by PID.
 With the lid open, look for `serve: verified built-in pair` from the current verifier with no later degradation, and use a fresh `inspect` to confirm both desktops and the Nix 5K mode.
-Test local and remote control independently, then supervise a normal lid close and reopen and check for `serve: verified sole native main` when closed.
+Close the lid for the first time only after verifying the display pair and confirming that local and remote control both work with the lid open.
+Supervise that lid close and reopen, and check for `serve: verified sole native main` while the lid is closed.
 The owner keeps an acquired display through setup or layout failure, sleep, lost console, or a lost verifier, but verifier loss ends layout reporting until restart.
 
-A handled stop signal ends the owner without a retry, but launchd retries a failed start after its 30-second throttle.
+A handled stop signal ends the owner without a retry.
+Launchd retries a failed start, but that does not guarantee a screen because every start must pass the Aqua console and display admission checks again.
+The 30-second throttle delays retries; it is not a recovery deadline.
 A rebuild that restarts the agent, a logout, or loss of the owner removes the native display.
-To roll back, open the lid and confirm a usable built-in panel and separate recovery access before stopping the native owner and switching back to a known-good generation.
+Test owner loss, retry, and rollback only with the lid open, a working built-in panel, and separate recovery access.
+With those safeguards in place, roll back by stopping the native owner and switching back to a known-good generation.
 Restore BetterDisplay's original startup only after the native job is no longer active or due to restart.
 The helper does not restore macOS display layouts or guarantee recovery.
 It does not lock the session or give privacy, so reopening the lid may show an unlocked desktop.
