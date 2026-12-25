@@ -13,12 +13,8 @@ Then install [Determinate Nix](https://github.com/DeterminateSystems/nix-install
 curl -fsSL https://install.determinate.systems/nix | sh -s -- install
 ```
 
-For the first switch, name this Mac's entry in `darwinConfigurations` in [`flake.nix`](flake.nix) explicitly, because the current hostname won't match yet.
+For the first switch, follow the [Comin bootstrap instructions](#comin-all-macs) and name this Mac's entry in `darwinConfigurations` in [`flake.nix`](flake.nix) explicitly, because the current hostname won't match yet.
 Activation sets HostName, LocalHostName, and ComputerName to that name.
-
-```bash
-sudo nix run nix-darwin -- switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5
-```
 
 After that, `darwin-rebuild` finds the configuration by LocalHostName, so in a new terminal use the alias:
 
@@ -28,30 +24,34 @@ nixswitch
 
 ## Comin (all Macs)
 
-Bootstrap from a reviewed Git checkout with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#<profile>`.
-Without a working checkout, use the full SHA of a reviewed GitHub commit and the exact flake profile:
+Comin automatically applies Bas-signed commits on `main` on all six profiles.
+Before enabling automatic deployment, verify that the current remote `main` tip is signed by Bas and already contains the install-only Homebrew policy.
+Comin builds the selected remote tip, not the bootstrap revision, so an older signed tip can still deploy a generation with `--force-cleanup --zap` after a newer local switch.
+Do not use a local pre-merge branch or accept a pending manual confirmation to enable automatic mode.
+
+For the first switch or the one-time transition from manual mode, confirm the remote tip still matches the reviewed commit, then use its exact SHA and the correct flake profile:
 
 ```bash
-sudo darwin-rebuild switch --flake 'github:basnijholt/dotfiles/<reviewed-commit-sha>?dir=configs/nix-darwin#<profile>'
+sudo darwin-rebuild switch --flake 'github:basnijholt/dotfiles/<reviewed-main-tip-sha>?dir=configs/nix-darwin#<profile>'
 ```
 
 If `darwin-rebuild` is not installed yet, use `sudo nix run nix-darwin -- switch --flake` with the same flake reference.
-The bootstrap switch bypasses Comin's signature and approval checks, so review the revision and any Homebrew removals before running it.
+The bootstrap switch itself bypasses Comin's signature verification.
 For away mode, use `basnijholt-macbook-pro-m5-headless` explicitly; the physical hostname remains `basnijholt-macbook-pro-m5`.
-Before publishing the signed `main` update, manually switch the M2 from its local v0.14.0 bootstrap to this config so the unpatched daemon does not have to reload itself during activation.
-The old target also lacks `services.comin.machineId`, which prevents comin from evaluating it.
+Preserve any local edits when reconciling the live checkout with a reviewed revision.
+Before switching to the daily personal M5 profile, verify that the guard's exact Python path still matches the existing Input Monitoring grant.
 The pinned upstream v0.15.0 source still reports v0.14.0 in `comin --version`.
 
 System-domain activations (boot and Comin) defer the KeepingYouAwake preference because macOS denies access to its app container in that context.
 To bootstrap the preference, run the switch manually from Terminal (Aqua) or SSH (Background).
 
-Comin tracks only Bas-signed commits on `main` and switches the M1 and M2 automatically.
-Both personal M5 profiles, the work M5, and Marcella's Mac require manual approval because desktop Homebrew activation runs `--force-cleanup --zap`.
-The live personal M5 also has a newer local lock with an Input Monitoring grant tied to its Python executable.
-Preserve those local changes and check the Python path before bootstrapping or approving either personal M5 profile.
+Homebrew activation on every profile, including manual `nixswitch`, uses `brew bundle --no-upgrade` to install missing entries and skip routine upgrades, with auto-update and cleanup disabled.
+New installs can still require dependency updates or interactive preparation.
+Run Homebrew maintenance separately, and avoid Bundle cleanup because some installed tools are intentionally unmanaged.
+Both personal M5 profiles declare Stats alongside BetterDisplay.
 
 Run `comin status`, check `sudo tail -n 100 /var/log/comin.log`, and query `curl -fsS http://127.0.0.1:4243/metrics`.
-For manual approval, match the UUID listed as needing confirmation for deployment in `comin confirmation show` to the Builder's generation UUID in `comin status`, then review the corresponding commit and its Homebrew impact.
+If you need to approve a generation on an installation still in manual mode, match the UUID listed as needing confirmation for deployment in `comin confirmation show` to the Builder's generation UUID in `comin status`, then review the corresponding commit and its Homebrew impact.
 Immediately before running `comin confirmation accept`, recheck both outputs and stop if the UUID or commit has changed, because the command accepts whichever generation is pending when it runs.
 The [self-reload patch](https://github.com/nlewo/comin/pull/231) lets activation continue when launchd reloads comin, and the local compatibility patch lets comin record the resumed result.
 The [generation preemption backport](https://github.com/nlewo/comin/pull/271) keeps the newest generation in the store while it waits for evaluation.
@@ -73,7 +73,8 @@ If the HID manager cannot open, the agent logs one warning and the normal macOS 
 If the physical-idle lock is unavailable, check `~/Library/Logs/tamper-lock.log`.
 If the warning mentions Input Monitoring, grant it to the exact Nix Python executable named in the log, not to Bash or another shell.
 The grant applies to all scripts run by that interpreter, not just the guard.
-The executable path can change when the Nix Python package is updated, so check the new path if the warning returns.
+Only the daily guard uses the `nixpkgs-physical-idle-python` input, so updates to the main `nixpkgs` input do not change its interpreter path.
+When intentionally updating that pin, change both its URL revision and lock entry, then recheck that the exact executable in `ProgramArguments[0]` has Input Monitoring before deploying.
 After fixing access, restart the LaunchAgent because it does not retry after a clean exit.
 
 There is no automatic display handoff or physical disconnect on the daily M5.
@@ -174,11 +175,8 @@ Any future handoff after 600 seconds of physical inactivity must demonstrate the
 
 ### Dedicated headless Homebrew setup
 
-The M1 and M2 share the lean Homebrew configuration in [`headless-dev.nix`](headless-dev.nix).
+The M1 and M2 share a lean Homebrew cask list in [`headless-dev.nix`](headless-dev.nix).
 BetterDisplay is managed manually on the M1; the M2 declares BetterDisplay and MindRoom Chat as casks.
-
-Activation installs missing entries without updating Homebrew, upgrading packages, or running cleanup.
-Do not run Homebrew Bundle cleanup manually: other installed tools are intentionally left unmanaged.
 
 ## M2 iMessage bridge
 
