@@ -282,8 +282,8 @@ class PhysicalIdleTests(unittest.TestCase):
         self.samples = self.enterContext(patch.object(tamper_lock, "HardwareSample", side_effect=self.manual_sample))
 
     @staticmethod
-    def manual_sample(epoch, started):
-        sample = Mock(epoch=epoch, started=started, state=None)
+    def manual_sample(started):
+        sample = Mock(started=started, outdated=False, state=None)
         sample.is_alive.return_value = True
         return sample
 

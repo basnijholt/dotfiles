@@ -201,10 +201,10 @@ def run_headless(*, once: bool, dry_run: bool) -> None:
 class HardwareSample(Thread):
     """One read-only sample; the HID loop owns the baseline and all lock decisions."""
 
-    def __init__(self, epoch: int, started: float) -> None:
+    def __init__(self, started: float) -> None:
         super().__init__(daemon=True)
-        self.epoch = epoch
         self.started = started
+        self.outdated = False  # Only the loop thread invalidates samples.
         self.state: HardwareState | None = None
 
     def run(self) -> None:
@@ -217,7 +217,6 @@ class PhysicalIdle:
         self.dry_run = dry_run
         self.last_input = time.monotonic()
         self.was_locked = False
-        self.hardware_epoch = 0
         self.hardware: HardwareState | None = None
         self.sample: HardwareSample | None = None
 
@@ -240,7 +239,8 @@ class PhysicalIdle:
             self.request_lock("physical input resumed after idle")
 
     def invalidate_hardware(self, *, keep_baseline: bool = False) -> None:
-        self.hardware_epoch += 1
+        if self.sample is not None:
+            self.sample.outdated = True
         if not keep_baseline:
             self.hardware = None
 
@@ -253,28 +253,34 @@ class PhysicalIdle:
             self.invalidate_hardware(keep_baseline=unlocked is None)
         if self.sample is not None:
             if self.sample.is_alive():
-                return  # Keep at most one read in flight, even if its epoch has ended.
+                return  # Even an outdated read still occupies the only slot.
             sample, self.sample = self.sample, None
-            curr = sample.state
-            if curr is not None and curr.screen_locked is True:
-                # A real lock observation breaks continuity even if the sweep ran long.
-                self.was_locked = True
-                self.invalidate_hardware()
+            if self.apply_sample(sample, now):
                 return
-            # Ignore a late or unverified sweep without losing the loop's established baseline.
-            if (
-                sample.epoch == self.hardware_epoch and now - sample.started <= 2.0
-                and curr is not None and curr.screen_locked is False
-            ):
-                self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
-                if reason:
-                    self.last_input = now  # Consume this interval before any returning input.
-                    self.invalidate_hardware()
-                    self.request_lock(reason)
-                    return
         if eligible:
-            self.sample = HardwareSample(self.hardware_epoch, now)
+            self.sample = HardwareSample(now)
             self.sample.start()
+
+    def apply_sample(self, sample: HardwareSample, now: float) -> bool:
+        """Return whether the finished sample ended the current idle interval."""
+        curr = sample.state
+        if curr is not None and curr.screen_locked is True:
+            # A real lock observation breaks continuity even if the sweep ran long.
+            self.was_locked = True
+            self.invalidate_hardware()
+            return True
+        # Ignore a late or unverified sweep without losing the loop's established baseline.
+        if (
+            not sample.outdated and now - sample.started <= 2.0
+            and curr is not None and curr.screen_locked is False
+        ):
+            self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
+            if reason:
+                self.last_input = now  # Consume this interval before any returning input.
+                self.invalidate_hardware()
+                self.request_lock(reason)
+                return True
+        return False
 
     def request_lock(self, reason: str) -> None:
         logging.info("%s: %s", "Would lock" if self.dry_run else "Locking", reason)
