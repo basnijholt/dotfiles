@@ -47,8 +47,9 @@ To bootstrap the preference, run the switch manually from Terminal (Aqua) or SSH
 
 Comin tracks only Bas-signed commits on `main` and switches the M1 and M2 automatically.
 Both personal M5 profiles, the work M5, and Marcella's Mac require manual approval because desktop Homebrew activation runs `--force-cleanup --zap`.
-The live personal M5 also has a newer local lock with an Input Monitoring grant tied to its Python executable.
-Preserve those local changes and check the Python path before bootstrapping or approving either personal M5 profile.
+Both personal M5 profiles declare Stats so Homebrew cleanup keeps it installed.
+Preserve any local edits when reconciling the live checkout with a reviewed revision.
+Before bootstrapping or approving the daily profile, verify that the guard's exact Python path still matches the existing Input Monitoring grant.
 
 Run `comin status`, check `sudo tail -n 100 /var/log/comin.log`, and query `curl -fsS http://127.0.0.1:4243/metrics`.
 For manual approval, match the UUID listed as needing confirmation for deployment in `comin confirmation show` to the Builder's generation UUID in `comin status`, then review the corresponding commit and its Homebrew impact.
@@ -73,7 +74,8 @@ If the HID manager cannot open, the agent logs one warning and the normal macOS 
 If the physical-idle lock is unavailable, check `~/Library/Logs/tamper-lock.log`.
 If the warning mentions Input Monitoring, grant it to the exact Nix Python executable named in the log, not to Bash or another shell.
 The grant applies to all scripts run by that interpreter, not just the guard.
-The executable path can change when the Nix Python package is updated, so check the new path if the warning returns.
+Only the daily guard uses the `nixpkgs-physical-idle-python` input, so updates to the main `nixpkgs` input do not change its interpreter path.
+When intentionally updating that pin, change both its URL revision and lock entry, then recheck that the exact executable in `ProgramArguments[0]` has Input Monitoring before deploying.
 After fixing access, restart the LaunchAgent because it does not retry after a clean exit.
 
 There is no automatic display handoff or physical disconnect on the daily M5.

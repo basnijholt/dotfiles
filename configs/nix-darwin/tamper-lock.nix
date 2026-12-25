@@ -16,6 +16,12 @@ in
     default = null;
     description = "Lock on resumed physical input or hardware changes after this many idle seconds, or null to disable this mode.";
   };
+  options.local.tamperLock.physicalIdlePython = lib.mkOption {
+    type = lib.types.package;
+    default = pkgs.python3;
+    defaultText = lib.literalExpression "pkgs.python3";
+    description = "Python package used to launch the physical-idle guard.";
+  };
 
   config = {
     local.screensaverIdleTime = lib.mkIf cfg.enable (lib.mkDefault 0);
@@ -39,7 +45,7 @@ in
         EnvironmentVariables.PATH = "/usr/sbin:/usr/bin:/bin";
         # Launch Python directly so macOS attributes Input Monitoring to it, not Bash.
         ProgramArguments = lib.mkIf (!cfg.enable) [
-          pkgs.python3.interpreter
+          cfg.physicalIdlePython.interpreter
           "-I"
           "-S"
           "${./tamper-lock.py}"

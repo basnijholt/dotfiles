@@ -4,6 +4,8 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    # Keep the daily guard on the Python executable approved for Input Monitoring.
+    nixpkgs-physical-idle-python.url = "github:NixOS/nixpkgs/5845f98838c97f955775009bea141c8e442b692c";
     nix-darwin.url = "github:LnL7/nix-darwin";
     nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
     comin.url = "github:nlewo/comin/v0.15.0";
@@ -20,6 +22,7 @@
       self,
       nix-darwin,
       nixpkgs,
+      nixpkgs-physical-idle-python,
       comin,
       macos-hotkey-app-switcher,
     }:
@@ -60,7 +63,10 @@
         {
           networking.hostName = "basnijholt-macbook-pro-m5";
           networking.computerName = "basnijholt-macbook-pro-m5";
-          homebrew.casks = [ "betterdisplay" ];
+          homebrew.casks = [
+            "betterdisplay"
+            "stats"
+          ];
           services.macos-hotkey-app-switcher.enable = true;
         }
       ];
@@ -74,6 +80,7 @@
           extraModules = m5Common ++ [
             {
               local.tamperLock.physicalIdleSeconds = 600;
+              local.tamperLock.physicalIdlePython = nixpkgs-physical-idle-python.legacyPackages.aarch64-darwin.python3;
               # Undo persistent away-mode settings without zapping BetterDisplay.
               power.sleep.display = 10;
               power.restartAfterFreeze = false;
