@@ -1,12 +1,14 @@
+import gc
 import importlib.util
 import plistlib
 import subprocess
 import sys
 import threading
 import unittest
+import weakref
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 SPEC = importlib.util.spec_from_file_location("tamper_lock", Path(__file__).with_name("tamper-lock.py"))
 assert SPEC and SPEC.loader
@@ -267,6 +269,22 @@ class AttachmentTests(unittest.TestCase):
         self.assertIn("Would lock: external display attached", log.output[1])
         self.assertNotIn("101", "\n".join(log.output))
 
+    def test_headless_detachment_locks_unless_dry_run(self):
+        attached = self.sample(closed=False, DCPAVServiceProxy=[self.display])
+        detached = self.sample(closed=False)
+        for dry_run, action in ((False, "Locking"), (True, "Would lock")):
+            with (
+                self.subTest(dry_run=dry_run),
+                patch.object(tamper_lock, "read_hardware_state", side_effect=(attached, detached)),
+                patch.object(tamper_lock, "lock_screen") as lock,
+                patch.object(tamper_lock.time, "sleep", side_effect=(None, KeyboardInterrupt)),
+                self.assertLogs(level="INFO") as log,
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    tamper_lock.run_headless(once=False, dry_run=dry_run)
+                self.assertEqual(lock.call_args_list, [] if dry_run else [call()])
+                self.assertIn(f"INFO:root:{action}: external display detached", log.output)
+
 
 class PhysicalIdleTests(unittest.TestCase):
     docked = tamper_lock.HardwareState(False, True, True, external_displays=frozenset({101}))
@@ -280,8 +298,8 @@ class PhysicalIdleTests(unittest.TestCase):
         self.samples = self.enterContext(patch.object(tamper_lock, "HardwareSample", side_effect=self.manual_sample))
 
     @staticmethod
-    def manual_sample(epoch, started):
-        sample = Mock(epoch=epoch, started=started, state=None)
+    def manual_sample(started):
+        sample = Mock(started=started, outdated=False, state=None)
         sample.is_alive.return_value = True
         return sample
 
@@ -481,6 +499,27 @@ class HIDTests(unittest.TestCase):
         self.assertIsNotNone(args, "CGEventTapCreate was not called")
         args.args[4](None, kind, 1, None)
 
+    def test_callbacks_stay_alive_during_the_run_loop(self):
+        callbacks = {}
+
+        def register_hid(_manager, callback, _context):
+            callbacks["HID"] = weakref.ref(callback)
+
+        def create_tap(_location, _placement, _options, _mask, callback, _context):
+            callbacks["pointer"] = weakref.ref(callback)
+            return 2
+
+        def check_callbacks():
+            gc.collect()
+            self.assertEqual(callbacks.keys(), {"HID", "pointer"})
+            for source, ref in callbacks.items():
+                self.assertIsNotNone(ref(), f"{source} callback was collected")
+
+        # Mock call histories would keep the callbacks alive on their own.
+        self.api.IOHIDManagerRegisterInputValueCallback = register_hid
+        self.api.CGEventTapCreate = create_tap
+        self.observe(check_callbacks)
+
     def test_slow_sample_does_not_block_input_or_act_after_stop(self):
         entered, release = threading.Event(), threading.Event()
         worker = None
@@ -651,6 +690,18 @@ class HIDTests(unittest.TestCase):
         self.assertEqual(len(log.output), 1)
         self.assertIn("event tap", log.output[0])
         self.lock.assert_called_once_with()
+
+    def test_partial_tap_is_cleaned_up_before_the_run_loop(self):
+        self.api.CFMachPortCreateRunLoopSource.return_value = None
+
+        def check_cleanup():
+            cleanup = [
+                entry for entry in self.api.method_calls if entry[0] in ("CFMachPortInvalidate", "CFRelease")
+            ]
+            self.assertEqual(cleanup, [call.CFMachPortInvalidate(2), call.CFRelease(2)])
+
+        with self.assertLogs(level="WARNING"):
+            self.observe(check_cleanup)
 
     def test_event_tap_is_listen_only_and_excludes_keyboards(self):
         self.observe(lambda: None)

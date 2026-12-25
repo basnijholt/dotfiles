@@ -1,4 +1,9 @@
-"""Lock on headless hardware changes or on input or hardware changes after physical idle."""
+"""Lock a Mac on hardware changes or physical input.
+
+Headless mode checks the hardware every second and locks on changes.
+Physical idle mode waits until nobody has touched the Mac for a set time.
+Then it starts watching the hardware and locks on the next touch or hardware change.
+"""
 
 import argparse
 import ctypes
@@ -7,8 +12,8 @@ import plistlib
 import subprocess
 import sys
 import time
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from threading import Thread
 from xml.parsers.expat import ExpatError
@@ -22,13 +27,16 @@ ATTACHMENT_LABELS = {
 
 @dataclass(frozen=True)
 class HardwareState:
+    # A fresh reading may have gaps; the remembered state carries forward the last known values.
     screen_locked: bool | None
     lid_closed: bool | None
     ac_connected: bool | None
     external_displays: frozenset[int] | None = field(default=None, repr=False)
     external_inputs: frozenset[int] | None = field(default=None, repr=False)
     thunderbolt_docks: frozenset[int] | None = field(default=None, repr=False)
+    # An attachment or detachment reason waiting for a readable screen lock state.
     pending_attachment: str | None = field(default=None, repr=False)
+    # A device already present on its class's first readable probe, deferred while the lid state is unknown.
     pending_startup_attachment: str | None = field(default=None, repr=False)
 
 
@@ -51,6 +59,10 @@ def parse_screen_locked(root) -> bool | None:
         if isinstance(user, dict) and user.get("kCGSSessionOnConsoleKey"):
             return bool(user.get("CGSSessionScreenIsLocked", False))
     return True
+
+
+def read_screen_locked() -> bool | None:
+    return parse_screen_locked(read_ioreg("-n", "Root"))
 
 
 def parse_first_bool(entries, key: str) -> bool | None:
@@ -77,15 +89,26 @@ def read_attachments(class_name: str, matches: Callable[[dict], bool]) -> frozen
     return frozenset(attached)
 
 
+kHIDPage_GenericDesktop = 0x01
+kHIDUsage_GD_Mouse = 0x02
+kHIDUsage_GD_Keyboard = 0x06
+MOUSE_KEYBOARD_USAGES = (kHIDUsage_GD_Mouse, kHIDUsage_GD_Keyboard)
+
+
 def is_external_input(entry: dict) -> bool:
     if entry.get("Built-In") or entry.get("Transport") not in ("USB", "Bluetooth", "Bluetooth Low Energy", "BluetoothLowEnergy"):
         return False
-    # Generic Desktop usage 2 is a mouse and 6 is a keyboard; composite interfaces can list either in usage pairs.
-    if entry.get("PrimaryUsagePage") == 1 and entry.get("PrimaryUsage") in (2, 6):
+    if (
+        entry.get("PrimaryUsagePage") == kHIDPage_GenericDesktop
+        and entry.get("PrimaryUsage") in MOUSE_KEYBOARD_USAGES
+    ):
         return True
+    # Composite interfaces can advertise the device type in their usage pairs instead.
     pairs = entry.get("DeviceUsagePairs")
     return isinstance(pairs, list) and any(
-        isinstance(pair, dict) and pair.get("DeviceUsagePage") == 1 and pair.get("DeviceUsage") in (2, 6)
+        isinstance(pair, dict)
+        and pair.get("DeviceUsagePage") == kHIDPage_GenericDesktop
+        and pair.get("DeviceUsage") in MOUSE_KEYBOARD_USAGES
         for pair in pairs
     )
 
@@ -102,7 +125,7 @@ def read_hardware_state() -> HardwareState:
         external_displays=read_attachments("DCPAVServiceProxy", lambda entry: entry.get("Location") == "External"),
         external_inputs=read_attachments("IOHIDInterface", is_external_input),
         thunderbolt_docks=read_attachments("IOThunderboltSwitch", is_external_switch),
-        screen_locked=parse_screen_locked(read_ioreg("-n", "Root")),
+        screen_locked=read_screen_locked(),
     )
 
 
@@ -166,17 +189,34 @@ def lock_screen() -> None:
             logging.error("Could not put the display to sleep: %s", exc)
 
 
-def read_screen_locked() -> bool | None:
-    return parse_screen_locked(read_ioreg("-n", "Root"))
+def run_headless(*, once: bool, dry_run: bool) -> None:
+    observe_only = once or dry_run
+    prev = None
+    while True:
+        curr = read_hardware_state()
+        prev, reason = evaluate_transition(prev, curr)
+        if observe_only:
+            counts = {}
+            for key in ATTACHMENT_LABELS:
+                devices = getattr(curr, key)
+                counts[key] = None if devices is None else len(devices)
+            logging.info("%s attachment_counts=%s", curr, counts)
+        if reason:
+            logging.info("%s: %s", "Would lock" if observe_only else "Locking", reason)
+            if not observe_only:
+                lock_screen()
+        if once:
+            return
+        time.sleep(1)
 
 
 class HardwareSample(Thread):
     """One read-only sample; the HID loop owns the baseline and all lock decisions."""
 
-    def __init__(self, epoch: int, started: float) -> None:
+    def __init__(self, started: float) -> None:
         super().__init__(daemon=True)
-        self.epoch = epoch
         self.started = started
+        self.outdated = False  # Only the loop thread invalidates samples.
         self.state: HardwareState | None = None
 
     def run(self) -> None:
@@ -189,7 +229,6 @@ class PhysicalIdle:
         self.dry_run = dry_run
         self.last_input = time.monotonic()
         self.was_locked = False
-        self.hardware_epoch = 0
         self.hardware: HardwareState | None = None
         self.sample: HardwareSample | None = None
 
@@ -212,7 +251,8 @@ class PhysicalIdle:
             self.request_lock("physical input resumed after idle")
 
     def invalidate_hardware(self, *, keep_baseline: bool = False) -> None:
-        self.hardware_epoch += 1
+        if self.sample is not None:
+            self.sample.outdated = True
         if not keep_baseline:
             self.hardware = None
 
@@ -225,28 +265,34 @@ class PhysicalIdle:
             self.invalidate_hardware(keep_baseline=unlocked is None)
         if self.sample is not None:
             if self.sample.is_alive():
-                return  # Keep at most one read in flight, even if its epoch has ended.
+                return  # Even an outdated read still occupies the only slot.
             sample, self.sample = self.sample, None
-            curr = sample.state
-            if curr is not None and curr.screen_locked is True:
-                # A real lock observation breaks continuity even if the sweep ran long.
-                self.was_locked = True
-                self.invalidate_hardware()
+            if self.apply_sample(sample, now):
                 return
-            # Ignore a late or unverified sweep without losing the loop's established baseline.
-            if (
-                sample.epoch == self.hardware_epoch and now - sample.started <= 2.0
-                and curr is not None and curr.screen_locked is False
-            ):
-                self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
-                if reason:
-                    self.last_input = now  # Consume this interval before any returning input.
-                    self.invalidate_hardware()
-                    self.request_lock(reason)
-                    return
         if eligible:
-            self.sample = HardwareSample(self.hardware_epoch, now)
+            self.sample = HardwareSample(now)
             self.sample.start()
+
+    def apply_sample(self, sample: HardwareSample, now: float) -> bool:
+        """Return True if this poll should stop without starting another sample."""
+        curr = sample.state
+        if curr is not None and curr.screen_locked is True:
+            # A real lock observation breaks continuity even if the sweep ran long.
+            self.was_locked = True
+            self.invalidate_hardware()
+            return True
+        # Ignore a late or unverified sweep without losing the loop's established baseline.
+        if (
+            not sample.outdated and now - sample.started <= 2.0
+            and curr is not None and curr.screen_locked is False
+        ):
+            self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
+            if reason:
+                self.last_input = now  # Consume this interval before any returning input.
+                self.invalidate_hardware()
+                self.request_lock(reason)
+                return True
+        return False
 
     def request_lock(self, reason: str) -> None:
         logging.info("%s: %s", "Would lock" if self.dry_run else "Locking", reason)
@@ -261,132 +307,200 @@ def bind(library, name, restype, *argtypes):
     return fn
 
 
-def run_physical_idle(idle: PhysicalIdle) -> None:
+kHIDPage_KeyboardOrKeypad = 0x07
+kHIDPage_Button = 0x09
+kHIDPage_Consumer = 0x0C
+kHIDUsage_GD_X = 0x30
+kHIDUsage_GD_Y = 0x31
+kHIDUsage_GD_Wheel = 0x38
+kHIDUsage_Csmr_ACPan = 0x238
+kIOHIDOptionsTypeNone = 0  # Observe only; do not seize devices.
+HID_PRESS_PAGES = (kHIDPage_KeyboardOrKeypad, kHIDPage_Button)
+HID_MOTION_USAGES = {
+    kHIDPage_GenericDesktop: (kHIDUsage_GD_X, kHIDUsage_GD_Y, kHIDUsage_GD_Wheel),
+    kHIDPage_Consumer: (kHIDUsage_Csmr_ACPan,),
+}
+
+
+@contextmanager
+def watch_hid_input(hid, cf, current_loop, mode, on_input: Callable[[], None]) -> Iterator[None]:
+    """Report presses, relative motion, and scrolling from physical keyboards and mice."""
     ptr, uint, index = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_long
     boolean, status = ctypes.c_ubyte, ctypes.c_int
     callback_type = ctypes.CFUNCTYPE(None, ptr, status, ptr, ptr)
+    data_create = bind(cf, "CFDataCreate", ptr, ptr, ctypes.c_char_p, index)
+    plist_create = bind(cf, "CFPropertyListCreateWithData", ptr, ptr, ptr, ctypes.c_ulong, ptr, ptr)
+    release = bind(cf, "CFRelease", None, ptr)
+    create = bind(hid, "IOHIDManagerCreate", ptr, ptr, uint)
+    match = bind(hid, "IOHIDManagerSetDeviceMatchingMultiple", None, ptr, ptr)
+    register = bind(hid, "IOHIDManagerRegisterInputValueCallback", None, ptr, callback_type, ptr)
+    schedule = bind(hid, "IOHIDManagerScheduleWithRunLoop", None, ptr, ptr, ptr)
+    unschedule = bind(hid, "IOHIDManagerUnscheduleFromRunLoop", None, ptr, ptr, ptr)
+    open_manager = bind(hid, "IOHIDManagerOpen", status, ptr, uint)
+    close = bind(hid, "IOHIDManagerClose", status, ptr, uint)
+    element_of = bind(hid, "IOHIDValueGetElement", ptr, ptr)
+    page_of = bind(hid, "IOHIDElementGetUsagePage", uint, ptr)
+    usage_of = bind(hid, "IOHIDElementGetUsage", uint, ptr)
+    relative = bind(hid, "IOHIDElementIsRelative", boolean, ptr)
+    integer = bind(hid, "IOHIDValueGetIntegerValue", index, ptr)
+
+    @callback_type
+    def on_value(_context, result, _sender, value):
+        if result or not value:
+            return
+        element = element_of(value)
+        page = page_of(element)
+        # Recognize presses without reading individual key or button IDs.
+        relevant = page in HID_PRESS_PAGES or (
+            page in HID_MOTION_USAGES and relative(element) and usage_of(element) in HID_MOTION_USAGES[page]
+        )
+        if relevant and integer(value):
+            on_input()
+
+    # Match physical mouse/keyboard collections only, not device-arrival events.
+    matching = plistlib.dumps([
+        {"DeviceUsagePage": kHIDPage_GenericDesktop, "DeviceUsage": usage, "Transport": transport}
+        for usage in MOUSE_KEYBOARD_USAGES
+        for transport in ("USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI")
+    ])
+    with ExitStack() as cleanup:
+        data = data_create(None, matching, len(matching))
+        if not data:
+            raise RuntimeError("could not create HID matching data")
+        cleanup.callback(release, data)
+        matches = plist_create(None, data, 0, None, None)
+        if not matches:
+            raise RuntimeError("could not parse HID matches")
+        cleanup.callback(release, matches)
+        manager = create(None, kIOHIDOptionsTypeNone)
+        if not manager:
+            raise RuntimeError("could not create HID manager")
+        cleanup.callback(release, manager)
+        match(manager, matches)
+        register(manager, on_value, None)
+        schedule(manager, current_loop, mode)
+        cleanup.callback(unschedule, manager, current_loop, mode)
+        open_result = open_manager(manager, kIOHIDOptionsTypeNone)
+        if open_result:
+            raise RuntimeError(f"could not open physical HID devices ({uint(open_result).value:#010x})")
+        cleanup.callback(close, manager, kIOHIDOptionsTypeNone)
+        yield  # The suspended generator owns on_value until the manager is torn down.
+
+
+kCGEventTapDisabledByTimeout = 0xFFFFFFFE
+kCGEventTapDisabledByUserInput = 0xFFFFFFFF
+kCGEventSourceUnixProcessID = 41
+kCGEventSourceUserData = 42
+kCGEventSourceStateID = 45
+kCGEventSourceStateHIDSystemState = 1
+kCGMouseEventDeltaX = 4
+kCGMouseEventDeltaY = 5
+kCGEventLeftMouseDown = 1
+kCGEventRightMouseDown = 3
+kCGEventMouseMoved = 5
+kCGEventLeftMouseDragged = 6
+kCGEventScrollWheel = 22
+NSEventTypeGesture = 29  # No public CGEventType name for gestures.
+kCGHIDEventTap = 0  # Works without root.
+kCGHeadInsertEventTap = 0
+kCGEventTapOptionListenOnly = 1
+# The tap listens only for pointer events, never key events.
+POINTER_EVENTS = (
+    kCGEventLeftMouseDown, kCGEventRightMouseDown, kCGEventMouseMoved,
+    kCGEventLeftMouseDragged, kCGEventScrollWheel, NSEventTypeGesture,
+)
+
+
+@contextmanager
+def watch_pointer_events(cf, current_loop, mode, on_input: Callable[[], None]) -> Iterator[None]:
+    """Report physical pointer events because the built-in trackpad sends no input to the HID manager."""
+    ptr, uint, index = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_long
+    cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    callback_type = ctypes.CFUNCTYPE(ptr, ptr, uint, ptr, ptr)
+    create_tap = bind(cg, "CGEventTapCreate", ptr, uint, uint, uint, ctypes.c_uint64, callback_type, ptr)
+    event_field = bind(cg, "CGEventGetIntegerValueField", ctypes.c_int64, ptr, uint)
+    enable = bind(cg, "CGEventTapEnable", None, ptr, ctypes.c_bool)
+    invalidate = bind(cf, "CFMachPortInvalidate", None, ptr)
+    release = bind(cf, "CFRelease", None, ptr)
+
+    @callback_type
+    def on_pointer(_proxy, kind, event, _context):
+        if kind in (kCGEventTapDisabledByTimeout, kCGEventTapDisabledByUserInput):
+            enable(tap, True)
+            return event
+        # Synthetic events carry the poster's PID, its user data, or a non-hardware state.
+        physical = (
+            event_field(event, kCGEventSourceUnixProcessID) == event_field(event, kCGEventSourceUserData) == 0
+            and event_field(event, kCGEventSourceStateID) == kCGEventSourceStateHIDSystemState
+        )
+        # Skip moves without a delta.
+        if physical and (
+            kind != kCGEventMouseMoved or event_field(event, kCGMouseEventDeltaX) or event_field(event, kCGMouseEventDeltaY)
+        ):
+            on_input()
+        return event
+
+    mask = sum(1 << kind for kind in POINTER_EVENTS)
+    with ExitStack() as cleanup:
+        tap = create_tap(kCGHIDEventTap, kCGHeadInsertEventTap, kCGEventTapOptionListenOnly, mask, on_pointer, None)
+        if not tap:
+            raise RuntimeError("could not create tap")
+        cleanup.callback(release, tap)
+        cleanup.callback(invalidate, tap)
+        create_source = bind(cf, "CFMachPortCreateRunLoopSource", ptr, ptr, ptr, index)
+        source = create_source(None, tap, 0)
+        if not source:
+            raise RuntimeError("could not create run loop source")
+        cleanup.callback(release, source)
+        bind(cf, "CFRunLoopAddSource", None, ptr, ptr, ptr)(current_loop, source, mode)
+        yield  # The run loop may call on_pointer until the tap is invalidated.
+
+
+kIOHIDRequestTypeListenEvent = 1
+kIOHIDAccessTypeGranted = 0
+kCFRunLoopRunTimedOut = 3
+
+
+def run_physical_idle(idle: PhysicalIdle) -> None:
+    ptr, uint = ctypes.c_void_p, ctypes.c_uint32
     try:
         hid = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
-        if bind(hid, "IOHIDCheckAccess", uint, uint)(1) != 0:  # kIOHIDRequestTypeListenEvent
+        check_access = bind(hid, "IOHIDCheckAccess", uint, uint)
+        if check_access(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted:
             raise RuntimeError(
                 f"Input Monitoring not allowed for {sys.executable}. Check System Settings > Privacy & Security, "
                 "then restart the LaunchAgent."
             )
         cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-        data_create = bind(cf, "CFDataCreate", ptr, ptr, ctypes.c_char_p, index)
-        plist_create = bind(cf, "CFPropertyListCreateWithData", ptr, ptr, ptr, ctypes.c_ulong, ptr, ptr)
-        release = bind(cf, "CFRelease", None, ptr)
         current_loop = bind(cf, "CFRunLoopGetCurrent", ptr)()
         mode = ptr.in_dll(cf, "kCFRunLoopDefaultMode")
-        run = bind(cf, "CFRunLoopRunInMode", status, ptr, ctypes.c_double, boolean)
-        create = bind(hid, "IOHIDManagerCreate", ptr, ptr, uint)
-        match = bind(hid, "IOHIDManagerSetDeviceMatchingMultiple", None, ptr, ptr)
-        register = bind(hid, "IOHIDManagerRegisterInputValueCallback", None, ptr, callback_type, ptr)
-        schedule = bind(hid, "IOHIDManagerScheduleWithRunLoop", None, ptr, ptr, ptr)
-        unschedule = bind(hid, "IOHIDManagerUnscheduleFromRunLoop", None, ptr, ptr, ptr)
-        open_manager = bind(hid, "IOHIDManagerOpen", status, ptr, uint)
-        close = bind(hid, "IOHIDManagerClose", status, ptr, uint)
-        element_of = bind(hid, "IOHIDValueGetElement", ptr, ptr)
-        page_of = bind(hid, "IOHIDElementGetUsagePage", uint, ptr)
-        usage_of = bind(hid, "IOHIDElementGetUsage", uint, ptr)
-        relative = bind(hid, "IOHIDElementIsRelative", boolean, ptr)
-        integer = bind(hid, "IOHIDValueGetIntegerValue", index, ptr)
-
-        @callback_type
-        def on_value(_context, result, _sender, value):
-            if result or not value:
-                return
-            element = element_of(value)
-            page = page_of(element)
-            # Check for a press, relative X/Y, or vertical/horizontal scrolling without reading key or button IDs.
-            relevant = page in (7, 9) or (
-                page in (1, 12) and relative(element)
-                and (page, usage_of(element)) in ((1, 0x30), (1, 0x31), (1, 0x38), (12, 0x238))
-            )
-            if relevant and integer(value):
-                idle.input()
-
-        # Match physical mouse/keyboard collections only, not device-arrival events.
-        matching = plistlib.dumps([
-            {"DeviceUsagePage": 1, "DeviceUsage": usage, "Transport": transport}
-            for usage in (2, 6)
-            for transport in ("USB", "Bluetooth", "BluetoothLowEnergy", "Bluetooth Low Energy", "FIFO", "SPI")
-        ])
+        run = bind(cf, "CFRunLoopRunInMode", ctypes.c_int, ptr, ctypes.c_double, ctypes.c_ubyte)
         with ExitStack() as cleanup:
-            data = data_create(None, matching, len(matching))
-            if not data:
-                raise RuntimeError("could not create HID matching data")
-            cleanup.callback(release, data)
-            matches = plist_create(None, data, 0, None, None)
-            if not matches:
-                raise RuntimeError("could not parse HID matches")
-            cleanup.callback(release, matches)
-            manager = create(None, 0)
-            if not manager:
-                raise RuntimeError("could not create HID manager")
-            cleanup.callback(release, manager)
-            match(manager, matches)
-            register(manager, on_value, None)  # Keep the callback alive through the run loop.
-            schedule(manager, current_loop, mode)
-            cleanup.callback(unschedule, manager, current_loop, mode)
-            open_result = open_manager(manager, 0)  # Observe only; do not seize devices.
-            if open_result:
-                raise RuntimeError(f"could not open physical HID devices ({uint(open_result).value:#010x})")
-            cleanup.callback(close, manager, 0)
-
-            # The built-in trackpad sends the HID manager nothing, so watch its pointer events instead.
+            cleanup.enter_context(watch_hid_input(hid, cf, current_loop, mode, idle.input))
             try:
-                cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
-                tap_callback = ctypes.CFUNCTYPE(ptr, ptr, uint, ptr, ptr)
-                create_tap = bind(cg, "CGEventTapCreate", ptr, uint, uint, uint, ctypes.c_uint64, tap_callback, ptr)
-                event_field = bind(cg, "CGEventGetIntegerValueField", ctypes.c_int64, ptr, uint)
-                enable = bind(cg, "CGEventTapEnable", None, ptr, ctypes.c_bool)
-                invalidate = bind(cf, "CFMachPortInvalidate", None, ptr)
-
-                @tap_callback
-                def on_pointer(_proxy, kind, event, _context):
-                    if kind in (0xFFFFFFFE, 0xFFFFFFFF):  # Tap disabled by timeout or user input.
-                        enable(tap, True)
-                        return event
-                    # Synthetic events carry the poster's PID (41), its user data (42) or a non-hardware state (45).
-                    physical = event_field(event, 41) == event_field(event, 42) == 0 and event_field(event, 45) == 1
-                    if physical and (kind != 5 or event_field(event, 4) or event_field(event, 5)):  # Skip zero-delta moves.
-                        idle.input()
-                    return event
-
-                # Only pointer events: button down, movement, left drag, scroll, and gestures.
-                mask = sum(1 << kind for kind in (1, 3, 5, 6, 22, 29))
-                tap = create_tap(0, 0, 1, mask, on_pointer, None)  # HID (works without root), head insert, listen only.
-                if not tap:
-                    raise RuntimeError("could not create tap")
-                cleanup.callback(release, tap)
-                cleanup.callback(invalidate, tap)
-                source = bind(cf, "CFMachPortCreateRunLoopSource", ptr, ptr, ptr, index)(None, tap, 0)
-                if not source:
-                    raise RuntimeError("could not create run loop source")
-                cleanup.callback(release, source)
-                bind(cf, "CFRunLoopAddSource", None, ptr, ptr, ptr)(current_loop, source, mode)
+                cleanup.enter_context(watch_pointer_events(cf, current_loop, mode, idle.input))
             except (OSError, AttributeError, ctypes.ArgumentError, RuntimeError) as exc:
                 logging.warning("Physical pointer event tap unavailable (%s); continuing with HID input only", exc)
 
             cleanup.callback(idle.invalidate_hardware)  # No join: pending reads cannot act on their own.
             while True:
                 idle.poll_hardware()
-                if run(mode, 1.0, False) != 3:  # kCFRunLoopRunTimedOut
+                if run(mode, 1.0, False) != kCFRunLoopRunTimedOut:
                     raise RuntimeError("HID run loop stopped")
     except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
         logging.warning("Physical idle monitoring unavailable: %s", exc)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Lock on headless hardware changes or on input or hardware changes after physical idle.",
+    )
     parser.add_argument("--once", action="store_true", help="read and log state once without locking")
     parser.add_argument("--dry-run", action="store_true", help="log state and triggers without locking")
     parser.add_argument(
         "--physical-idle-seconds", type=int, help="lock on physical input or hardware changes after this much idle time",
     )
     args = parser.parse_args()
-    observe_only = args.once or args.dry_run
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     if args.physical_idle_seconds is not None:
@@ -398,23 +512,7 @@ def main() -> None:
             run_physical_idle(PhysicalIdle(args.physical_idle_seconds, dry_run=args.dry_run))
         return
 
-    prev = None
-    while True:
-        curr = read_hardware_state()
-        prev, reason = evaluate_transition(prev, curr)
-        if observe_only:
-            counts = {}
-            for key in ATTACHMENT_LABELS:
-                devices = getattr(curr, key)
-                counts[key] = None if devices is None else len(devices)
-            logging.info("%s attachment_counts=%s", curr, counts)
-        if reason:
-            logging.info("%s: %s", "Would lock" if observe_only else "Locking", reason)
-            if not observe_only:
-                lock_screen()
-        if args.once:
-            return
-        time.sleep(1)
+    run_headless(once=args.once, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":
