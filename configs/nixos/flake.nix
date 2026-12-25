@@ -74,27 +74,6 @@
         ./configuration.nix
         homeManager.nixosModules.home-manager
         comin.nixosModules.comin
-        (
-          { pkgs, ... }:
-          {
-            services.comin.package =
-              comin.packages.${pkgs.stdenv.hostPlatform.system}.comin.overrideAttrs
-                (old: {
-                  patches = (old.patches or [ ]) ++ [
-                    ./common/comin-preemption.patch
-                    ./common/comin-preemption-tests.patch
-                  ];
-                  doCheck = true;
-                  checkPhase = ''
-                    runHook preCheck
-                    go test -v -vet=off -timeout 30s \
-                      -run '^(TestNewGeneration|TestBuilderPreemption)$' \
-                      ./internal/store ./internal/builder
-                    runHook postCheck
-                  '';
-                });
-          }
-        )
         {
           home-manager.useGlobalPkgs = true;
           home-manager.useUserPackages = true;

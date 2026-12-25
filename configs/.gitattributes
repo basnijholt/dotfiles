@@ -1,2 +1,0 @@
-# Unified patch context uses a leading space, including before tabs and on blank lines.
-comin-preemption*.patch whitespace=-blank-at-eol,-space-before-tab
