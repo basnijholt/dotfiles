@@ -1,9 +1,11 @@
+import gc
 import importlib.util
 import plistlib
 import subprocess
 import sys
 import threading
 import unittest
+import weakref
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -480,6 +482,27 @@ class HIDTests(unittest.TestCase):
         args = self.api.CGEventTapCreate.call_args
         self.assertIsNotNone(args, "CGEventTapCreate was not called")
         args.args[4](None, kind, 1, None)
+
+    def test_callbacks_stay_alive_during_the_run_loop(self):
+        callbacks = {}
+
+        def register_hid(_manager, callback, _context):
+            callbacks["HID"] = weakref.ref(callback)
+
+        def create_tap(_location, _placement, _options, _mask, callback, _context):
+            callbacks["pointer"] = weakref.ref(callback)
+            return 2
+
+        def check_callbacks():
+            gc.collect()
+            self.assertEqual(callbacks.keys(), {"HID", "pointer"})
+            for source, ref in callbacks.items():
+                self.assertIsNotNone(ref(), f"{source} callback was collected")
+
+        # Mock call histories would keep the callbacks alive on their own.
+        self.api.IOHIDManagerRegisterInputValueCallback = register_hid
+        self.api.CGEventTapCreate = create_tap
+        self.observe(check_callbacks)
 
     def test_slow_sample_does_not_block_input_or_act_after_stop(self):
         entered, release = threading.Event(), threading.Event()
