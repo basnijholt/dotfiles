@@ -90,18 +90,21 @@ Only retire `~/Library/Application Support/tamper-lock-pending` after verifying 
 
 The `virtual-display` helper provides a 2560 × 1440 desktop with 5120 × 2880 backing pixels at 60 Hz for the primary user's logged-in Aqua session.
 It does not create a login session, change sleep settings, or set up Screen Sharing.
-The launch agent runs `serve <primary-user>` and starts only with no online display or with one usable, awake, independent built-in main.
+The launch agent keeps the job name `org.nixos.betterdisplay` when it switches from BetterDisplay to `serve <primary-user>`.
+`serve` starts only with no online display or with one usable, awake, independent built-in main.
 It refuses any existing external or virtual display.
 
 From this directory, build the helper with `nix build --no-link --print-out-paths .#darwinConfigurations.<profile>.config.system.build.virtualDisplay`, using a profile from [`flake.nix`](flake.nix).
 From Terminal in the primary user's active desktop, run `<store-path>/bin/virtual-display inspect` to list the online displays and their modes.
 Read the listing even if the command exits nonzero, as it does when no verified `Nix 5K` is present.
 
-Switch with the Mac on AC, the lid open, the built-in panel working, and a separate way to reach and recover the Mac.
+Switch one Mac at a time, with the M1 before the M2.
+Keep the Mac on AC with the lid open, a working built-in panel, and a separate way to reach and recover it.
 Never stop either display provider or roll back with the lid closed.
 Leave BetterDisplay installed but turn off its own automatic start and quit the app, since replacing its launch agent does not quit it.
 Use `inspect` to confirm that only the awake, usable, independent built-in main remains before switching.
-Set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` in [`flake.nix`](flake.nix) and switch to that profile.
+Comin automatically applies Bas-signed commits on `main`, so make the first switch by hand before merging the opt-in.
+In your local checkout, set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` in [`flake.nix`](flake.nix) and run `sudo darwin-rebuild switch --flake .#<profile>` from this directory.
 On the personal M5, select the headless profile explicitly with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.
 `nixswitch` still selects the daily profile on that Mac.
 
@@ -109,12 +112,16 @@ Check that the `serve` owner and its `inspect --watch` child are both running, t
 With the lid open, look for `serve: verified built-in pair` from the current verifier with no later degradation, and use a fresh `inspect` to confirm both desktops and the Nix 5K mode.
 Close the lid for the first time only after verifying the display pair and confirming that local and remote control both work with the lid open.
 Supervise that lid close and reopen, and check for `serve: verified sole native main` while the lid is closed.
+A verified layout does not prove remote control works when Nix 5K is the only screen.
+Under supervision, confirm that login and remote control work with the lid closed and again after reopening it before relying on the Mac remotely.
 The owner keeps an acquired display through setup or layout failure, sleep, lost console, or a lost verifier, but verifier loss ends layout reporting until restart.
 
-A handled stop signal ends the owner without a retry.
+A handled `SIGTERM` or `SIGINT` stops `serve` without a launchd retry.
+To stop `serve`, run `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.betterdisplay"` in Terminal as the logged-in primary user.
 Launchd retries a failed start, but that does not guarantee a screen because every start must pass the Aqua console and display admission checks again.
 The 30-second throttle delays retries; it is not a recovery deadline.
 A rebuild that restarts the agent, a logout, or loss of the owner removes the native display.
+Open the lid on each affected Mac before merging any change to the helper, because Comin can restart the agent and remove the display.
 Test owner loss, retry, and rollback only with the lid open, a working built-in panel, and separate recovery access.
 With those safeguards in place, roll back by stopping the native owner and switching back to a known-good generation.
 Restore BetterDisplay's original startup only after the native job is no longer active or due to restart.

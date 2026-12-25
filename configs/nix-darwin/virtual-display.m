@@ -5,7 +5,7 @@
 // Once acquired, the display stays up even if setup or verification fails.
 // A stop signal ends the owner and releases the display.
 // The owner starts inspect --watch before creating the display and sends its ID.
-// A fresh exec can read the mode without using the process that created it.
+// The verifier is a fresh exec that never created a display, so its view of the mode is independent of the owner's.
 // The verifier reports layout changes but cannot release the display.
 // The verifier stops when it sees the pipe close, even if the owner keeps the display.
 
@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 static const uint32_t vendor = 0x4e58, model = 0x0501, serial = 0x4e495835;
+// startupSeconds is both the handshake timeout and the initial window for faster polling.
 enum { logicalWidth = 2560, logicalHeight = 1440, refresh = 60, startupSeconds = 5 };
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "stop flag must be safe in a signal handler");
 static atomic_int stopping;
@@ -132,6 +133,7 @@ static Layout layout(void) {
     return l;
 }
 
+// Nix 5K names the identity; native adds the expected 5K mode and desktop checks; owned is this owner's display ID.
 static bool isNixDisplay(Display d) { return d.vendor == vendor && d.model == model && d.serial == serial; }
 static bool awake(Display d) { return d.active && !d.asleep; }
 static bool independentDesktop(Display d) { return !d.mirrored && d.usable && !CGRectIsEmpty(d.bounds); }
@@ -233,6 +235,7 @@ static int watch(int channel, bool (*onConsole)(void), Layout (*snapshot)(void))
     double until = now() + startupSeconds;
     pid_t owner = getppid();
     while (owner != 1 && getppid() == owner) {
+        // End the verifier if a system call stalls during a snapshot.
         alarm(4);
         if (!onConsole()) return error("no longer on the intended Aqua console");
         Layout l = snapshot();
@@ -337,6 +340,7 @@ int main(int argc, char **argv) {
             // A direct invocation must also match the requested user.
             if (user->pw_uid != getuid()) return 0;
             signal(SIGALRM, SIG_DFL);
+            // End preflight if a system call stalls before we create a display.
             alarm(10);
             if (!console()) return error("requires the active Aqua console");
             if (ownerLock() < 0) return error("cannot acquire the per-user owner lock"); // Held until process exit.

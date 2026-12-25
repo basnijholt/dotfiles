@@ -124,8 +124,12 @@ static void testAdmission(void) {
     builtIn.screens[0].hz = 0;
     assert(canServe(builtIn));
     builtIn.screens[0] = panel;
+    Display external = native;
+    external.id = 23;
+    external.vendor = 7;
     Layout bad[] = {builtIn, builtIn, builtIn, builtIn, builtIn, builtIn, builtIn, builtIn, builtIn, builtIn, builtIn,
-                    {{native}, 1, native.id, kCGErrorSuccess}, panelMain(), {.error = kCGErrorFailure}};
+                    {{native}, 1, native.id, kCGErrorSuccess}, {{external}, 1, external.id, kCGErrorSuccess},
+                    panelMain(), {.error = kCGErrorFailure}};
     bad[0].screens[0].builtin = false;
     bad[1].primary = native.id;
     bad[2].screens[0].asleep = true;
@@ -210,6 +214,7 @@ static void testVerifierLog(void) {
 
 static enum { StopHealthy, LoseVerifier, FailSetup, BlockSetup } ownerCase;
 static pid_t verifierChild;
+static bool displayReleased;
 
 @interface TestDisplay : NSObject
 @end
@@ -225,6 +230,8 @@ static pid_t verifierChild;
 - (CGDirectDisplayID)displayID { return native.id; }
 - (void)dealloc {
     assert(stopping);
+    assert(!displayReleased);
+    displayReleased = true;
     fputs("test: display released on stop\n", stderr);
 }
 @end
@@ -303,7 +310,7 @@ static void expectOwnerStop(const char *scenario, const char *trigger, int sig, 
 }
 
 static void testOwners(void) {
-    expectOwnerStop("healthy", "verifier received display ID", SIGINT, true);
+    expectOwnerStop("panel", "verifier received display ID", SIGINT, true);
     expectOwnerStop("panel", "verifier received display ID", SIGTERM, true);
     expectOwnerStop("empty", "verifier received display ID", SIGTERM, true);
     expectOwnerStop("lost", "serve: unverified/degraded; verifier unavailable", SIGTERM, true);
