@@ -46,7 +46,7 @@ in
       }
     ];
 
-    # Build the helper for an additive trial without opting in to the login agent.
+    # Make the helper available for inspection without enabling the login agent.
     system.build.virtualDisplay = lib.mkIf eligible helper;
     # Replace the existing job in place in the primary user's launchd domain.
     launchd.user.agents.betterdisplay = lib.mkIf (cfg.enable && eligible) {
