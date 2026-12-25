@@ -1,0 +1,21 @@
+Darwin builder regressions from https://github.com/nlewo/comin/pull/271.
+Remove with the shared generation preemption backport.
+
+--- a/internal/builder/builder_test.go
++++ b/internal/builder/builder_test.go
+@@ -195,8 +195,4 @@ func TestBuilderPreemption(t *testing.T) {
+ 
+-	// Wait for the first evaluation to finish to avoid GC removing generation2
+-	eMock.evalDone <- struct{}{}
+-	<-b.EvaluationDone
+-
+ 	generation2 := s.NewGeneration("", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-2"}, 0)
+-	_ = b.Eval(t.Context(), &generation2)
++	assert.Nil(t, b.Eval(t.Context(), &generation2))
+ 	assert.True(t, b.isEvaluating.Load())
+@@ -303,4 +299,4 @@ func TestBuilderPreemptedBuildIsCanceledNotFailed(t *testing.T) {
+ 	generation2 := s.NewGeneration("", "", "", &protobuf.GitRepositoryStatus{SelectedCommitId: "commit-2"}, 0)
+-	_ = b.Eval(ctx, &generation2)
++	assert.Nil(t, b.Eval(ctx, &generation2))
+ 
+ 	assert.EventuallyWithT(t, func(c *assert.CollectT) {

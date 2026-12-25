@@ -1,0 +1,20 @@
+Backport https://github.com/nlewo/comin/pull/271 (054c75e88d63fa9f11cf69cd93e8e9e7f21b6ae5).
+Remove when both pinned Comin versions include the fix.
+
+--- a/internal/store/generation.go
++++ b/internal/store/generation.go
+@@ -149,3 +149,5 @@ func (s *Store) NewGeneration(hostname, repositoryDir, systemAttr string, rs *pr
+ 	}
+-	s.persisted.Generations = append(s.persisted.Generations, &g)
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.persisted.Generations = append(s.persisted.Generations, proto.CloneOf(&g))
+ 	return
+@@ -201,4 +203,5 @@ func (s *Store) generationsGC() {
+ 	alive := make([]*protobuf.Generation, 0)
+-	for _, g := range s.persisted.Generations {
+-		if g == s.lastEvalStarted || g == s.lastEvalFinished || g == s.lastBuildStarted || g == s.lastBuildFinished {
++	for i, g := range s.persisted.Generations {
++		// The newest generation may still be waiting for evaluation to start.
++		if i == len(s.persisted.Generations)-1 || g == s.lastEvalStarted || g == s.lastEvalFinished || g == s.lastBuildStarted || g == s.lastBuildFinished {
+ 			alive = append(alive, g)

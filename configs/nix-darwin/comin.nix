@@ -22,13 +22,15 @@ in
         })
         # Keep the matching Darwin deployment resumable when v0.15.0 loads the store (#250).
         ./comin-darwin-resume.patch
+        ../nixos/common/comin-preemption.patch
+        ./comin-preemption-tests.patch
       ];
       doCheck = true;
       checkPhase = ''
         runHook preCheck
         go test -v -vet=off -timeout 30s \
-          -run '^(TestDeployerResumesInterruptedDeployment|TestDeployAfterRestartWithRunningDeployment|TestLoadFailsInterruptedDeployment)$' \
-          ./internal/deployer ./internal/store
+          -run '^(TestDeployerResumesInterruptedDeployment|TestDeployAfterRestartWithRunningDeployment|TestLoadFailsInterruptedDeployment|TestBuilderPreemption|TestBuilderPreemptedBuildIsCanceledNotFailed)$' \
+          ./internal/deployer ./internal/store ./internal/builder
         runHook postCheck
       '';
     });
