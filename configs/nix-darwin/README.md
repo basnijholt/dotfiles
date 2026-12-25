@@ -104,6 +104,7 @@ Never stop either display provider or roll back with the lid closed.
 Leave BetterDisplay installed but turn off its own automatic start and quit the app, since replacing its launch agent does not quit it.
 Use `inspect` to confirm that only the awake, usable, independent built-in main remains before switching.
 Comin automatically applies Bas-signed commits on `main`, so make the first switch by hand before merging the opt-in.
+Run `comin suspend` first and `comin resume` after merging the opt-in, because any other commit on `main` would switch the agent back to BetterDisplay in between.
 In your local checkout, set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` in [`flake.nix`](flake.nix) and run `sudo darwin-rebuild switch --flake .#<profile>` from this directory.
 On the personal M5, select the headless profile explicitly with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.
 `nixswitch` still selects the daily profile on that Mac.
@@ -121,7 +122,7 @@ To stop `serve`, run `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.betterdispl
 Launchd retries a failed start, but that does not guarantee a screen because every start must pass the Aqua console and display admission checks again.
 The 30-second throttle delays retries; it is not a recovery deadline.
 A rebuild that restarts the agent, a logout, or loss of the owner removes the native display.
-Open the lid on each affected Mac before merging any change to the helper, because Comin can restart the agent and remove the display.
+Open the lid on each affected Mac before merging any change that rebuilds the helper, including a `flake.lock` update, because Comin can restart the agent and remove the display.
 Test owner loss, retry, and rollback only with the lid open, a working built-in panel, and separate recovery access.
 With those safeguards in place, roll back by stopping the native owner and switching back to a known-good generation.
 Restore BetterDisplay's original startup only after the native job is no longer active or due to restart.
