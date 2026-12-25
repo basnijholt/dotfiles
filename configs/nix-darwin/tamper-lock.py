@@ -1,4 +1,9 @@
-"""Lock on headless hardware changes or on input or hardware changes after physical idle."""
+"""Lock a Mac on hardware changes or physical input.
+
+Headless mode checks the hardware every second and locks on changes.
+Physical idle mode waits for an idle interval, then locks on the first physical
+input or hardware change.
+"""
 
 import argparse
 import ctypes
@@ -22,12 +27,14 @@ ATTACHMENT_LABELS = {
 
 @dataclass(frozen=True)
 class HardwareState:
+    # A fresh reading may have gaps; the remembered state carries forward the last known values.
     screen_locked: bool | None
     lid_closed: bool | None
     ac_connected: bool | None
     external_displays: frozenset[int] | None = field(default=None, repr=False)
     external_inputs: frozenset[int] | None = field(default=None, repr=False)
     thunderbolt_docks: frozenset[int] | None = field(default=None, repr=False)
+    # A change can wait for a known console state; a first sighting can wait for a known lid state.
     pending_attachment: str | None = field(default=None, repr=False)
     pending_startup_attachment: str | None = field(default=None, repr=False)
 
@@ -51,6 +58,10 @@ def parse_screen_locked(root) -> bool | None:
         if isinstance(user, dict) and user.get("kCGSSessionOnConsoleKey"):
             return bool(user.get("CGSSessionScreenIsLocked", False))
     return True
+
+
+def read_screen_locked() -> bool | None:
+    return parse_screen_locked(read_ioreg("-n", "Root"))
 
 
 def parse_first_bool(entries, key: str) -> bool | None:
@@ -102,7 +113,7 @@ def read_hardware_state() -> HardwareState:
         external_displays=read_attachments("DCPAVServiceProxy", lambda entry: entry.get("Location") == "External"),
         external_inputs=read_attachments("IOHIDInterface", is_external_input),
         thunderbolt_docks=read_attachments("IOThunderboltSwitch", is_external_switch),
-        screen_locked=parse_screen_locked(read_ioreg("-n", "Root")),
+        screen_locked=read_screen_locked(),
     )
 
 
@@ -166,8 +177,25 @@ def lock_screen() -> None:
             logging.error("Could not put the display to sleep: %s", exc)
 
 
-def read_screen_locked() -> bool | None:
-    return parse_screen_locked(read_ioreg("-n", "Root"))
+def run_headless(*, once: bool, dry_run: bool) -> None:
+    observe_only = once or dry_run
+    prev = None
+    while True:
+        curr = read_hardware_state()
+        prev, reason = evaluate_transition(prev, curr)
+        if observe_only:
+            counts = {}
+            for key in ATTACHMENT_LABELS:
+                devices = getattr(curr, key)
+                counts[key] = None if devices is None else len(devices)
+            logging.info("%s attachment_counts=%s", curr, counts)
+        if reason:
+            logging.info("%s: %s", "Would lock" if observe_only else "Locking", reason)
+            if not observe_only:
+                lock_screen()
+        if once:
+            return
+        time.sleep(1)
 
 
 class HardwareSample(Thread):
@@ -379,14 +407,15 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description="Lock on headless hardware changes or on input or hardware changes after physical idle.",
+    )
     parser.add_argument("--once", action="store_true", help="read and log state once without locking")
     parser.add_argument("--dry-run", action="store_true", help="log state and triggers without locking")
     parser.add_argument(
         "--physical-idle-seconds", type=int, help="lock on physical input or hardware changes after this much idle time",
     )
     args = parser.parse_args()
-    observe_only = args.once or args.dry_run
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     if args.physical_idle_seconds is not None:
@@ -398,23 +427,7 @@ def main() -> None:
             run_physical_idle(PhysicalIdle(args.physical_idle_seconds, dry_run=args.dry_run))
         return
 
-    prev = None
-    while True:
-        curr = read_hardware_state()
-        prev, reason = evaluate_transition(prev, curr)
-        if observe_only:
-            counts = {}
-            for key in ATTACHMENT_LABELS:
-                devices = getattr(curr, key)
-                counts[key] = None if devices is None else len(devices)
-            logging.info("%s attachment_counts=%s", curr, counts)
-        if reason:
-            logging.info("%s: %s", "Would lock" if observe_only else "Locking", reason)
-            if not observe_only:
-                lock_screen()
-        if args.once:
-            return
-        time.sleep(1)
+    run_headless(once=args.once, dry_run=args.dry_run)
 
 
 if __name__ == "__main__":
