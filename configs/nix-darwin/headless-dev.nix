@@ -17,7 +17,7 @@
 
     homebrew = {
       enable = true;
-      # Install missing casks only; don't update, upgrade, or remove existing installs.
+      # Install missing formulae and casks only; don't update, upgrade, or remove existing installs.
       onActivation = {
         autoUpdate = false;
         cleanup = "none";

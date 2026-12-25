@@ -19,6 +19,11 @@
     "flakes"
   ];
 
+  homebrew.brews = [
+    "libgphoto2" # Digital camera library
+    "pkgconf" # Provides pkg-config
+  ];
+
   # Add system packages
   environment.systemPackages = with pkgs; [
     age # File encryption for App Store release credentials
