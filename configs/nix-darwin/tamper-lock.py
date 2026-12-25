@@ -333,6 +333,42 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
             if open_result:
                 raise RuntimeError(f"could not open physical HID devices ({uint(open_result).value:#010x})")
             cleanup.callback(close, manager, 0)
+
+            # The built-in trackpad sends the HID manager nothing, so watch its pointer events instead.
+            try:
+                cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+                tap_callback = ctypes.CFUNCTYPE(ptr, ptr, uint, ptr, ptr)
+                create_tap = bind(cg, "CGEventTapCreate", ptr, uint, uint, uint, ctypes.c_uint64, tap_callback, ptr)
+                event_field = bind(cg, "CGEventGetIntegerValueField", ctypes.c_int64, ptr, uint)
+                enable = bind(cg, "CGEventTapEnable", None, ptr, ctypes.c_bool)
+                invalidate = bind(cf, "CFMachPortInvalidate", None, ptr)
+
+                @tap_callback
+                def on_pointer(_proxy, kind, event, _context):
+                    if kind in (0xFFFFFFFE, 0xFFFFFFFF):  # Tap disabled by timeout or user input.
+                        enable(tap, True)
+                        return event
+                    # Synthetic events carry the poster's PID (41), its user data (42) or a non-hardware state (45).
+                    physical = event_field(event, 41) == event_field(event, 42) == 0 and event_field(event, 45) == 1
+                    if physical and (kind != 5 or event_field(event, 4) or event_field(event, 5)):  # Skip zero-delta moves.
+                        idle.input()
+                    return event
+
+                # Only pointer events: button down, movement, left drag, scroll, and gestures.
+                mask = sum(1 << kind for kind in (1, 3, 5, 6, 22, 29))
+                tap = create_tap(0, 0, 1, mask, on_pointer, None)  # HID (works without root), head insert, listen only.
+                if not tap:
+                    raise RuntimeError("could not create tap")
+                cleanup.callback(release, tap)
+                cleanup.callback(invalidate, tap)
+                source = bind(cf, "CFMachPortCreateRunLoopSource", ptr, ptr, ptr, index)(None, tap, 0)
+                if not source:
+                    raise RuntimeError("could not create run loop source")
+                cleanup.callback(release, source)
+                bind(cf, "CFRunLoopAddSource", None, ptr, ptr, ptr)(current_loop, source, mode)
+            except (OSError, AttributeError, ctypes.ArgumentError, RuntimeError) as exc:
+                logging.warning("Physical pointer event tap unavailable (%s); continuing with HID input only", exc)
+
             cleanup.callback(idle.invalidate_hardware)  # No join: pending reads cannot act on their own.
             while True:
                 idle.poll_hardware()
