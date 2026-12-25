@@ -269,6 +269,22 @@ class AttachmentTests(unittest.TestCase):
         self.assertIn("Would lock: external display attached", log.output[1])
         self.assertNotIn("101", "\n".join(log.output))
 
+    def test_headless_detachment_locks_unless_dry_run(self):
+        attached = self.sample(closed=False, DCPAVServiceProxy=[self.display])
+        detached = self.sample(closed=False)
+        for dry_run, action in ((False, "Locking"), (True, "Would lock")):
+            with (
+                self.subTest(dry_run=dry_run),
+                patch.object(tamper_lock, "read_hardware_state", side_effect=(attached, detached)),
+                patch.object(tamper_lock, "lock_screen") as lock,
+                patch.object(tamper_lock.time, "sleep", side_effect=(None, KeyboardInterrupt)),
+                self.assertLogs(level="INFO") as log,
+            ):
+                with self.assertRaises(KeyboardInterrupt):
+                    tamper_lock.run_headless(once=False, dry_run=dry_run)
+                self.assertEqual(lock.call_args_list, [] if dry_run else [call()])
+                self.assertIn(f"INFO:root:{action}: external display detached", log.output)
+
 
 class PhysicalIdleTests(unittest.TestCase):
     docked = tamper_lock.HardwareState(False, True, True, external_displays=frozenset({101}))

@@ -273,7 +273,7 @@ class PhysicalIdle:
             self.sample.start()
 
     def apply_sample(self, sample: HardwareSample, now: float) -> bool:
-        """Return whether the sample showed or caused a lock, so this poll must not start another one."""
+        """Return True if this poll should stop without starting another sample."""
         curr = sample.state
         if curr is not None and curr.screen_locked is True:
             # A real lock observation breaks continuity even if the sweep ran long.
@@ -403,6 +403,7 @@ NSEventTypeGesture = 29  # No public CGEventType name for gestures.
 kCGHIDEventTap = 0  # Works without root.
 kCGHeadInsertEventTap = 0
 kCGEventTapOptionListenOnly = 1
+# The tap listens only for pointer events, never key events.
 POINTER_EVENTS = (
     kCGEventLeftMouseDown, kCGEventRightMouseDown, kCGEventMouseMoved,
     kCGEventLeftMouseDragged, kCGEventScrollWheel, NSEventTypeGesture,
@@ -431,6 +432,7 @@ def watch_pointer_events(cf, current_loop, mode, on_input: Callable[[], None]) -
             event_field(event, kCGEventSourceUnixProcessID) == event_field(event, kCGEventSourceUserData) == 0
             and event_field(event, kCGEventSourceStateID) == kCGEventSourceStateHIDSystemState
         )
+        # Skip moves without a delta.
         if physical and (
             kind != kCGEventMouseMoved or event_field(event, kCGMouseEventDeltaX) or event_field(event, kCGMouseEventDeltaY)
         ):
