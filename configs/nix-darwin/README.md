@@ -13,12 +13,8 @@ Then install [Determinate Nix](https://github.com/DeterminateSystems/nix-install
 curl -fsSL https://install.determinate.systems/nix | sh -s -- install
 ```
 
-For the first switch, name this Mac's entry in `darwinConfigurations` in [`flake.nix`](flake.nix) explicitly, because the current hostname won't match yet.
+For the first switch, follow the [Comin bootstrap instructions](#comin-all-macs) and name this Mac's entry in `darwinConfigurations` in [`flake.nix`](flake.nix) explicitly, because the current hostname won't match yet.
 Activation sets HostName, LocalHostName, and ComputerName to that name.
-
-```bash
-sudo nix run nix-darwin -- switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5
-```
 
 After that, `darwin-rebuild` finds the configuration by LocalHostName, so in a new terminal use the alias:
 
@@ -28,32 +24,31 @@ nixswitch
 
 ## Comin (all Macs)
 
-Bootstrap from a reviewed Git checkout with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#<profile>`.
-Without a working checkout, use the full SHA of a reviewed GitHub commit and the exact flake profile:
+Comin automatically applies Bas-signed commits on `main` on all six profiles.
+Before enabling automatic deployment, verify that the current remote `main` tip is signed by Bas and already contains the install-only Homebrew policy.
+Comin builds the selected remote tip, not the bootstrap revision, so an older signed tip can still deploy a generation with `--force-cleanup --zap` after a newer local switch.
+Do not use a local pre-merge branch or accept a pending manual confirmation to enable automatic mode.
+
+For the first switch or the one-time transition from manual mode, confirm the remote tip still matches the reviewed commit, then use its exact SHA and the correct flake profile:
 
 ```bash
-sudo darwin-rebuild switch --flake 'github:basnijholt/dotfiles/<reviewed-commit-sha>?dir=configs/nix-darwin#<profile>'
+sudo darwin-rebuild switch --flake 'github:basnijholt/dotfiles/<reviewed-main-tip-sha>?dir=configs/nix-darwin#<profile>'
 ```
 
 If `darwin-rebuild` is not installed yet, use `sudo nix run nix-darwin -- switch --flake` with the same flake reference.
-The bootstrap switch bypasses Comin's signature verification, so review the revision and its activation effects before running it.
+The bootstrap switch itself bypasses Comin's signature verification.
 For away mode, use `basnijholt-macbook-pro-m5-headless` explicitly; the physical hostname remains `basnijholt-macbook-pro-m5`.
-Before publishing the signed `main` update, manually switch the M2 from its local v0.14.0 bootstrap to this config so the unpatched daemon does not have to reload itself during activation.
-The old target also lacks `services.comin.machineId`, which prevents comin from evaluating it.
+Preserve any local edits when reconciling the live checkout with a reviewed revision.
+Before switching to the daily personal M5 profile, verify that the guard's exact Python path still matches the existing Input Monitoring grant.
 The pinned upstream v0.15.0 source still reports v0.14.0 in `comin --version`.
 
 System-domain activations (boot and Comin) defer the KeepingYouAwake preference because macOS denies access to its app container in that context.
 To bootstrap the preference, run the switch manually from Terminal (Aqua) or SSH (Background).
 
-Comin automatically applies Bas-signed commits on `main` on all six profiles.
-Homebrew activation on every profile, including a manual `nixswitch`, installs missing entries without updating Homebrew, upgrading packages, or running cleanup.
+Homebrew activation on every profile, including manual `nixswitch`, uses `brew bundle --no-upgrade` to install missing entries and skip routine upgrades, with auto-update and cleanup disabled.
+New installs can still require dependency updates or interactive preparation.
 Run Homebrew maintenance separately, and avoid Bundle cleanup because some installed tools are intentionally unmanaged.
 Both personal M5 profiles declare Stats alongside BetterDisplay.
-
-If the installed Comin is still in manual mode, use the bootstrap switch above once with a reviewed revision containing this policy and the exact profile to enable automatic deployment.
-Do not approve an older generation to make that transition, because it could still run destructive Homebrew cleanup.
-Preserve any local edits when reconciling the live checkout with a reviewed revision.
-Before switching to the daily personal M5 profile, verify that the guard's exact Python path still matches the existing Input Monitoring grant.
 
 Run `comin status`, check `sudo tail -n 100 /var/log/comin.log`, and query `curl -fsS http://127.0.0.1:4243/metrics`.
 If you need to approve a generation on an installation still in manual mode, match the UUID listed as needing confirmation for deployment in `comin confirmation show` to the Builder's generation UUID in `comin status`, then review the corresponding commit and its Homebrew impact.

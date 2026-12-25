@@ -482,12 +482,12 @@ Homebrew must be installed first (see [Installation for me](#installation-for-me
 ```bash
 # Install Determinate Nix
 curl -fsSL https://install.determinate.systems/nix | sh -s -- install
+```
 
-# First switch: name the configuration explicitly.
-# Activation sets HostName, LocalHostName, and ComputerName to that name.
-sudo nix run nix-darwin -- switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5
+For the first switch, follow the [Comin bootstrap instructions](configs/nix-darwin/README.md#comin-all-macs).
+After that, `darwin-rebuild` finds the configuration by LocalHostName:
 
-# Later switches (in a new terminal): darwin-rebuild finds the configuration by LocalHostName
+```bash
 nixswitch  # Alias for sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin
 ```
 
