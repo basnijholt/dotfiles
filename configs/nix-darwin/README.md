@@ -54,6 +54,7 @@ Run `comin status`, check `sudo tail -n 100 /var/log/comin.log`, and query `curl
 For manual approval, match the UUID listed as needing confirmation for deployment in `comin confirmation show` to the Builder's generation UUID in `comin status`, then review the corresponding commit and its Homebrew impact.
 Immediately before running `comin confirmation accept`, recheck both outputs and stop if the UUID or commit has changed, because the command accepts whichever generation is pending when it runs.
 The [self-reload patch](https://github.com/nlewo/comin/pull/231) lets activation continue when launchd reloads comin, and the local compatibility patch lets comin record the resumed result.
+The [generation preemption backport](https://github.com/nlewo/comin/pull/271) keeps the newest generation in the store while it waits for evaluation.
 After a self-reload, verify `/run/current-system` and the activation effects directly.
 
 ## Physical-idle lock on the daily M5

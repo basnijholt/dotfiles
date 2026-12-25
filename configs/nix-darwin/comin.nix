@@ -22,13 +22,18 @@ in
         })
         # Keep the matching Darwin deployment resumable when v0.15.0 loads the store (#250).
         ./comin-darwin-resume.patch
+        (pkgs.fetchurl {
+          # Keep the newest generation during preemption (#271).
+          url = "https://github.com/nlewo/comin/commit/054c75e88d63fa9f11cf69cd93e8e9e7f21b6ae5.patch";
+          hash = "sha256-eGsAvzREOEcgwxlGb4av68Av7d/ZxJW2agf2V7PNmzE=";
+        })
       ];
       doCheck = true;
       checkPhase = ''
         runHook preCheck
         go test -v -vet=off -timeout 30s \
-          -run '^(TestDeployerResumesInterruptedDeployment|TestDeployAfterRestartWithRunningDeployment|TestLoadFailsInterruptedDeployment)$' \
-          ./internal/deployer ./internal/store
+          -run '^(TestDeployerResumesInterruptedDeployment|TestDeployAfterRestartWithRunningDeployment|TestLoadFailsInterruptedDeployment|TestBuilderPreemption|TestBuilderPreemptedBuildIsCanceledNotFailed)$' \
+          ./internal/deployer ./internal/store ./internal/builder
         runHook postCheck
       '';
     });
