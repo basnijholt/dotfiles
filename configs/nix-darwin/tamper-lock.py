@@ -339,7 +339,7 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
                 cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
                 tap_callback = ctypes.CFUNCTYPE(ptr, ptr, uint, ptr, ptr)
                 create_tap = bind(cg, "CGEventTapCreate", ptr, uint, uint, uint, ctypes.c_uint64, tap_callback, ptr)
-                field = bind(cg, "CGEventGetIntegerValueField", ctypes.c_int64, ptr, uint)
+                event_field = bind(cg, "CGEventGetIntegerValueField", ctypes.c_int64, ptr, uint)
                 enable = bind(cg, "CGEventTapEnable", None, ptr, ctypes.c_bool)
                 invalidate = bind(cf, "CFMachPortInvalidate", None, ptr)
 
@@ -348,10 +348,10 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
                     if kind in (0xFFFFFFFE, 0xFFFFFFFF):  # Tap disabled by timeout or user input.
                         enable(tap, True)
                         return event
-                    # Check the source PID, state, and user data to exclude synthetic events.
-                    if field(event, 41) == 0 and field(event, 45) == 1 and field(event, 42) == 0:
-                        if kind != 5 or field(event, 4) or field(event, 5):  # Ignore zero-delta moves.
-                            idle.input()
+                    # Synthetic events carry the poster's PID (41), its user data (42) or a non-hardware state (45).
+                    physical = event_field(event, 41) == event_field(event, 42) == 0 and event_field(event, 45) == 1
+                    if physical and (kind != 5 or event_field(event, 4) or event_field(event, 5)):  # Skip zero-delta moves.
+                        idle.input()
                     return event
 
                 # Only pointer events: button down, movement, left drag, scroll, and gestures.

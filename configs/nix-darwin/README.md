@@ -65,7 +65,7 @@ The first observation of each device class establishes a baseline, so being alre
 Brief hardware changes between polls can be missed, and a frame or input can get through before the lock.
 This best-effort lock is intended for docked use and supplements the normal macOS auto-lock.
 Clicks, movement, scrolling, and gestures on the built-in trackpad count as physical input, read through a listen-only event tap because the trackpad reports nothing to the HID manager.
-Pointer events that an agent or another program posts do not count.
+Pointer events that an agent or another program posts do not count, but a virtual pointing device can.
 Unreadable physical devices, virtual keyboards, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.
 If the event tap cannot open, the agent logs one warning and only keyboards and external mice count.
 If the HID manager cannot open, the agent logs one warning and the normal macOS auto-lock stays in effect.
