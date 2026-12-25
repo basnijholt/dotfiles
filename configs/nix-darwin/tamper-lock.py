@@ -1,7 +1,8 @@
 """Lock a Mac on hardware changes or physical input.
 
 Headless mode checks the hardware every second and locks on changes.
-Physical idle mode waits until nobody has touched the Mac for a set time, then locks on the next touch or hardware change.
+Physical idle mode waits until nobody has touched the Mac for a set time.
+Then it starts watching the hardware and locks on the next touch or hardware change.
 """
 
 import argparse
