@@ -36,7 +36,7 @@ sudo darwin-rebuild switch --flake 'github:basnijholt/dotfiles/<reviewed-commit-
 ```
 
 If `darwin-rebuild` is not installed yet, use `sudo nix run nix-darwin -- switch --flake` with the same flake reference.
-The bootstrap switch bypasses Comin's signature and approval checks, so review the revision and any Homebrew removals before running it.
+The bootstrap switch bypasses Comin's signature verification, so review the revision and its activation effects before running it.
 For away mode, use `basnijholt-macbook-pro-m5-headless` explicitly; the physical hostname remains `basnijholt-macbook-pro-m5`.
 Before publishing the signed `main` update, manually switch the M2 from its local v0.14.0 bootstrap to this config so the unpatched daemon does not have to reload itself during activation.
 The old target also lacks `services.comin.machineId`, which prevents comin from evaluating it.
@@ -45,14 +45,18 @@ The pinned upstream v0.15.0 source still reports v0.14.0 in `comin --version`.
 System-domain activations (boot and Comin) defer the KeepingYouAwake preference because macOS denies access to its app container in that context.
 To bootstrap the preference, run the switch manually from Terminal (Aqua) or SSH (Background).
 
-Comin tracks only Bas-signed commits on `main` and switches the M1 and M2 automatically.
-Both personal M5 profiles, the work M5, and Marcella's Mac require manual approval because desktop Homebrew activation runs `--force-cleanup --zap`.
-Both personal M5 profiles declare Stats so Homebrew cleanup keeps it installed.
+Comin automatically applies Bas-signed commits on `main` on all six profiles.
+Homebrew activation on every profile, including a manual `nixswitch`, installs missing entries without updating Homebrew, upgrading packages, or running cleanup.
+Run Homebrew maintenance separately, and avoid Bundle cleanup because some installed tools are intentionally unmanaged.
+Both personal M5 profiles declare Stats alongside BetterDisplay.
+
+If the installed Comin is still in manual mode, use the bootstrap switch above once with a reviewed revision containing this policy and the exact profile to enable automatic deployment.
+Do not approve an older generation to make that transition, because it could still run destructive Homebrew cleanup.
 Preserve any local edits when reconciling the live checkout with a reviewed revision.
-Before bootstrapping or approving the daily profile, verify that the guard's exact Python path still matches the existing Input Monitoring grant.
+Before switching to the daily personal M5 profile, verify that the guard's exact Python path still matches the existing Input Monitoring grant.
 
 Run `comin status`, check `sudo tail -n 100 /var/log/comin.log`, and query `curl -fsS http://127.0.0.1:4243/metrics`.
-For manual approval, match the UUID listed as needing confirmation for deployment in `comin confirmation show` to the Builder's generation UUID in `comin status`, then review the corresponding commit and its Homebrew impact.
+If you need to approve a generation on an installation still in manual mode, match the UUID listed as needing confirmation for deployment in `comin confirmation show` to the Builder's generation UUID in `comin status`, then review the corresponding commit and its Homebrew impact.
 Immediately before running `comin confirmation accept`, recheck both outputs and stop if the UUID or commit has changed, because the command accepts whichever generation is pending when it runs.
 The [self-reload patch](https://github.com/nlewo/comin/pull/231) lets activation continue when launchd reloads comin, and the local compatibility patch lets comin record the resumed result.
 The [generation preemption backport](https://github.com/nlewo/comin/pull/271) keeps the newest generation in the store while it waits for evaluation.
@@ -176,11 +180,8 @@ Any future handoff after 600 seconds of physical inactivity must demonstrate the
 
 ### Dedicated headless Homebrew setup
 
-The M1 and M2 share the lean Homebrew configuration in [`headless-dev.nix`](headless-dev.nix).
+The M1 and M2 share a lean Homebrew cask list in [`headless-dev.nix`](headless-dev.nix).
 BetterDisplay is managed manually on the M1; the M2 declares BetterDisplay and MindRoom Chat as casks.
-
-Activation installs missing entries without updating Homebrew, upgrading packages, or running cleanup.
-Do not run Homebrew Bundle cleanup manually: other installed tools are intentionally left unmanaged.
 
 ## M2 iMessage bridge
 

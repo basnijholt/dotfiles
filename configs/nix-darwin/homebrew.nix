@@ -1,4 +1,4 @@
-# Desktop package list and Homebrew maintenance policy.
+# Desktop Homebrew package list.
 { config, lib, pkgs, ... }:
 
 {
@@ -8,20 +8,7 @@
     default = [ ];
   };
 
-  # Homebrew activation can zap unmanaged packages.
-  config.services.comin.deployConfirmer.mode = "manual";
-
   config.homebrew = {
-    enable = true;
-    onActivation = {
-      autoUpdate = true;
-      # Homebrew 6 deprecated `brew bundle --cleanup`; --force-cleanup is the
-      # supported install-time equivalent. Keep --zap for cask cleanup.
-      cleanup = "none";
-      extraFlags = [ "--force-cleanup" "--zap" ];
-      upgrade = true;
-    };
-
     # Homebrew 6 requires explicit trust for third-party formulae and casks. nix-darwin
     # does not expose Homebrew Bundle's `trusted` option yet.
     extraConfig = ''
