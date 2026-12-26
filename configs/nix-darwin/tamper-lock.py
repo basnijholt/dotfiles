@@ -2,7 +2,7 @@
 
 Headless mode checks the hardware every second and locks on changes.
 Physical idle mode waits until nobody has touched the Mac for a set time.
-On AC with the lid open and no external display, it holds off auto-lock and darkens the panel when no video is playing.
+On AC with the lid open and no external display, it holds off auto-lock and darkens the panel if no app reports a Video Wake Lock.
 After the idle period it locks on the next touch or hardware change.
 """
 
@@ -45,10 +45,10 @@ class HardwareState:
     pending_startup_attachment: str | None = field(default=None, repr=False)
 
 
-def read_ioreg(*args, timeout: float = 5):
+def read_ioreg(*args):
     try:
         output = subprocess.check_output(
-            ["/usr/sbin/ioreg", *args, "-d", "1", "-a"], stderr=subprocess.DEVNULL, timeout=timeout,
+            ["/usr/sbin/ioreg", *args, "-d", "1", "-a"], stderr=subprocess.DEVNULL, timeout=5,
         )
         # A successful class query may emit no plist at all when the class has no instances.
         return [] if not output and "-c" in args else plistlib.loads(output)
@@ -66,8 +66,8 @@ def parse_screen_locked(root) -> bool | None:
     return True
 
 
-def read_screen_locked(*, timeout: float = 5) -> bool | None:
-    return parse_screen_locked(read_ioreg("-n", "Root", timeout=timeout))
+def read_screen_locked() -> bool | None:
+    return parse_screen_locked(read_ioreg("-n", "Root"))
 
 
 def parse_first_bool(entries, key: str) -> bool | None:
@@ -235,13 +235,14 @@ kCFStringEncodingUTF8 = 0x08000100
 HOLD_API_ERRORS = (OSError, AttributeError, ctypes.ArgumentError, RuntimeError)
 
 
-def video_playing() -> bool:
+def video_wake_lock() -> bool | None:
+    """Report whether an app has a Video Wake Lock, or None if the check fails."""
     try:
         output = subprocess.check_output(
             ["/usr/bin/pmset", "-g", "assertions"], stderr=subprocess.DEVNULL, timeout=1,
         )
     except (OSError, subprocess.SubprocessError):
-        return False
+        return None
     return b'named: "Video Wake Lock"' in output
 
 
@@ -251,7 +252,7 @@ class DisplayHold:
     def __init__(self, *, dry_run: bool) -> None:
         self.dry_run = dry_run
         self.last_confirmation: float | None = None
-        self.touched = self.failed = self.brightness_checked = False
+        self.failed = self.brightness_checked = False
         self.cleanup = ExitStack()
 
     @staticmethod
@@ -279,8 +280,9 @@ class DisplayHold:
                     raise RuntimeError("could not create assertion string")
                 strings.callback(release_string, ref)
                 refs.append(ref)
+            assertion_type, name = refs
             assertion = uint()
-            self.checked_call(create, refs[0], kIOPMAssertionLevelOn, refs[1], ctypes.byref(assertion))
+            self.checked_call(create, assertion_type, kIOPMAssertionLevelOn, name, ctypes.byref(assertion))
             self.cleanup.callback(self.checked_call, release, assertion.value)
 
     def dim(self) -> None:
@@ -290,11 +292,7 @@ class DisplayHold:
             self.cleanup.callback(self.checked_call, self.set_brightness, self.display_id, brightness.value)
             self.checked_call(self.set_brightness, self.display_id, 0.0)
 
-    def poll(self, now: float, *, confirmed: bool, locked: bool, dim_due: bool) -> None:
-        if self.touched or locked:
-            self.touched = False
-            self.release()
-            return
+    def poll(self, now: float, *, confirmed: bool, dim_due: bool) -> None:
         if self.failed:
             return
         try:
@@ -308,7 +306,7 @@ class DisplayHold:
                 return
             if now - self.last_confirmation > 10:
                 self.release()
-            elif dim_due and not self.brightness_checked and not self.dry_run and not video_playing():
+            elif dim_due and not self.brightness_checked and not self.dry_run and video_wake_lock() is False:
                 self.brightness_checked = True
                 self.dim()
         except HOLD_API_ERRORS as exc:
@@ -339,7 +337,7 @@ class PhysicalIdle:
         self.hold = DisplayHold(dry_run=dry_run)
 
     def check_console(self) -> bool | None:
-        locked = read_screen_locked(timeout=1)  # Don't keep SIGTERM waiting for a full ioreg timeout.
+        locked = read_screen_locked()
         if locked is None:
             return None
         was_locked, self.was_locked = self.was_locked, locked
@@ -352,7 +350,6 @@ class PhysicalIdle:
         now = time.monotonic()
         elapsed = now - self.last_input
         self.last_input = now  # Consume the idle interval before checking or locking.
-        self.hold.touched = True
         self.invalidate_hardware()
         if elapsed >= self.seconds and self.check_console():
             self.request_lock("physical input resumed after idle")
@@ -363,29 +360,36 @@ class PhysicalIdle:
         if not keep_baseline:
             self.hardware = None
 
-    def poll_hardware(self) -> None:
+    def poll_hardware(self, *, allow_hold: bool) -> None:
         unlocked = self.check_console()  # Keep noticing native lock/unlock without HID input.
         now = time.monotonic()
         elapsed = now - self.last_input
-        eligible = unlocked is True and elapsed >= self.seconds / 2
         at_threshold = elapsed >= self.seconds
+        half_idle = elapsed >= self.seconds / 2
+        eligible = unlocked is True and (at_threshold or (allow_hold and half_idle))
         if not eligible:
             # An unreadable console pauses polling and retires the sweep, but is not a lock.
             self.invalidate_hardware(keep_baseline=unlocked is None)
         curr, for_lock = self.take_usable_sample(now)
-        locked = curr is not None and curr.screen_locked is True
         stop = curr is not None and for_lock and self.apply_lock_sample(curr, now)
-        confirmed = (
-            curr is not None and curr.screen_locked is False
-            and curr.lid_closed is False and curr.ac_connected is True and curr.external_displays == frozenset()
-        )
-        # Keep checking the hold even when a slow read still occupies the sample slot.
-        self.hold.poll(
-            now, confirmed=confirmed and not stop, locked=locked or self.was_locked, dim_due=at_threshold and not stop,
-        )
+        # Start the next hardware read before checking playback, which can take a second.
         if eligible and not stop and self.sample is None:
-            self.sample = HardwareSample(time.monotonic(), for_lock=at_threshold)
+            self.sample = HardwareSample(now, for_lock=at_threshold)
             self.sample.start()
+        if allow_hold:
+            self.poll_hold(curr, now)
+
+    def poll_hold(self, curr: HardwareState | None, now: float) -> None:
+        # A hardware-triggered lock can also reset last_input in this poll.
+        elapsed = now - self.last_input
+        if elapsed < self.seconds / 2 or self.was_locked or (curr is not None and curr.screen_locked is True):
+            self.hold.release()
+        else:
+            confirmed = (
+                curr is not None and curr.lid_closed is False
+                and curr.ac_connected is True and curr.external_displays == frozenset()
+            )
+            self.hold.poll(now, confirmed=confirmed, dim_due=elapsed >= self.seconds)
 
     def take_usable_sample(self, now: float) -> tuple[HardwareState | None, bool]:
         """Take a finished reading and report whether it was started for locking."""
@@ -608,15 +612,18 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
             mode = ptr.in_dll(cf, "kCFRunLoopDefaultMode")
             run = bind(cf, "CFRunLoopRunInMode", ctypes.c_int, ptr, ctypes.c_double, ctypes.c_ubyte)
             cleanup.enter_context(watch_hid_input(hid, cf, current_loop, mode, idle.input))
+            allow_hold = True
             try:
                 cleanup.enter_context(watch_pointer_events(cf, current_loop, mode, idle.input))
-            except (OSError, AttributeError, ctypes.ArgumentError, RuntimeError) as exc:
-                logging.warning("Physical pointer event tap unavailable (%s); continuing with HID input only", exc)
+            except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
+                allow_hold = False  # Without the built-in trackpad, leave macOS auto-lock in charge.
+                logging.warning("Physical pointer event tap unavailable (%s); no auto-lock hold, monitoring HID only", exc)
 
             cleanup.callback(idle.invalidate_hardware)  # No join: pending reads cannot act on their own.
-            cleanup.callback(idle.hold.release)
+            if allow_hold:
+                cleanup.callback(idle.hold.release)
             while not stopping:
-                idle.poll_hardware()
+                idle.poll_hardware(allow_hold=allow_hold)
                 if stopping:
                     break
                 if run(mode, 1.0, False) != kCFRunLoopRunTimedOut and not stopping:

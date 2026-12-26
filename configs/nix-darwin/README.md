@@ -60,7 +60,7 @@ After a self-reload, verify `/run/current-system` and the activation effects dir
 ## Physical-idle lock on the daily M5
 
 While you're away, the daily M5 stays unlocked for agents if it's left unlocked with the lid open, on AC power, and with no external display.
-The guard holds off macOS auto-lock after five minutes without physical input and turns off the built-in backlight after ten minutes, waiting for playback to end if an app reports a `Video Wake Lock`.
+The guard holds off macOS auto-lock after five minutes without physical input and turns off the built-in backlight after ten minutes once a check confirms that no app reports a `Video Wake Lock`.
 The hold ends on physical input or a session lock, or after more than ten seconds without confirming that the lid is open, AC is connected, and no external display is attached.
 After ten idle minutes, the guard requests the native macOS lock on the first physical input it observes, before restoring brightness.
 From ten minutes onward, a lid opening, AC power disconnecting, or an external display, keyboard, mouse, or Thunderbolt dock connecting or disconnecting can also trigger the lock.
@@ -70,7 +70,7 @@ If the guard crashes, macOS takes over auto-lock and the brightness-up key bring
 Clicks, movement, scrolling, and gestures on the built-in trackpad count as physical input, read through a listen-only event tap because the trackpad reports nothing to the HID manager.
 Pointer events that an agent or another program posts do not count, but a virtual pointing device can.
 Unreadable physical devices, virtual keyboards, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.
-If the event tap cannot open, the agent logs one warning and only keyboards and external mice count.
+If the event tap cannot open, the guard logs one warning and leaves macOS auto-lock in charge without dimming the screen, while keyboard, external mouse, and hardware locking still work.
 If the HID manager cannot open, the agent logs one warning and the normal macOS auto-lock stays in effect.
 
 If the physical-idle lock is unavailable, check `~/Library/Logs/tamper-lock.log`.
