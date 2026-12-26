@@ -238,8 +238,9 @@ HOLD_API_ERRORS = (OSError, AttributeError, ctypes.ArgumentError, RuntimeError)
 def video_wake_lock() -> bool | None:
     """Report whether an app has a Video Wake Lock, or None if the check fails."""
     try:
+        # Keep a stuck check short enough for the running hardware sample to stay usable.
         output = subprocess.check_output(
-            ["/usr/bin/pmset", "-g", "assertions"], stderr=subprocess.DEVNULL, timeout=1,
+            ["/usr/bin/pmset", "-g", "assertions"], stderr=subprocess.DEVNULL, timeout=0.5,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -372,7 +373,7 @@ class PhysicalIdle:
             self.invalidate_hardware(keep_baseline=unlocked is None)
         curr, for_lock = self.take_usable_sample(now)
         stop = curr is not None and for_lock and self.apply_lock_sample(curr, now)
-        # Start the next hardware read before checking playback, which can take a second.
+        # Start the next hardware read before the playback check, which blocks this loop.
         if eligible and not stop and self.sample is None:
             self.sample = HardwareSample(now, for_lock=at_threshold)
             self.sample.start()
