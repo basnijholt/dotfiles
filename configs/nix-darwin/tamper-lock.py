@@ -2,7 +2,7 @@
 
 Headless mode checks the hardware every second and locks on changes.
 Physical idle mode waits until nobody has touched the Mac for a set time.
-On AC with the lid open and no external display, it holds off auto-lock and darkens the panel.
+On AC with the lid open and no external display, it holds off auto-lock and darkens the panel when no video is playing.
 After the idle period it locks on the next touch or hardware change.
 """
 
@@ -235,6 +235,16 @@ kCFStringEncodingUTF8 = 0x08000100
 HOLD_API_ERRORS = (OSError, AttributeError, ctypes.ArgumentError, RuntimeError)
 
 
+def video_playing() -> bool:
+    try:
+        output = subprocess.check_output(
+            ["/usr/bin/pmset", "-g", "assertions"], stderr=subprocess.DEVNULL, timeout=1,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return b'named: "Video Wake Lock"' in output
+
+
 class DisplayHold:
     """Keep the idle session usable by agents without lighting the built-in panel."""
 
@@ -280,7 +290,7 @@ class DisplayHold:
             self.cleanup.callback(self.checked_call, self.set_brightness, self.display_id, brightness.value)
             self.checked_call(self.set_brightness, self.display_id, 0.0)
 
-    def poll(self, now: float, *, confirmed: bool, locked: bool, dark: bool) -> None:
+    def poll(self, now: float, *, confirmed: bool, locked: bool, dim_due: bool) -> None:
         if self.touched or locked:
             self.touched = False
             self.release()
@@ -298,7 +308,7 @@ class DisplayHold:
                 return
             if now - self.last_confirmation > 10:
                 self.release()
-            elif dark and not self.brightness_checked and not self.dry_run:
+            elif dim_due and not self.brightness_checked and not self.dry_run and not video_playing():
                 self.brightness_checked = True
                 self.dim()
         except HOLD_API_ERRORS as exc:
@@ -358,36 +368,46 @@ class PhysicalIdle:
         now = time.monotonic()
         elapsed = now - self.last_input
         eligible = unlocked is True and elapsed >= self.seconds / 2
+        at_threshold = elapsed >= self.seconds
         if not eligible:
             # An unreadable console pauses polling and retires the sweep, but is not a lock.
             self.invalidate_hardware(keep_baseline=unlocked is None)
-        locked, confirmed, stop = self.was_locked, False, False
-        if self.sample is not None and not self.sample.is_alive():
-            sample, self.sample = self.sample, None
-            curr = sample.state
-            fresh = not sample.outdated and now - sample.started <= 2.0
-            if curr is not None and curr.screen_locked is True:
-                if sample.for_lock:
-                    # A real lock observation breaks continuity even if the sweep ran long.
-                    locked = self.was_locked = True
-                    self.invalidate_hardware()
-                    stop = True
-                elif fresh:
-                    locked = True
-            elif fresh and curr is not None and curr.screen_locked is False:
-                confirmed = (
-                    curr.lid_closed is False and curr.ac_connected is True and curr.external_displays == frozenset()
-                )
-                if sample.for_lock:
-                    stop = self.apply_lock_sample(curr, now)
+        curr, for_lock = self.take_usable_sample(now)
+        locked = curr is not None and curr.screen_locked is True
+        stop = curr is not None and for_lock and self.apply_lock_sample(curr, now)
+        confirmed = (
+            curr is not None and curr.screen_locked is False
+            and curr.lid_closed is False and curr.ac_connected is True and curr.external_displays == frozenset()
+        )
         # Keep checking the hold even when a slow read still occupies the sample slot.
-        self.hold.poll(now, confirmed=confirmed and not stop, locked=locked, dark=elapsed >= self.seconds and not stop)
+        self.hold.poll(
+            now, confirmed=confirmed and not stop, locked=locked or self.was_locked, dim_due=at_threshold and not stop,
+        )
         if eligible and not stop and self.sample is None:
-            self.sample = HardwareSample(now, for_lock=elapsed >= self.seconds)
+            self.sample = HardwareSample(time.monotonic(), for_lock=at_threshold)
             self.sample.start()
+
+    def take_usable_sample(self, now: float) -> tuple[HardwareState | None, bool]:
+        """Take a finished reading and report whether it was started for locking."""
+        if self.sample is None or self.sample.is_alive():
+            return None, False
+        sample, self.sample = self.sample, None
+        curr = sample.state
+        if curr is None or curr.screen_locked is None:
+            return None, False
+        # A lock sample breaks continuity on a real lock even if the sweep ran long.
+        if sample.for_lock and curr.screen_locked is True:
+            return curr, True
+        if sample.outdated or now - sample.started > 2.0:
+            return None, False
+        return curr, sample.for_lock
 
     def apply_lock_sample(self, curr: HardwareState, now: float) -> bool:
         """Return True if this poll should stop without starting another sample."""
+        if curr.screen_locked is True:
+            self.was_locked = True
+            self.invalidate_hardware()
+            return True
         self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
         if reason:
             self.last_input = now  # Consume this interval before any returning input.

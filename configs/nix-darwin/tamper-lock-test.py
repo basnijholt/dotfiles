@@ -311,6 +311,7 @@ class PhysicalIdleTests(unittest.TestCase):
     def setUp(self):
         self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=1000))
         self.console = self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
+        self.pmset = self.enterContext(patch("subprocess.check_output", return_value=b""))
         self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
         self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
         self.samples = self.enterContext(patch.object(tamper_lock, "HardwareSample", side_effect=self.manual_sample))
@@ -513,6 +514,36 @@ class PhysicalIdleTests(unittest.TestCase):
         ])
         self.assertEqual(len(log.output), 3)  # Start, lock, end.
 
+    def test_video_defers_dimming_but_agent_assertions_do_not(self):
+        api = self.hold_apis().return_value
+        agents = b"\n".join(b'pid 123(agent): NoDisplaySleepAssertion named: "%s"' % name for name in (
+            b"Capturing", b"MindRoom Desktop Control", b"Codex Computer Use interaction", b"caffeinate command-line tool",
+        ))
+        video = b'pid 85430(Spotify): [0x0003e0a600058a11] 00:11:57 NoDisplaySleepAssertion named: "Video Wake Lock"'
+        self.pmset.return_value = agents + b"\n" + video
+        self.poll_at(1598)
+        self.poll_at(1599, self.open_on_ac)
+        self.pmset.assert_not_called()
+        self.poll_at(1600, self.open_on_ac)
+        self.poll_at(1601, self.open_on_ac)
+        api.DisplayServicesSetBrightness.assert_not_called()
+        api.IOPMAssertionCreateWithName.assert_called_once()
+        api.IOPMAssertionRelease.assert_not_called()
+
+        self.pmset.return_value = agents
+        self.poll_at(1602, self.open_on_ac)
+        api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
+        self.pmset.return_value += b"\n" + video
+        self.poll_at(1603, self.open_on_ac)
+        self.assertEqual(self.pmset.call_args_list, [
+            call(["/usr/bin/pmset", "-g", "assertions"], stderr=subprocess.DEVNULL, timeout=1),
+        ] * 3)
+        api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
+        self.input_at(1604)
+        self.lock.assert_called_once_with()
+        self.poll_at(1604)
+        api.DisplayServicesSetBrightness.assert_called_with(8, 0.625)
+
     def test_hold_expires_after_ten_seconds_without_confirmation(self):
         api = self.hold_apis().return_value
         for change in (
@@ -601,6 +632,7 @@ class HIDTests(unittest.TestCase):
 
     def test_sigterm_while_dark_cleans_up_and_exits_nonzero(self):
         mock_hold_apis(self.api)
+        self.enterContext(patch("subprocess.check_output", return_value=b""))
         original = signal.getsignal(signal.SIGTERM)
         self.lock.side_effect = lambda: signal.raise_signal(signal.SIGTERM)
 
