@@ -59,11 +59,14 @@ After a self-reload, verify `/run/current-system` and the activation effects dir
 
 ## Physical-idle lock on the daily M5
 
-The daily M5 requests the native macOS lock on the first physical input it observes after ten idle minutes.
-Once the session is unlocked and physically idle for ten minutes, the guard also polls for a lid opening, AC power disconnecting, or an external display, keyboard, mouse, or Thunderbolt dock connecting or disconnecting.
+While you're away, the daily M5 stays unlocked for agents if it's left unlocked with the lid open, on AC power, and with no external display.
+The guard holds off macOS auto-lock after five minutes without physical input and turns off the built-in backlight after ten minutes.
+The hold ends on physical input or a session lock, or after more than ten seconds without confirming that the lid is open, AC is connected, and no external display is attached.
+After ten idle minutes, the guard requests the native macOS lock on the first physical input it observes, before restoring brightness.
+From ten minutes onward, a lid opening, AC power disconnecting, or an external display, keyboard, mouse, or Thunderbolt dock connecting or disconnecting can also trigger the lock.
 The first observation of each device class establishes a baseline, so being already docked does not itself trigger a lock.
-Brief hardware changes between polls can be missed, and a frame or input can get through before the lock.
-This best-effort lock is intended for docked use and supplements the normal macOS auto-lock.
+Brief hardware changes can be missed between polls, and the first input or frame can get through before the lock.
+If the guard crashes, macOS takes over auto-lock and the brightness-up key brings the screen back.
 Clicks, movement, scrolling, and gestures on the built-in trackpad count as physical input, read through a listen-only event tap because the trackpad reports nothing to the HID manager.
 Pointer events that an agent or another program posts do not count, but a virtual pointing device can.
 Unreadable physical devices, virtual keyboards, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.
@@ -76,10 +79,6 @@ The grant applies to all scripts run by that interpreter, not just the guard.
 Only the daily guard uses the `nixpkgs-physical-idle-python` input, so updates to the main `nixpkgs` input do not change its interpreter path.
 When intentionally updating that pin, change both its URL revision and lock entry, then recheck that the exact executable in `ProgramArguments[0]` has Input Monitoring before deploying.
 After fixing access, restart the LaunchAgent because it does not retry after a clean exit.
-
-There is no automatic display handoff or physical disconnect on the daily M5.
-If the virtual display owner crashes, neither crash polling nor restoring the layout on restart can guarantee that macOS locks before the last physical output returns.
-The opt-in display helper does not change the daily guard or native macOS lock settings.
 
 If you previously enabled the experimental `autoAway` handoff and it was interrupted, recover locally under supervision using a known-good earlier generation without the handoff before trying the native helper.
 Ensure no old handoff commands can still run and independently confirm the session is genuinely locked before restoring outputs.

@@ -1,6 +1,7 @@
 # Headless mode locks on lid open, AC disconnect, or display, keyboard, mouse, or Thunderbolt dock attach/detach.
 # Headless polling can miss changes between polls, and reconnects may lock the session.
 # Physical-idle mode locks on resumed physical input or the same hardware changes after the configured idle period.
+# On AC with the lid open and no external display, physical-idle mode holds off auto-lock and darkens the built-in screen.
 # Both are best effort: the first frame or input can get through.
 { config, lib, pkgs, ... }:
 
@@ -14,7 +15,10 @@ in
   options.local.tamperLock.physicalIdleSeconds = lib.mkOption {
     type = lib.types.nullOr lib.types.ints.positive;
     default = null;
-    description = "Lock on resumed physical input or hardware changes after this many idle seconds, or null to disable this mode.";
+    description = ''
+      Lock on resumed physical input or hardware changes after this many idle seconds, or null to disable this mode.
+      With the lid open, AC connected, and no external display, hold off auto-lock from halfway through the idle period and darken the built-in screen at the threshold.
+    '';
   };
   options.local.tamperLock.physicalIdlePython = lib.mkOption {
     type = lib.types.package;
