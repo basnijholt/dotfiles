@@ -44,6 +44,8 @@ in
       serviceConfig = {
         LimitLoadToSessionType = "Aqua";
         RunAtLoad = true;
+        # By default launchd throttles agents, which makes the hardware checks too slow on a busy Mac.
+        ProcessType = "Interactive";
         # A missing Input Monitoring grant exits cleanly instead of retrying forever.
         KeepAlive = if cfg.enable then true else { SuccessfulExit = false; };
         ThrottleInterval = 5;
