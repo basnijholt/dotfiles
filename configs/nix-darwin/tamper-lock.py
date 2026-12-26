@@ -375,6 +375,7 @@ class PhysicalIdle:
         if eligible and not stop and self.sample is None:
             self.sample = HardwareSample(now)
             self.sample.start()
+        # After a hardware lock, wait for the next poll so brightness returns behind the lock screen.
         if allow_hold and not stop:
             self.poll_hold(curr, now, elapsed)
 
