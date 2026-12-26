@@ -71,7 +71,7 @@ Clicks, movement, scrolling, and gestures on the built-in trackpad count as phys
 Pointer events that an agent or another program posts do not count, but a virtual pointing device can.
 Unreadable physical devices, virtual keyboards, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.
 If the event tap cannot open, the guard logs one warning and leaves macOS auto-lock in charge without dimming the screen, while keyboard, external mouse, and hardware locking still work.
-If the HID manager cannot open, the agent logs one warning and the normal macOS auto-lock stays in effect.
+If the HID manager cannot open, the guard logs one warning and the normal macOS auto-lock stays in effect.
 
 If the physical-idle lock is unavailable, check `~/Library/Logs/tamper-lock.log`.
 If the warning mentions Input Monitoring, grant it to the exact Nix Python executable named in the log, not to Bash or another shell.

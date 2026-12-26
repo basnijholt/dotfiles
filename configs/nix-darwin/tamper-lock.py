@@ -218,10 +218,9 @@ def run_headless(*, once: bool, dry_run: bool) -> None:
 class HardwareSample(Thread):
     """One read-only sample; the HID loop owns the baseline and all lock decisions."""
 
-    def __init__(self, started: float, *, for_lock: bool) -> None:
+    def __init__(self, started: float) -> None:
         super().__init__(daemon=True)
         self.started = started
-        self.for_lock = for_lock
         self.outdated = False  # Only the loop thread invalidates samples.
         self.state: HardwareState | None = None
 
@@ -365,25 +364,22 @@ class PhysicalIdle:
         unlocked = self.check_console()  # Keep noticing native lock/unlock without HID input.
         now = time.monotonic()
         elapsed = now - self.last_input
-        at_threshold = elapsed >= self.seconds
-        half_idle = elapsed >= self.seconds / 2
-        eligible = unlocked is True and (at_threshold or (allow_hold and half_idle))
+        sample_after = self.seconds / 2 if allow_hold else self.seconds  # The hold must start before macOS locks.
+        eligible = unlocked is True and elapsed >= sample_after
         if not eligible:
             # An unreadable console pauses polling and retires the sweep, but is not a lock.
             self.invalidate_hardware(keep_baseline=unlocked is None)
-        curr, for_lock = self.take_usable_sample(now)
-        stop = curr is not None and for_lock and self.apply_lock_sample(curr, now)
+        curr = self.take_usable_sample(now)
+        stop = curr is not None and self.apply_sample(curr, now, elapsed)
         # Start the next hardware read before the playback check, which blocks this loop.
         if eligible and not stop and self.sample is None:
-            self.sample = HardwareSample(now, for_lock=at_threshold)
+            self.sample = HardwareSample(now)
             self.sample.start()
-        if allow_hold:
-            self.poll_hold(curr, now)
+        if allow_hold and not stop:
+            self.poll_hold(curr, now, elapsed)
 
-    def poll_hold(self, curr: HardwareState | None, now: float) -> None:
-        # A hardware-triggered lock can also reset last_input in this poll.
-        elapsed = now - self.last_input
-        if elapsed < self.seconds / 2 or self.was_locked or (curr is not None and curr.screen_locked is True):
+    def poll_hold(self, curr: HardwareState | None, now: float, elapsed: float) -> None:
+        if elapsed < self.seconds / 2 or self.was_locked:
             self.hold.release()
         else:
             confirmed = (
@@ -392,29 +388,28 @@ class PhysicalIdle:
             )
             self.hold.poll(now, confirmed=confirmed, dim_due=elapsed >= self.seconds)
 
-    def take_usable_sample(self, now: float) -> tuple[HardwareState | None, bool]:
-        """Take a finished reading and report whether it was started for locking."""
+    def take_usable_sample(self, now: float) -> HardwareState | None:
         if self.sample is None or self.sample.is_alive():
-            return None, False
+            return None
         sample, self.sample = self.sample, None
         curr = sample.state
         if curr is None or curr.screen_locked is None:
-            return None, False
-        # A lock sample breaks continuity on a real lock even if the sweep ran long.
-        if sample.for_lock and curr.screen_locked is True:
-            return curr, True
+            return None
+        # A real lock observation breaks continuity even if the sweep ran long.
+        if curr.screen_locked is True:
+            return curr
         if sample.outdated or now - sample.started > 2.0:
-            return None, False
-        return curr, sample.for_lock
+            return None
+        return curr
 
-    def apply_lock_sample(self, curr: HardwareState, now: float) -> bool:
-        """Return True if this poll should stop without starting another sample."""
+    def apply_sample(self, curr: HardwareState, now: float, elapsed: float) -> bool:
+        """Update the lock baseline and return True if this poll should stop."""
         if curr.screen_locked is True:
             self.was_locked = True
             self.invalidate_hardware()
             return True
         self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
-        if reason:
+        if reason and elapsed >= self.seconds:
             self.last_input = now  # Consume this interval before any returning input.
             self.invalidate_hardware()
             self.request_lock(reason)
@@ -616,18 +611,15 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
             allow_hold = True
             try:
                 cleanup.enter_context(watch_pointer_events(cf, current_loop, mode, idle.input))
-            except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
+            except (OSError, AttributeError, ctypes.ArgumentError, RuntimeError) as exc:
                 allow_hold = False  # Without the built-in trackpad, leave macOS auto-lock in charge.
                 logging.warning("Physical pointer event tap unavailable (%s); no auto-lock hold, monitoring HID only", exc)
 
             cleanup.callback(idle.invalidate_hardware)  # No join: pending reads cannot act on their own.
-            if allow_hold:
-                cleanup.callback(idle.hold.release)
+            cleanup.callback(idle.hold.release)
             while not stopping:
                 idle.poll_hardware(allow_hold=allow_hold)
-                if stopping:
-                    break
-                if run(mode, 1.0, False) != kCFRunLoopRunTimedOut and not stopping:
+                if run(mode, 1.0, False) != kCFRunLoopRunTimedOut:
                     raise RuntimeError("HID run loop stopped")
     except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
         logging.warning("Physical idle monitoring unavailable: %s", exc)
