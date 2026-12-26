@@ -2,13 +2,15 @@
 
 Headless mode checks the hardware every second and locks on changes.
 Physical idle mode waits until nobody has touched the Mac for a set time.
-Then it starts watching the hardware and locks on the next touch or hardware change.
+On AC with the lid open and no external display, it holds off auto-lock and darkens the panel if no app reports a Video Wake Lock.
+After the idle period it locks on the next touch or hardware change.
 """
 
 import argparse
 import ctypes
 import logging
 import plistlib
+import signal
 import subprocess
 import sys
 import time
@@ -23,6 +25,9 @@ ATTACHMENT_LABELS = {
     "external_inputs": "external keyboard or mouse",
     "thunderbolt_docks": "Thunderbolt dock",
 }
+IOKIT = "/System/Library/Frameworks/IOKit.framework/IOKit"
+CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 
 
 @dataclass(frozen=True)
@@ -223,6 +228,104 @@ class HardwareSample(Thread):
         self.state = read_hardware_state()
 
 
+kIOPMAssertionTypePreventUserIdleDisplaySleep = b"PreventUserIdleDisplaySleep"
+kIOPMAssertionLevelOn = 255
+kCFStringEncodingUTF8 = 0x08000100
+HOLD_API_ERRORS = (OSError, AttributeError, ctypes.ArgumentError, RuntimeError)
+
+
+def video_wake_lock() -> bool | None:
+    """Report whether an app has a Video Wake Lock, or None if the check fails."""
+    try:
+        # Keep a stuck check short enough for the running hardware sample to stay usable.
+        output = subprocess.check_output(
+            ["/usr/bin/pmset", "-g", "assertions"], stderr=subprocess.DEVNULL, timeout=0.5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return b'named: "Video Wake Lock"' in output
+
+
+class DisplayHold:
+    """Keep the idle session usable by agents without lighting the built-in panel."""
+
+    def __init__(self, *, dry_run: bool) -> None:
+        self.dry_run = dry_run
+        self.last_confirmation: float | None = None
+        self.failed = self.brightness_checked = False
+        self.cleanup = ExitStack()
+
+    @staticmethod
+    def checked_call(fn, *args) -> None:
+        result = fn(*args)
+        if result:
+            raise RuntimeError(f"{fn.__name__} failed ({result:#x})")
+
+    def acquire(self) -> None:
+        ptr, uint, status = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
+        iokit, cf, cg = (ctypes.CDLL(path) for path in (IOKIT, CORE_FOUNDATION, CORE_GRAPHICS))
+        display = ctypes.CDLL("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices")
+        self.display_id = bind(cg, "CGMainDisplayID", uint)()
+        self.get_brightness = bind(display, "DisplayServicesGetBrightness", status, uint, ctypes.POINTER(ctypes.c_float))
+        self.set_brightness = bind(display, "DisplayServicesSetBrightness", status, uint, ctypes.c_float)
+        create_string = bind(cf, "CFStringCreateWithCString", ptr, ptr, ctypes.c_char_p, uint)
+        release_string = bind(cf, "CFRelease", None, ptr)
+        create = bind(iokit, "IOPMAssertionCreateWithName", status, ptr, uint, ptr, ctypes.POINTER(uint))
+        release = bind(iokit, "IOPMAssertionRelease", status, uint)
+        with ExitStack() as strings:
+            refs = []
+            for text in (kIOPMAssertionTypePreventUserIdleDisplaySleep, b"Physical idle lock"):
+                ref = create_string(None, text, kCFStringEncodingUTF8)
+                if not ref:
+                    raise RuntimeError("could not create assertion string")
+                strings.callback(release_string, ref)
+                refs.append(ref)
+            assertion_type, name = refs
+            assertion = uint()
+            self.checked_call(create, assertion_type, kIOPMAssertionLevelOn, name, ctypes.byref(assertion))
+            self.cleanup.callback(self.checked_call, release, assertion.value)
+
+    def dim(self) -> None:
+        brightness = ctypes.c_float()
+        self.checked_call(self.get_brightness, self.display_id, ctypes.byref(brightness))
+        if brightness.value:
+            self.cleanup.callback(self.checked_call, self.set_brightness, self.display_id, brightness.value)
+            self.checked_call(self.set_brightness, self.display_id, 0.0)
+
+    def poll(self, now: float, *, confirmed: bool, dim_due: bool) -> None:
+        if self.failed:
+            return
+        try:
+            if confirmed:
+                if self.last_confirmation is None:
+                    if not self.dry_run:
+                        self.acquire()
+                    logging.info("%s auto-lock", "Would hold off" if self.dry_run else "Holding off")
+                self.last_confirmation = now
+            if self.last_confirmation is None:
+                return
+            if now - self.last_confirmation > 10:
+                self.release()
+            elif dim_due and not self.brightness_checked and not self.dry_run and video_wake_lock() is False:
+                self.brightness_checked = True
+                self.dim()
+        except HOLD_API_ERRORS as exc:
+            self.release(error=exc)
+
+    def release(self, *, error: Exception | None = None) -> None:
+        try:
+            self.cleanup.close()
+        except HOLD_API_ERRORS as exc:
+            error = error or exc
+        if error is not None:
+            logging.warning("Auto-lock hold unavailable: %s", error)
+            self.failed = True
+        if self.last_confirmation is not None:
+            logging.info("%s auto-lock hold", "Would end" if self.dry_run else "Ending")
+        self.last_confirmation = None
+        self.brightness_checked = False
+
+
 class PhysicalIdle:
     def __init__(self, seconds: int, *, dry_run: bool) -> None:
         self.seconds = seconds
@@ -231,6 +334,7 @@ class PhysicalIdle:
         self.was_locked = False
         self.hardware: HardwareState | None = None
         self.sample: HardwareSample | None = None
+        self.hold = DisplayHold(dry_run=dry_run)
 
     def check_console(self) -> bool | None:
         locked = read_screen_locked()
@@ -256,42 +360,61 @@ class PhysicalIdle:
         if not keep_baseline:
             self.hardware = None
 
-    def poll_hardware(self) -> None:
+    def poll_hardware(self, *, allow_hold: bool) -> None:
         unlocked = self.check_console()  # Keep noticing native lock/unlock without HID input.
         now = time.monotonic()
-        eligible = unlocked is True and now - self.last_input >= self.seconds
+        elapsed = now - self.last_input
+        sample_after = self.seconds / 2 if allow_hold else self.seconds  # The hold must start before macOS locks.
+        eligible = unlocked is True and elapsed >= sample_after
         if not eligible:
             # An unreadable console pauses polling and retires the sweep, but is not a lock.
             self.invalidate_hardware(keep_baseline=unlocked is None)
-        if self.sample is not None:
-            if self.sample.is_alive():
-                return  # Even an outdated read still occupies the only slot.
-            sample, self.sample = self.sample, None
-            if self.apply_sample(sample, now):
-                return
-        if eligible:
+        curr = self.take_usable_sample(now)
+        stop = curr is not None and self.apply_sample(curr, now, elapsed)
+        # Start the next hardware read before the playback check, which blocks this loop.
+        if eligible and not stop and self.sample is None:
             self.sample = HardwareSample(now)
             self.sample.start()
+        # After a hardware lock, wait for the next poll so brightness returns behind the lock screen.
+        if allow_hold and not stop:
+            self.poll_hold(curr, now, elapsed)
 
-    def apply_sample(self, sample: HardwareSample, now: float) -> bool:
-        """Return True if this poll should stop without starting another sample."""
+    def poll_hold(self, curr: HardwareState | None, now: float, elapsed: float) -> None:
+        if elapsed < self.seconds / 2 or self.was_locked:
+            self.hold.release()
+        else:
+            confirmed = (
+                curr is not None and curr.lid_closed is False
+                and curr.ac_connected is True and curr.external_displays == frozenset()
+            )
+            self.hold.poll(now, confirmed=confirmed, dim_due=elapsed >= self.seconds)
+
+    def take_usable_sample(self, now: float) -> HardwareState | None:
+        if self.sample is None or self.sample.is_alive():
+            return None
+        sample, self.sample = self.sample, None
         curr = sample.state
-        if curr is not None and curr.screen_locked is True:
-            # A real lock observation breaks continuity even if the sweep ran long.
+        if curr is None or curr.screen_locked is None:
+            return None
+        # A real lock observation breaks continuity even if the sweep ran long.
+        if curr.screen_locked is True:
+            return curr
+        if sample.outdated or now - sample.started > 2.0:
+            return None
+        return curr
+
+    def apply_sample(self, curr: HardwareState, now: float, elapsed: float) -> bool:
+        """Update the lock baseline and return True if this poll should stop."""
+        if curr.screen_locked is True:
             self.was_locked = True
             self.invalidate_hardware()
             return True
-        # Ignore a late or unverified sweep without losing the loop's established baseline.
-        if (
-            not sample.outdated and now - sample.started <= 2.0
-            and curr is not None and curr.screen_locked is False
-        ):
-            self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
-            if reason:
-                self.last_input = now  # Consume this interval before any returning input.
-                self.invalidate_hardware()
-                self.request_lock(reason)
-                return True
+        self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
+        if reason and elapsed >= self.seconds:
+            self.last_input = now  # Consume this interval before any returning input.
+            self.invalidate_hardware()
+            self.request_lock(reason)
+            return True
         return False
 
     def request_lock(self, reason: str) -> None:
@@ -415,7 +538,7 @@ POINTER_EVENTS = (
 def watch_pointer_events(cf, current_loop, mode, on_input: Callable[[], None]) -> Iterator[None]:
     """Report physical pointer events because the built-in trackpad sends no input to the HID manager."""
     ptr, uint, index = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_long
-    cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+    cg = ctypes.CDLL(CORE_GRAPHICS)
     callback_type = ctypes.CFUNCTYPE(ptr, ptr, uint, ptr, ptr)
     create_tap = bind(cg, "CGEventTapCreate", ptr, uint, uint, uint, ctypes.c_uint64, callback_type, ptr)
     event_field = bind(cg, "CGEventGetIntegerValueField", ctypes.c_int64, ptr, uint)
@@ -463,32 +586,46 @@ kCFRunLoopRunTimedOut = 3
 
 def run_physical_idle(idle: PhysicalIdle) -> None:
     ptr, uint = ctypes.c_void_p, ctypes.c_uint32
+    stopping = False
+
+    def stop(_signum, _frame):
+        # Raising inside a ctypes input callback could lose the shutdown request.
+        nonlocal stopping
+        stopping = True
+
     try:
-        hid = ctypes.CDLL("/System/Library/Frameworks/IOKit.framework/IOKit")
-        check_access = bind(hid, "IOHIDCheckAccess", uint, uint)
-        if check_access(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted:
-            raise RuntimeError(
-                f"Input Monitoring not allowed for {sys.executable}. Check System Settings > Privacy & Security, "
-                "then restart the LaunchAgent."
-            )
-        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
-        current_loop = bind(cf, "CFRunLoopGetCurrent", ptr)()
-        mode = ptr.in_dll(cf, "kCFRunLoopDefaultMode")
-        run = bind(cf, "CFRunLoopRunInMode", ctypes.c_int, ptr, ctypes.c_double, ctypes.c_ubyte)
         with ExitStack() as cleanup:
+            previous_handler = signal.signal(signal.SIGTERM, stop)
+            cleanup.callback(signal.signal, signal.SIGTERM, previous_handler)
+            hid = ctypes.CDLL(IOKIT)
+            check_access = bind(hid, "IOHIDCheckAccess", uint, uint)
+            if check_access(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted:
+                raise RuntimeError(
+                    f"Input Monitoring not allowed for {sys.executable}. Check System Settings > Privacy & Security, "
+                    "then restart the LaunchAgent."
+                )
+            cf = ctypes.CDLL(CORE_FOUNDATION)
+            current_loop = bind(cf, "CFRunLoopGetCurrent", ptr)()
+            mode = ptr.in_dll(cf, "kCFRunLoopDefaultMode")
+            run = bind(cf, "CFRunLoopRunInMode", ctypes.c_int, ptr, ctypes.c_double, ctypes.c_ubyte)
             cleanup.enter_context(watch_hid_input(hid, cf, current_loop, mode, idle.input))
+            allow_hold = True
             try:
                 cleanup.enter_context(watch_pointer_events(cf, current_loop, mode, idle.input))
             except (OSError, AttributeError, ctypes.ArgumentError, RuntimeError) as exc:
-                logging.warning("Physical pointer event tap unavailable (%s); continuing with HID input only", exc)
+                allow_hold = False  # Without the built-in trackpad, leave macOS auto-lock in charge.
+                logging.warning("Physical pointer event tap unavailable (%s); no auto-lock hold, monitoring HID only", exc)
 
             cleanup.callback(idle.invalidate_hardware)  # No join: pending reads cannot act on their own.
-            while True:
-                idle.poll_hardware()
+            cleanup.callback(idle.hold.release)
+            while not stopping:
+                idle.poll_hardware(allow_hold=allow_hold)
                 if run(mode, 1.0, False) != kCFRunLoopRunTimedOut:
                     raise RuntimeError("HID run loop stopped")
     except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
         logging.warning("Physical idle monitoring unavailable: %s", exc)
+    if stopping:
+        raise SystemExit(1)
 
 
 def main() -> None:

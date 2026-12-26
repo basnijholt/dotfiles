@@ -1,6 +1,8 @@
 import gc
 import importlib.util
+import itertools
 import plistlib
+import signal
 import subprocess
 import sys
 import threading
@@ -15,6 +17,21 @@ assert SPEC and SPEC.loader
 tamper_lock = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = tamper_lock
 SPEC.loader.exec_module(tamper_lock)
+
+
+def mock_hold_apis(api):
+    def fill(value):
+        def read(*args):
+            args[-1]._obj.value = value
+            return 0
+        return read
+
+    api.CFStringCreateWithCString.side_effect = itertools.cycle((1, 2))
+    api.CGMainDisplayID.return_value = 8
+    api.IOPMAssertionCreateWithName.side_effect = fill(42)
+    api.IOPMAssertionCreateWithName.__name__ = "IOPMAssertionCreateWithName"
+    api.IOPMAssertionRelease.return_value = api.DisplayServicesSetBrightness.return_value = 0
+    api.DisplayServicesGetBrightness.side_effect = fill(0.625)
 
 
 class PlistTests(unittest.TestCase):
@@ -59,6 +76,17 @@ class PlistTests(unittest.TestCase):
         for error in (OSError(), subprocess.TimeoutExpired("ioreg", 5), subprocess.CalledProcessError(1, "ioreg")):
             output.side_effect = error
             self.assertIsNone(tamper_lock.read_ioreg("-n", "Root"))
+
+    @patch("subprocess.check_output")
+    def test_first_touch_allows_five_seconds_to_read_console(self, output):
+        output.return_value = plistlib.dumps({"IOConsoleUsers": [{"kCGSSessionOnConsoleKey": True}]})
+        with (
+            patch.object(tamper_lock.time, "monotonic", side_effect=(1000, 1600)),
+            patch.object(tamper_lock, "lock_screen") as lock,
+        ):
+            tamper_lock.PhysicalIdle(600, dry_run=False).input()
+        output.assert_called_once_with(["/usr/sbin/ioreg", "-n", "Root", "-d", "1", "-a"], stderr=subprocess.DEVNULL, timeout=5)
+        lock.assert_called_once_with()
 
 
 class TransitionTests(unittest.TestCase):
@@ -289,10 +317,12 @@ class AttachmentTests(unittest.TestCase):
 class PhysicalIdleTests(unittest.TestCase):
     docked = tamper_lock.HardwareState(False, True, True, external_displays=frozenset({101}))
     undocked = replace(docked, external_displays=frozenset())
+    open_on_ac = replace(undocked, lid_closed=False)
 
     def setUp(self):
         self.clock = self.enterContext(patch.object(tamper_lock.time, "monotonic", return_value=1000))
         self.console = self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
+        self.pmset = self.enterContext(patch("subprocess.check_output", return_value=b""))
         self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
         self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
         self.samples = self.enterContext(patch.object(tamper_lock, "HardwareSample", side_effect=self.manual_sample))
@@ -305,11 +335,12 @@ class PhysicalIdleTests(unittest.TestCase):
 
     def poll_at(self, now, completed=None, *, locked=False):
         if completed is not None:
+            self.assertIsNotNone(self.idle.sample, "no in-flight sample to complete")
             self.idle.sample.state = completed
             self.idle.sample.is_alive.return_value = False
         self.clock.return_value = now
         self.console.return_value = locked
-        self.idle.poll_hardware()
+        self.idle.poll_hardware(allow_hold=True)
 
     def input_at(self, now):
         self.clock.return_value = now
@@ -392,8 +423,8 @@ class PhysicalIdleTests(unittest.TestCase):
         cdll.assert_not_called()
         self.lock.assert_not_called()
 
-    def test_hardware_starts_at_idle_and_uses_existing_dock_as_baseline(self):
-        self.poll_at(1599)
+    def test_hardware_uses_existing_dock_as_baseline_at_full_idle(self):
+        self.poll_at(1299)
         self.samples.assert_not_called()
         self.poll_at(1600)
         self.poll_at(1601, replace(self.docked, lid_closed=None))
@@ -417,12 +448,15 @@ class PhysicalIdleTests(unittest.TestCase):
     def test_slow_unrelated_probe_does_not_hide_persistent_ac_loss(self):
         powered = replace(self.docked, thunderbolt_docks=frozenset({102}))
         unplugged = replace(powered, ac_connected=False)
+        self.poll_at(1598)
+        self.poll_at(1599, powered)
         self.poll_at(1600)
-        self.poll_at(1601, powered)
-        self.poll_at(1607, replace(unplugged, thunderbolt_docks=None))  # Unrelated probe timeout.
+        self.poll_at(1601)  # AC disconnects while the read started at 599 s is still in flight.
+        self.poll_at(1602, replace(unplugged, thunderbolt_docks=None))  # Stale; keep the powered baseline.
         self.lock.assert_not_called()
+        self.assertEqual(self.idle.hardware, powered)
         with self.assertLogs(level="INFO") as log:
-            self.poll_at(1608, unplugged)
+            self.poll_at(1603, unplugged)
         self.assertIn("Locking: AC power disconnected", log.output[0])
         self.lock.assert_called_once_with()
 
@@ -441,9 +475,10 @@ class PhysicalIdleTests(unittest.TestCase):
         self.poll_at(1601, self.docked)
         self.poll_at(1602, self.undocked, locked=True)
         self.poll_at(1700)
-        self.poll_at(2299)
+        self.poll_at(1999)
         self.assertEqual(self.samples.call_count, 2)
-        self.poll_at(2300)
+        self.poll_at(2299)
+        self.poll_at(2300, self.undocked)
         self.poll_at(2301, self.undocked)
         self.lock.assert_not_called()
 
@@ -452,10 +487,177 @@ class PhysicalIdleTests(unittest.TestCase):
         self.poll_at(1601, self.docked)
         self.poll_at(1607, replace(self.undocked, screen_locked=True))
         self.poll_at(1608)  # First live unlocked check after the worker's lock observation.
-        self.poll_at(2207)
+        self.poll_at(1907)
         self.assertEqual(self.samples.call_count, 2)
-        self.poll_at(2208)
+        self.poll_at(2207)
+        self.poll_at(2208, self.undocked)
         self.poll_at(2209, self.undocked)
+        self.lock.assert_not_called()
+
+    def hold_apis(self):
+        cdll = self.enterContext(patch.object(tamper_lock.ctypes, "CDLL"))
+        mock_hold_apis(cdll.return_value)
+        return cdll
+
+    def hold_at_threshold(self):
+        self.poll_at(1599)
+        self.poll_at(1600, self.open_on_ac)
+
+    def test_idle_to_hold_to_dark_to_touch(self):
+        api = self.hold_apis().return_value
+        api.attach_mock(self.lock, "lock_screen")
+        self.idle = tamper_lock.PhysicalIdle(24, dry_run=False)
+        with self.assertLogs(level="INFO") as log:
+            self.poll_at(1012)
+            self.poll_at(1013, self.open_on_ac)
+            self.assertEqual(api.IOPMAssertionCreateWithName.call_args.args[:3], (1, 255, 2))
+            api.CFStringCreateWithCString.assert_any_call(None, b"PreventUserIdleDisplaySleep", 0x08000100)
+            self.poll_at(1016, self.open_on_ac)  # A slow read is discarded without releasing the hold.
+            api.IOPMAssertionRelease.assert_not_called()
+            for now in range(1017, 1024):
+                self.poll_at(now, self.open_on_ac)
+            api.DisplayServicesSetBrightness.assert_not_called()
+            self.poll_at(1024, self.open_on_ac)
+            self.poll_at(1025, self.open_on_ac)
+            self.input_at(1026)
+            api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
+            api.IOPMAssertionRelease.assert_not_called()
+            self.poll_at(1026)
+        self.assertEqual(api.method_calls[-3:], [
+            call.lock_screen(), call.DisplayServicesSetBrightness(8, 0.625), call.IOPMAssertionRelease(42),
+        ])
+        self.assertEqual(len(log.output), 3)  # Start, lock, end.
+
+    def test_unplugging_while_dark_locks_before_next_poll_restores_brightness(self):
+        api = self.hold_apis().return_value
+        api.attach_mock(self.lock, "lock_screen")
+        self.hold_at_threshold()
+        self.poll_at(1610, self.open_on_ac)  # Too stale to renew the hold.
+        self.poll_at(1611, replace(self.open_on_ac, ac_connected=False))  # The hold would also expire this poll.
+        self.lock.assert_called_once_with()
+        api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
+        api.IOPMAssertionRelease.assert_not_called()
+        self.poll_at(1612)
+        self.assertEqual(api.method_calls[-3:], [
+            call.lock_screen(), call.DisplayServicesSetBrightness(8, 0.625), call.IOPMAssertionRelease(42),
+        ])
+
+    def test_video_or_failed_read_defers_dimming_but_agent_assertions_do_not(self):
+        api = self.hold_apis().return_value
+        agents = b"\n".join(b'pid 123(agent): NoDisplaySleepAssertion named: "%s"' % name for name in (
+            b"Capturing", b"MindRoom Desktop Control", b"Codex Computer Use interaction", b"caffeinate command-line tool",
+        ))
+        video = b'pid 85430(Spotify): [0x0003e0a600058a11] 00:11:57 NoDisplaySleepAssertion named: "Video Wake Lock"'
+
+        def video_at_threshold(*_args, **_kwargs):
+            self.samples.assert_called_with(1600)
+            return agents + b"\n" + video
+
+        self.pmset.side_effect = video_at_threshold
+        self.poll_at(1598)
+        self.poll_at(1599, self.open_on_ac)
+        self.pmset.assert_not_called()
+        self.poll_at(1600, self.open_on_ac)
+        api.DisplayServicesSetBrightness.assert_not_called()
+        api.IOPMAssertionCreateWithName.assert_called_once()
+        api.IOPMAssertionRelease.assert_not_called()
+
+        for now, failure in enumerate((
+            OSError(), subprocess.TimeoutExpired("pmset", 1), subprocess.CalledProcessError(1, "pmset"),
+        ), start=1601):
+            self.pmset.side_effect = failure
+            self.poll_at(now, self.open_on_ac)
+            api.DisplayServicesSetBrightness.assert_not_called()
+        self.pmset.side_effect = None
+        self.pmset.return_value = agents
+        self.poll_at(1604, self.open_on_ac)
+        api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
+        self.pmset.return_value += b"\n" + video
+        self.poll_at(1605, self.open_on_ac)
+        self.assertEqual(self.pmset.call_args_list, [
+            call(["/usr/bin/pmset", "-g", "assertions"], stderr=subprocess.DEVNULL, timeout=0.5),
+        ] * 5)
+        api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
+        self.input_at(1606)
+        self.lock.assert_called_once_with()
+        self.poll_at(1606)
+        api.DisplayServicesSetBrightness.assert_called_with(8, 0.625)
+
+    def test_hold_expires_after_ten_seconds_without_confirmation(self):
+        api = self.hold_apis().return_value
+        for change in (
+            {"ac_connected": False}, {"lid_closed": True}, {"external_displays": frozenset({101})},
+            {"external_displays": None}, {"screen_locked": None}, {"screen_locked": True},
+        ):
+            with self.subTest(change=change):
+                api.reset_mock()
+                self.clock.return_value = 1000
+                self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
+                locked = change.get("screen_locked", False)
+                if locked is True:
+                    self.hold_at_threshold()
+                    self.poll_at(1601, locked=True)
+                else:
+                    self.poll_at(1598)
+                    self.poll_at(1599, self.open_on_ac)
+                    # Change before the lock threshold so only the hold's timeout is in play.
+                    sample = self.open_on_ac if locked is None else replace(self.open_on_ac, **change)
+                    self.poll_at(1599.5, sample, locked=locked)
+                    self.poll_at(1600, locked=locked)
+                    self.poll_at(1609, locked=locked)
+                    api.IOPMAssertionRelease.assert_not_called()
+                    self.poll_at(1610, self.open_on_ac if locked is False else None, locked=locked)
+                api.DisplayServicesSetBrightness.assert_called_with(8, 0.625)
+                api.IOPMAssertionRelease.assert_called_once_with(42)
+
+    def test_early_hardware_change_updates_baseline_without_locking_or_resetting_idle(self):
+        self.poll_at(1596)
+        self.poll_at(1597, self.docked)
+        self.poll_at(1598, self.undocked)
+        self.lock.assert_not_called()
+        self.assertEqual(self.idle.hardware, self.undocked)
+        self.assertEqual(self.idle.last_input, 1000)
+        self.poll_at(1599, self.docked)
+        self.poll_at(1600, self.docked)
+        self.poll_at(1601, self.undocked)
+        self.lock.assert_called_once_with()
+
+    def test_hold_api_failure_warns_once_and_does_not_disable_lock(self):
+        api = self.hold_apis().return_value
+        api.IOPMAssertionCreateWithName.side_effect = None
+        api.IOPMAssertionCreateWithName.return_value = -1
+        with self.assertLogs(level="WARNING") as log:
+            self.hold_at_threshold()
+            self.poll_at(1601, self.open_on_ac)
+            self.input_at(1602)
+        self.assertEqual(len(log.output), 1)
+        api.IOPMAssertionCreateWithName.assert_called_once()
+        api.DisplayServicesSetBrightness.assert_not_called()
+        self.lock.assert_called_once_with()
+
+    def test_brightness_failure_releases_assertion(self):
+        api = self.hold_apis().return_value
+        api.DisplayServicesGetBrightness.__name__ = "DisplayServicesGetBrightness"
+        api.DisplayServicesGetBrightness.side_effect = None
+        api.DisplayServicesGetBrightness.return_value = -1
+        with self.assertLogs(level="WARNING") as log:
+            self.hold_at_threshold()
+            self.poll_at(1601, self.open_on_ac)
+        self.assertEqual(len(log.output), 1)
+        api.DisplayServicesSetBrightness.assert_not_called()
+        api.IOPMAssertionRelease.assert_called_once_with(42)
+
+    def test_dry_run_hold_calls_neither_api(self):
+        cdll = self.hold_apis()
+        self.idle = tamper_lock.PhysicalIdle(600, dry_run=True)
+        with self.assertLogs(level="INFO") as log:
+            self.hold_at_threshold()
+            self.input_at(1601)
+            self.poll_at(1601)
+        self.assertEqual([line.split(":root:")[1] for line in log.output], [
+            "Would hold off auto-lock", "Would lock: physical input resumed after idle", "Would end auto-lock hold",
+        ])
+        cdll.assert_not_called()
         self.lock.assert_not_called()
 
 
@@ -474,6 +676,33 @@ class HIDTests(unittest.TestCase):
 
     def run_monitor(self):
         tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=False))
+
+    def test_sigterm_while_dark_cleans_up_and_exits_nonzero(self):
+        mock_hold_apis(self.api)
+        self.enterContext(patch("subprocess.check_output", return_value=b""))
+        original = signal.getsignal(signal.SIGTERM)
+        self.lock.side_effect = lambda: signal.raise_signal(signal.SIGTERM)
+
+        def tick(_mode, seconds, _return_after_source):
+            self.assertEqual(seconds, 1.0)
+            self.clock.return_value = max(1599, self.clock.return_value + 1)
+            if self.clock.return_value == 1601:
+                self.api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
+                self.assertTrue(callable(signal.getsignal(signal.SIGTERM)))
+                self.emit(7)  # Deliver SIGTERM from inside the ctypes HID callback.
+                self.api.IOPMAssertionRelease.assert_not_called()  # The handler only sets the flag.
+            self.assertLessEqual(self.clock.return_value, 1601)
+            return 3
+
+        self.api.CFRunLoopRunInMode.side_effect = tick
+        with patch.object(tamper_lock, "HardwareSample") as sample, self.assertRaises(SystemExit) as exit_:
+            sample.return_value.configure_mock(state=PhysicalIdleTests.open_on_ac, outdated=False, started=1599)
+            sample.return_value.is_alive.return_value = False
+            self.run_monitor()
+        self.assertNotEqual(exit_.exception.code, 0)
+        self.assertIs(signal.getsignal(signal.SIGTERM), original)
+        self.api.DisplayServicesSetBrightness.assert_called_with(8, 0.625)
+        self.api.IOPMAssertionRelease.assert_called_once_with(42)
 
     def observe(self, activity):
         def run_loop(*_args):
@@ -678,17 +907,38 @@ class HIDTests(unittest.TestCase):
         self.observe(activity)
         self.lock.assert_called_once_with()
 
-    def test_failed_event_tap_warns_once_and_keyboard_still_locks(self):
+    def test_failed_event_tap_warns_once_disables_hold_and_keyboard_still_locks(self):
         self.api.CGEventTapCreate.return_value = None
+        mock_hold_apis(self.api)
 
-        def resume():
-            self.clock.return_value = 1600
-            self.emit(7)
+        def completed_sample(started):
+            sample = PhysicalIdleTests.manual_sample(started)
+            sample.state = PhysicalIdleTests.open_on_ac
+            sample.is_alive.return_value = False
+            return sample
 
-        with self.assertLogs(level="WARNING") as log:
-            self.observe(resume)
+        def tick(*_args):
+            self.clock.return_value = max(1599, self.clock.return_value + 1)
+            if self.clock.return_value == 1602:
+                self.emit(7)
+                raise KeyboardInterrupt
+            return 3
+
+        self.api.CFRunLoopRunInMode.side_effect = tick
+        with (
+            patch("subprocess.check_output", return_value=b"") as pmset,
+            patch.object(tamper_lock, "HardwareSample", side_effect=completed_sample) as samples,
+            self.assertLogs(level="WARNING") as log,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.run_monitor()
         self.assertEqual(len(log.output), 1)
         self.assertIn("event tap", log.output[0])
+        self.api.IOPMAssertionCreateWithName.assert_not_called()
+        self.api.DisplayServicesGetBrightness.assert_not_called()
+        self.api.DisplayServicesSetBrightness.assert_not_called()
+        self.assertEqual(samples.call_args_list, [call(1600), call(1601)])
+        pmset.assert_not_called()
         self.lock.assert_called_once_with()
 
     def test_partial_tap_is_cleaned_up_before_the_run_loop(self):
