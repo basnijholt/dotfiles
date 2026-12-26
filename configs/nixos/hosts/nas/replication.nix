@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ config, lib, pkgs, ... }:
 
 let
   replicationPath = with pkgs; [
@@ -53,7 +53,7 @@ let
     # disposable containers and their descendants.
     "--exclude-datasets=^ssd/incus/containers/dev-lxc($|/)"
     "--exclude-datasets=^ssd/incus/containers/nix-cache($|/)"
-  ];
+  ] ++ lib.optional config.local.nasDockerStorageSplit "--exclude-datasets=^ssd/scratch($|/)";
 
   mkSyncoidArgs = extraArgs: pkgs.lib.escapeShellArgs (syncoidCommon ++ extraArgs);
   mkSyncoidCommonArgs = mkSyncoidArgs [ ];
@@ -336,7 +336,12 @@ let
           "root"
         ]
     ) pullSources
-  );
+  ) ++ lib.optional config.local.nasDockerStorageSplit {
+    label = "local ssd Docker volumes mirror";
+    dataset = "tank/backups/ssd/docker/volumes";
+    maxAgeHours = 36;
+    deferDuringTankScan = true;
+  };
 
   # Keep tank/backups/ssd mounted as a filesystem: the B2 rclone job reads
   # from this replicated mirror on purpose, instead of racing the live Docker
