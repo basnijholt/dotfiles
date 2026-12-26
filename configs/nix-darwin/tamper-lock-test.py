@@ -558,7 +558,7 @@ class PhysicalIdleTests(unittest.TestCase):
         self.pmset.return_value += b"\n" + video
         self.poll_at(1605, self.open_on_ac)
         self.assertEqual(self.pmset.call_args_list, [
-            call(["/usr/bin/pmset", "-g", "assertions"], stderr=subprocess.DEVNULL, timeout=1),
+            call(["/usr/bin/pmset", "-g", "assertions"], stderr=subprocess.DEVNULL, timeout=0.5),
         ] * 5)
         api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
         self.input_at(1606)
