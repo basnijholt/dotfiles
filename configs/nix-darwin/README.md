@@ -61,9 +61,9 @@ After a self-reload, verify `/run/current-system` and the activation effects dir
 
 The daily M5 stays awake on the charger with the lid closed, even overnight, without a virtual display.
 With no external display, closing the lid keeps an unlocked session available to agents and turns off the built-in backlight on the first check, even during video playback.
-Opening the lid locks immediately only if the last closed-lid check saw an unlocked session and no external display, then restores the backlight behind the lock screen.
+Opening the lid locks immediately only if the last closed-lid check was on the charger and saw an unlocked session and no external display, then restores the backlight behind the lock screen.
 Unplugging with the lid closed locks an unlocked session before restoring normal lid sleep, which lets the Mac sleep immediately.
-Stopping or updating the guard while the Mac is closed on the charger restores normal lid sleep, so an undocked Mac sleeps until the lid is opened; open the lid before merging a change to the guard.
+Stopping or updating the guard while an undocked Mac is closed on the charger locks it and restores normal lid sleep, so it sleeps until the lid is opened; open the lid before merging a change to the guard.
 
 With the lid open on AC and no external display, the guard holds off macOS auto-lock after five minutes without physical input and turns off the built-in backlight after ten minutes once a check confirms that no app reports a `Video Wake Lock`.
 The open-lid hold ends on physical input or a session lock, or after more than ten seconds without confirming that the lid is open, AC is connected, and no external display is attached.

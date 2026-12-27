@@ -404,12 +404,14 @@ class PhysicalIdle:
         self.sample: HardwareSample | None = None
         self.hold = DisplayHold(dry_run=dry_run)
         self.lid: LidControl | None = None
-        self.closed_unattended = False  # Last readable closed-lid check was unlocked with no external display.
+        self.closed_unattended = False  # Last readable check was on AC, closed, unlocked, and without an external display.
 
     def stop_lid(self, error: Exception | None = None) -> None:
         lid, self.lid = self.lid, None
         try:
             if lid is not None and not lid.dry_run:
+                if self.closed_unattended:
+                    self.request_lock("lid sleep control stopping")  # The Mac sleeps next, and macOS allows a grace period.
                 lid.set_awake(False)
         except HOLD_API_ERRORS as exc:
             error = error or exc
@@ -445,9 +447,8 @@ class PhysicalIdle:
     def poll_hardware(self, *, allow_hold: bool) -> None:
         unlocked = self.check_console()  # Keep noticing native lock/unlock without HID input.
         now = time.monotonic()
-        closed = False
+        closed = None
         if lid := self.lid:
-            closed = None
             try:
                 closed = lid.closed()
                 if self.poll_lid(lid, now, closed=closed, unlocked=unlocked is not None and not self.was_locked):
@@ -456,7 +457,6 @@ class PhysicalIdle:
                 if closed is True or (closed is None and self.closed_unattended):
                     self.hold.release()
                 self.stop_lid(exc)
-                closed = False
         elapsed = now - self.last_input
         sample_after = self.seconds / 2 if allow_hold else self.seconds  # The hold must start before macOS locks.
         eligible = unlocked is True and elapsed >= sample_after
@@ -470,13 +470,14 @@ class PhysicalIdle:
             self.sample = HardwareSample(now)
             self.sample.start()
         # After a hardware lock, wait for the next poll so brightness returns behind the lock screen.
-        if allow_hold and not stop and closed is False:
+        if allow_hold and not stop and (closed is False or self.lid is None):
             self.poll_hold(curr, now, elapsed)
 
     def poll_lid(self, lid: LidControl, now: float, *, closed: bool | None, unlocked: bool) -> bool:
         on_ac = lid.power_estimate() == kIOPSTimeRemainingUnlimited
         opening = closed is False and self.closed_unattended and unlocked
-        unplugging = closed is True and lid.awake is True and not on_ac and unlocked
+        # A restarted guard has not written yet, but the previous one may have left lid sleep prevented.
+        unplugging = closed is True and lid.awake is not False and not on_ac and unlocked
         if opening or unplugging:
             self.lock_for_hardware(now, "lid opened" if opening else "AC power disconnected")
         if closed is True and not on_ac:
@@ -486,7 +487,7 @@ class PhysicalIdle:
             return True
         builtin_only = closed is True and lid.builtin_only()
         if closed is not None:
-            self.closed_unattended = unlocked and builtin_only
+            self.closed_unattended = on_ac and unlocked and builtin_only
         if closed is True and on_ac:
             if self.was_locked or not builtin_only:
                 self.hold.release()

@@ -749,6 +749,34 @@ class HIDTests(unittest.TestCase):
         self.assertEqual(self.lid_commands(), [(12, 0)])
         self.lock.assert_not_called()
 
+    def test_restart_on_battery_with_lid_closed_locks_before_allowing_sleep(self):
+        self.api.CFBooleanGetValue.return_value = True  # A killed guard left the setting on, then AC was lost.
+        self.api.IOPSGetTimeRemainingEstimate.return_value = 60.0
+        self.lock.side_effect = lambda: self.assertEqual(self.lid_commands(), [])
+        self.stop_monitor(3)
+        self.assertEqual(self.lid_commands(), [(12, 0)])
+        self.lock.assert_called_once_with()
+
+    def test_stop_locks_a_closed_unlocked_session_before_allowing_sleep(self):
+        mock_hold_apis(self.api)
+        self.api.CFBooleanGetValue.return_value = True
+        for locked, builtin in ((False, True), (True, True), (False, False)):
+            with self.subTest(locked=locked, builtin=builtin):
+                self.api.IOConnectCallScalarMethod.reset_mock()
+                self.lock.reset_mock()
+                self.console.return_value = locked
+                self.api.CGDisplayIsBuiltin.return_value = builtin
+                self.lock.side_effect = lambda: self.assertEqual(self.lid_commands(), [(12, 1)])
+                self.stop_monitor()
+                self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
+                self.assertEqual(self.lock.call_count, int(not locked and builtin))
+
+    def test_quick_close_and_open_on_battery_does_not_lock(self):
+        self.api.IOPSGetTimeRemainingEstimate.return_value = 60.0
+        self.api.CFBooleanGetValue.side_effect = (False, True, False)
+        self.stop_monitor(3, 3)
+        self.lock.assert_not_called()
+
     def check_hardware_flow(self, initial, *steps):
         def advance(now, state, locks, returning=None):
             nonlocal current
@@ -865,7 +893,8 @@ class HIDTests(unittest.TestCase):
                 self.assertEqual(len(log.output), 1)
                 self.assertEqual(self.lid_commands(), [] if missing_symbol else [(12, 1), (12, 1), (12, 0)])
                 self.assertEqual(self.api.IOPMAssertionRelease.call_count, int(not missing_symbol))
-                self.lock.assert_called_once_with()
+                # Losing control while closed locks before the Mac may sleep; the later input locks in both cases.
+                self.assertEqual(self.lock.call_count, 1 if missing_symbol else 2)
 
     def test_failed_lid_control_leaves_open_lid_hold_running(self):
         opened = PhysicalIdleTests.open_on_ac
