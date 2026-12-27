@@ -22,6 +22,8 @@
     ./zfs-unlock.nix
   ];
 
+  local.nasDockerStorageSplit = true;
+
   # The live workload runs Syncthing in Docker, not as a host-level service.
   services.syncthing.enable = lib.mkForce false;
 
