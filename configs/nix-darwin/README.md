@@ -48,7 +48,7 @@ To bootstrap the preference, run the switch manually from Terminal (Aqua) or SSH
 Homebrew activation on every profile, including manual `nixswitch`, uses `brew bundle --no-upgrade` to install missing entries and skip routine upgrades, with auto-update and cleanup disabled.
 New installs can still require dependency updates or interactive preparation.
 Run Homebrew maintenance separately, and avoid Bundle cleanup because some installed tools are intentionally unmanaged.
-Both personal M5 profiles declare Stats alongside BetterDisplay.
+Both personal M5 profiles declare Stats and Back to Bug alongside BetterDisplay.
 
 Run `comin status`, check `sudo tail -n 100 /var/log/comin.log`, and query `curl -fsS http://127.0.0.1:4243/metrics`.
 If you need to approve a generation on an installation still in manual mode, match the UUID listed as needing confirmation for deployment in `comin confirmation show` to the Builder's generation UUID in `comin status`, then review the corresponding commit and its Homebrew impact.
