@@ -451,7 +451,7 @@ class PhysicalIdle:
         if lid := self.lid:
             try:
                 closed = lid.closed()
-                if self.poll_lid(lid, now, closed=closed, unlocked=unlocked is not None and not self.was_locked):
+                if self.poll_lid(lid, now, closed=closed):
                     return
             except HOLD_API_ERRORS as exc:
                 if closed is True or (closed is None and self.closed_unattended):
@@ -473,7 +473,8 @@ class PhysicalIdle:
         if allow_hold and not stop and (closed is False or self.lid is None):
             self.poll_hold(curr, now, elapsed)
 
-    def poll_lid(self, lid: LidControl, now: float, *, closed: bool | None, unlocked: bool) -> bool:
+    def poll_lid(self, lid: LidControl, now: float, *, closed: bool | None) -> bool:
+        unlocked = not self.was_locked  # Keeps the last known state if the console is unreadable.
         on_ac = lid.power_estimate() == kIOPSTimeRemainingUnlimited
         opening = closed is False and self.closed_unattended and unlocked
         # A restarted guard has not written yet, but the previous one may have left lid sleep prevented.
@@ -489,10 +490,10 @@ class PhysicalIdle:
         if closed is not None:
             self.closed_unattended = on_ac and unlocked and builtin_only
         if closed is True and on_ac:
-            if self.was_locked or not builtin_only:
-                self.hold.release()
-            elif unlocked:
+            if unlocked and builtin_only:
                 self.hold.poll(now, confirmed=True, dim_due=True, closed=True)
+            else:
+                self.hold.release()
         return False
 
     def poll_hold(self, curr: HardwareState | None, now: float, elapsed: float) -> None:

@@ -757,6 +757,16 @@ class HIDTests(unittest.TestCase):
         self.assertEqual(self.lid_commands(), [(12, 0)])
         self.lock.assert_called_once_with()
 
+    def test_unreadable_console_uses_the_last_known_lock_state(self):
+        for last, change in ((False, "unplug"), (False, "open"), (True, "unplug"), (True, "open")):
+            with self.subTest(last=last, change=change):
+                self.lock.reset_mock()
+                self.console.side_effect = (last, None)
+                self.api.CFBooleanGetValue.side_effect = (True, change == "unplug")
+                self.api.IOPSGetTimeRemainingEstimate.side_effect = (-2.0, 60.0 if change == "unplug" else -2.0)
+                self.stop_monitor(3)
+                self.assertEqual(self.lock.call_count, int(not last))
+
     def test_stop_locks_a_closed_unlocked_session_before_allowing_sleep(self):
         mock_hold_apis(self.api)
         self.api.CFBooleanGetValue.return_value = True
