@@ -399,13 +399,13 @@ class PhysicalIdle:
 
     def allow_lid_sleep(self, lid: LidControl, reason: str, *, closed: bool | None) -> bool:
         """Lock a closed session first: the Mac sleeps next, and can reopen without a password for five minutes."""
-        if lid.awake is False:
-            return False
-        locking = closed is not False and not self.was_locked
+        locking = lid.awake is not False and closed is not False and not self.was_locked
         if locking:
             self.lock_for_hardware(time.monotonic(), reason)
+        if closed is not False:
             self.hold.release()  # No later poll is guaranteed before the Mac sleeps.
-        lid.set_awake(False)
+        if lid.awake is not False:
+            lid.set_awake(False)
         return locking
 
     def stop_lid(self, error: Exception | None = None) -> None:
@@ -477,18 +477,18 @@ class PhysicalIdle:
     def poll_lid(self, lid: LidControl, now: float, *, closed: bool | None) -> bool:
         """Follow the lid and power, and return True if this poll locked the session."""
         unlocked = not self.was_locked  # Keeps the last known state if the console is unreadable.
-        on_ac, docked = lid.on_ac(), lid.docked()
         opening = closed is False and self.closed_unattended
         if opening:
             self.lock_for_hardware(now, "lid opened")
+        if not lid.on_ac():
+            self.closed_unattended = False
+            return self.allow_lid_sleep(lid, "AC power disconnected", closed=closed) or opening
         if closed is not None:
-            self.closed_unattended = closed and on_ac and unlocked and not docked
+            self.closed_unattended = closed and unlocked and not lid.docked()
         if self.closed_unattended:
             self.hold.poll(now, confirmed=closed is True, dim_due=True, closed=True)
         elif closed:
             self.hold.release()
-        if not on_ac:
-            return self.allow_lid_sleep(lid, "AC power disconnected", closed=closed) or opening
         lid.set_awake(True)  # Repeat every poll, because powerd shares this setting and clears it on wake.
         return opening
 

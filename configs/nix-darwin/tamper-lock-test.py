@@ -909,21 +909,25 @@ class HIDTests(unittest.TestCase):
         self.stop_monitor(3, lambda: after_missing_read(1011, 0), lambda: after_missing_read(1011, 1))
         self.lock.assert_called_once_with()
 
-    def test_unplug_with_unreadable_lid_locks_and_releases_hold_before_allowing_sleep(self):
+    def test_unplug_locks_then_ends_hold_then_allows_sleep(self):
         mock_hold_apis(self.api)
         self.api.attach_mock(self.lock, "lock_screen")
-        self.api.IORegistryEntryCreateCFProperty.side_effect = then_repeat(7, None)
         self.api.CFBooleanGetValue.return_value = True
-        self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(-2.0, 60.0)
-        self.stop_monitor(3)
-        order = [entry[0] for entry in self.api.method_calls if entry[0] in (
-            "lock_screen", "DisplayServicesSetBrightness", "IOPMAssertionRelease", "IOConnectCallScalarMethod",
-        )]
-        self.assertEqual(order, [
-            "DisplayServicesSetBrightness", "IOConnectCallScalarMethod",
-            "lock_screen", "DisplayServicesSetBrightness", "IOPMAssertionRelease", "IOConnectCallScalarMethod",
-        ])
-        self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
+        for readable, locked in itertools.product((True, False), (True, False)):
+            with self.subTest(readable=readable, locked=locked):
+                self.api.reset_mock()
+                self.console.side_effect = then_repeat(False, locked)
+                self.api.IORegistryEntryCreateCFProperty.side_effect = then_repeat(7, 7 if readable else None)
+                self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(-2.0, 60.0)
+                self.stop_monitor(3)
+                order = [entry[0] for entry in self.api.method_calls if entry[0] in (
+                    "lock_screen", "DisplayServicesSetBrightness", "IOPMAssertionRelease", "IOConnectCallScalarMethod",
+                )]
+                self.assertEqual(order, [
+                    "DisplayServicesSetBrightness", "IOConnectCallScalarMethod", *([] if locked else ["lock_screen"]),
+                    "DisplayServicesSetBrightness", "IOPMAssertionRelease", "IOConnectCallScalarMethod",
+                ])
+                self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
 
     def test_failed_lid_clear_is_retried_once_in_cleanup(self):
         self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(-2.0, 60.0)
