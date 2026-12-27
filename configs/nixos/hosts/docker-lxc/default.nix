@@ -13,6 +13,8 @@ in
     ./github-backup-sync.nix
   ];
 
+  local.dockerStorageSplit = true;
+
   # Root-only release marker, intentionally not created by this configuration.
   systemd.services.docker.unitConfig.ConditionFileNotEmpty = storageRelease;
   systemd.sockets.docker.unitConfig.ConditionFileNotEmpty = storageRelease;
