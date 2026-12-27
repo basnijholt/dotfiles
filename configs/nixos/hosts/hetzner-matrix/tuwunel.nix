@@ -73,7 +73,9 @@ let
     # (element.io covers Element X iOS's https://element.io/oauth/ios/... redirect).
     # The apps' mindroom://auth/... callbacks have host "auth", so they still
     # see the page.
-    oidc_registration_allowed_redirect_hosts = ["${chatDomain}", "element.io"]
+    # MindRoom's own device login registers the portless loopback address below but
+    # never redirects to it. The rule matches only that path, on any loopback port.
+    oidc_registration_allowed_redirect_hosts = ["${chatDomain}", "element.io", "http://127.0.0.1/mindroom-device-login"]
     # Show Tuwunel's sign-in page (password + all configured SSO providers) for
     # OIDC clients instead of redirecting straight to the default provider.
     oidc_native_auth = true
