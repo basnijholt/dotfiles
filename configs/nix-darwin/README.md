@@ -59,18 +59,25 @@ After a self-reload, verify `/run/current-system` and the activation effects dir
 
 ## Physical-idle lock on the daily M5
 
-While you're away, the daily M5 stays unlocked for agents if it's left unlocked with the lid open, on AC power, and with no external display.
-The guard holds off macOS auto-lock after five minutes without physical input and turns off the built-in backlight after ten minutes once a check confirms that no app reports a `Video Wake Lock`.
-The hold ends on physical input or a session lock, or after more than ten seconds without confirming that the lid is open, AC is connected, and no external display is attached.
+With no external display, the daily M5 stays awake on a charger or power bank with the lid closed, even overnight, without a virtual display.
+Closing the lid then keeps an unlocked session available to agents and turns off the built-in backlight on the first check, even during video playback.
+Disconnecting an external display with the lid closed can still put the Mac to sleep on the charger, because macOS then restores normal lid sleep itself.
+Opening the lid locks immediately only if the last closed-lid check was on the charger and saw an unlocked session and no external display, then restores the backlight behind the lock screen.
+Unplugging with the lid closed locks an unlocked session before restoring normal lid sleep, which lets the Mac sleep immediately.
+Stopping or updating the guard while an undocked Mac is closed on the charger locks it and restores normal lid sleep, so it sleeps until the lid is opened; open the lid before merging a change to the guard.
+
+With the lid open on AC and no external display, the guard holds off macOS auto-lock after five minutes without physical input and turns off the built-in backlight after ten minutes once a check confirms that no app reports a `Video Wake Lock`.
+The open-lid hold ends on physical input or a session lock, or after more than ten seconds without confirming that the lid is open, AC is connected, and no external display is attached.
 After ten idle minutes, the guard requests the native macOS lock on the first physical input it observes, before restoring brightness.
-From ten minutes onward, a lid opening, AC power disconnecting, or an external display, keyboard, mouse, or Thunderbolt dock connecting or disconnecting can also trigger the lock.
+Opening while docked, unplugging with the lid open, and connecting or disconnecting an external display, keyboard, mouse, or Thunderbolt dock can also trigger the lock after ten idle minutes.
 The first observation of each device class establishes a baseline, so being already docked does not itself trigger a lock.
 Brief hardware changes can be missed between polls, and the first input or frame can get through before the lock.
-If the guard crashes, macOS takes over auto-lock and the brightness-up key brings the screen back.
+If the guard crashes, the brightness-up key brings the screen back, and its restart reapplies or clears the lid setting even if input monitoring no longer works.
 Clicks, movement, scrolling, and gestures on the built-in trackpad count as physical input, read through a listen-only event tap because the trackpad reports nothing to the HID manager.
 Pointer events that an agent or another program posts do not count, but a virtual pointing device can.
 Unreadable physical devices, virtual keyboards, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.
-If the event tap cannot open, the guard logs one warning and leaves macOS auto-lock in charge without dimming the screen, while keyboard, external mouse, and hardware locking still work.
+If the event tap cannot open, the guard logs one warning and leaves lid sleep and auto-lock to macOS, while keyboard, external mouse, and hardware locking still work after the idle period.
+If either the lid control or display hold fails, the other can still work.
 If the HID manager cannot open, the guard logs one warning and the normal macOS auto-lock stays in effect.
 
 If the physical-idle lock is unavailable, check `~/Library/Logs/tamper-lock.log`.
