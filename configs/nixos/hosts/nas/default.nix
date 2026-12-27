@@ -13,6 +13,7 @@
     ./health.nix
     ./identity.nix
     ./networking.nix
+    { options.local.nasDockerStorageSplit = lib.mkEnableOption "exclude Docker scratch from NAS backups"; }
     ./storage.nix
     ./nfs.nix
     ./replication.nix

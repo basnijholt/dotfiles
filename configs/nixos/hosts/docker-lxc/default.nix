@@ -5,6 +5,7 @@
     ../dev-lxc/default.nix
     ../../optional/lxc-container.nix
     ./packages.nix
+    ./storage.nix
     ./rclone-b2-backup.nix
     ./github-backup-sync.nix
   ];

@@ -6,6 +6,7 @@
 }:
 
 let
+  splitDocker = config.local.nasDockerStorageSplit;
   unlockEncryptedDatasets = pkgs.writeShellScriptBin "zfs-unlock-encrypted-datasets" ''
     set -euo pipefail
 
@@ -106,7 +107,7 @@ in
       weekly = 0;
       monthly = 0;
     };
-    # The atomic zfs snapshot -r on ssd still takes snapshots of these children.
+    # In the default mode, zfs snapshot -r on ssd still snapshots these children.
     # Prune those autosnaps as soon as the existing replication lock allows it.
     templates.nas-disposable = {
       autosnap = false;
@@ -155,7 +156,7 @@ in
       };
       ssd = {
         useTemplate = [ "nas-default" ];
-        recursive = "zfs";
+        recursive = if splitDocker then true else "zfs";
       };
       "ssd/incus/containers/dev-lxc" = {
         useTemplate = [ "nas-disposable" ];
@@ -165,6 +166,8 @@ in
         useTemplate = [ "nas-disposable" ];
         recursive = true;
       };
+    } // lib.optionalAttrs splitDocker {
+      "ssd/scratch" = { autosnap = false; autoprune = false; recursive = true; };
     };
   };
 
