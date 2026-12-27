@@ -31,12 +31,27 @@ def mock_hold_apis(api):
             return 0
         return read
 
+    def displays(_limit, entries, count):
+        entries[0], count._obj.value = 8, 1
+        return 0
+
     api.CFStringCreateWithCString.side_effect = itertools.cycle((1, 2))
-    api.CGMainDisplayID.return_value = 8
+    if api.CGGetOnlineDisplayList.side_effect is None:
+        api.CGGetOnlineDisplayList.side_effect = displays
+        api.CGDisplayIsBuiltin.return_value = True
     api.IOPMAssertionCreateWithName.side_effect = fill(42)
     api.IOPMAssertionCreateWithName.__name__ = "IOPMAssertionCreateWithName"
     api.IOPMAssertionRelease.return_value = api.DisplayServicesSetBrightness.return_value = 0
     api.DisplayServicesGetBrightness.side_effect = fill(0.625)
+
+
+def mock_panel(test, api):
+    def launch(argv, **_kwargs):
+        op, entry = argv[-2:]
+        return Mock(**{"poll.return_value": api.ddc(op, int(entry))})
+
+    api.ddc.side_effect = lambda op, _entry: int(op != "wake")
+    return test.enterContext(patch("subprocess.Popen", side_effect=launch))
 
 
 class PlistTests(unittest.TestCase):
@@ -331,6 +346,7 @@ class PhysicalIdleTests(unittest.TestCase):
         self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
         self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
         self.samples = self.enterContext(patch.object(tamper_lock, "HardwareSample", side_effect=self.manual_sample))
+        mock_panel(self, Mock())
 
     @staticmethod
     def manual_sample(started):
@@ -665,6 +681,174 @@ class PhysicalIdleTests(unittest.TestCase):
         cdll.assert_not_called()
         self.lock.assert_not_called()
 
+    def dock_with_ddc(self, *, wake=0, probe=0):
+        api = self.hold_apis().return_value
+        mock_panel(self, api)
+        api.ddc.side_effect = lambda op, _entry: {"wake": wake, "probe": probe, "standby": 0}[op]
+        api.attach_mock(self.lock, "lock_screen")
+        self.idle.lid = Mock(awake=True, **{
+            "closed.return_value": True, "on_ac.return_value": True, "external_count.return_value": 1,
+        })
+        return api
+
+    def poll_docked(self, state):
+        self.poll_at(1000)
+        self.poll_at(1001)
+        self.poll_at(1300)
+        for now in (1301, 1302, 1599, 1600, 1601):
+            self.poll_at(now, state)
+
+    def test_docked_closed_goes_dark_then_locks_before_retrying_wake(self):
+        api = self.dock_with_ddc()
+        self.poll_docked(self.docked)
+        api.IOPMAssertionCreateWithName.assert_called_once()
+        api.ddc.assert_any_call("standby", 101)
+        api.DisplayServicesSetBrightness.assert_not_called()
+        api.reset_mock()
+        wake = then_repeat(1, 0)
+        api.ddc.side_effect = lambda op, _entry: next(wake) if op == "wake" else self.fail(op)
+        self.input_at(1602)
+        for now in range(1602, 1607):
+            self.poll_at(now)
+        self.assertEqual(api.method_calls[0], call.lock_screen())
+        self.assertEqual(api.ddc.call_args_list, [call("wake", 101)] * 2)
+
+    def test_early_touch_ends_the_hold_and_native_lock_wakes_a_dark_dell(self):
+        api = self.dock_with_ddc()
+        for now, state in ((1000, None), (1001, None), (1300, None), (1301, self.docked),
+                           (1302, self.docked), (1303, self.docked)):
+            self.poll_at(now, state)
+        api.IOPMAssertionCreateWithName.assert_called_once()
+        self.input_at(1304)
+        self.poll_at(1304)
+        self.lock.assert_not_called()
+        api.IOPMAssertionRelease.assert_called_once()
+        for now, state in ((1604, None), (1605, self.docked), (1606, self.docked), (1903, self.docked), (1904, self.docked)):
+            self.poll_at(now, state)
+        api.ddc.assert_any_call("standby", 101)
+        self.poll_at(1905, locked=True)
+        self.lock.assert_not_called()
+        self.assertEqual(api.ddc.call_args, call("wake", 101))
+
+    def test_reconnected_display_locks_then_wakes_on_the_new_id(self):
+        api = self.dock_with_ddc()
+        self.poll_docked(self.docked)
+        api.ddc.assert_any_call("standby", 101)
+        api.reset_mock()
+        self.idle.lid.external_count.return_value = 0
+        self.poll_at(1602, self.undocked)
+        api.ddc.assert_not_called()
+        self.idle.lid.external_count.return_value = 1
+        self.poll_at(1603)
+        self.assertEqual(api.method_calls[0], call.lock_screen())
+        self.assertEqual(api.ddc.call_count, 1)  # The wake worker rediscovers the service instead of using a cached handle.
+        api.ddc.assert_called_once_with("wake", 101)
+
+    def test_unsupported_ambiguous_or_other_input_does_not_hold(self):
+        api = self.dock_with_ddc()
+        for wake, count in ((0, 1), (1, 1), (0, 2)):
+            with self.subTest(wake=wake, external=count):
+                self.clock.return_value = 1000
+                lid = self.idle.lid
+                self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
+                self.idle.lid = lid
+                lid.external_count.return_value = count
+                api.reset_mock()
+                api.ddc.side_effect = lambda op, _entry: {"wake": wake, "probe": 1}[op]
+                self.poll_docked(self.docked)
+                if count == 1:
+                    self.assertIn(call("wake", 0), api.ddc.call_args_list)
+                else:
+                    api.ddc.assert_not_called()
+                api.IOPMAssertionCreateWithName.assert_not_called()
+
+    def test_video_defers_display_standby_then_ac_loss_wakes_after_lock(self):
+        api = self.dock_with_ddc()
+        self.pmset.return_value = b'named: "Video Wake Lock"'
+        self.poll_docked(self.docked)
+        api.IOPMAssertionCreateWithName.assert_called_once()
+        self.assertNotIn(call("standby", 101), api.ddc.call_args_list)
+        self.pmset.return_value = b""
+        self.poll_at(1602, self.docked)
+        api.ddc.assert_any_call("standby", 101)
+        api.reset_mock()
+        self.idle.lid.on_ac.return_value = False
+        self.poll_at(1603, replace(self.docked, ac_connected=False))
+        self.assertEqual(api.method_calls[0], call.lock_screen())
+        self.assertEqual(api.ddc.call_args.args[0], "wake")
+
+    def test_docked_open_dims_builtin_and_stop_retries_wake_with_a_limit(self):
+        api = self.dock_with_ddc()
+        self.idle.lid.closed.return_value = False
+
+        def online(_limit, ids, count):
+            ids[:2], count._obj.value = [9, 8], 2
+            return 0
+
+        api.CGGetOnlineDisplayList.side_effect = online
+        api.CGMainDisplayID.return_value = 9
+        api.CGDisplayIsBuiltin.side_effect = lambda entry: entry == 8
+        self.poll_docked(replace(self.docked, lid_closed=False))
+        api.ddc.assert_any_call("standby", 101)
+        api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
+        api.reset_mock()
+        api.ddc.return_value = 1
+        api.ddc.side_effect = None
+        with patch.object(tamper_lock.time, "sleep") as sleep:
+            self.idle.stop_hold()
+        api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.625)
+        self.assertEqual(api.ddc.call_args_list, [call("wake", 101)] * 5)
+        self.assertEqual(sleep.call_count, 4)
+
+    def test_in_flight_transfer_never_blocks_poll_or_stop(self):
+        self.dock_with_ddc()
+        child = Mock(**{"poll.return_value": None})
+        launch = self.enterContext(patch("subprocess.Popen", return_value=child))
+        self.poll_at(1000)
+        self.poll_at(1001)
+        with patch.object(tamper_lock.time, "sleep") as sleep:
+            self.idle.stop_hold()
+        launch.assert_called_once()
+        child.wait.assert_not_called()
+        self.assertEqual(sleep.call_count, 4)
+
+
+class DDCTests(unittest.TestCase):
+    def test_validates_input_and_wake_rediscovers_the_registry_id(self):
+        api = Mock()
+        api.IOAVServiceWriteI2C.return_value = 0
+
+        def read(_av, _address, _data_address, reply, _size):
+            code, value, valid = next(replies)
+            frame = [0x6E, 0x88, 2, 0, code, 0, 0, 0, value >> 8, value & 0xFF]
+            checksum = 0x50
+            for byte in frame:
+                checksum ^= byte
+            reply[:] = [*frame, checksum ^ int(not valid)]
+            return 0
+
+        api.IOAVServiceReadI2C.side_effect = read
+        with (
+            patch.object(tamper_lock, "external_display_ids", return_value=frozenset({102})) as ids,
+            patch.object(tamper_lock.ctypes, "CDLL", return_value=api),
+            patch.object(tamper_lock.signal, "alarm") as alarm,
+            patch.object(tamper_lock.time, "sleep"),
+        ):
+            for source, valid in ((0x1918, True), (0x1919, False), (0x1919, True)):
+                replies = iter(((0x60, source, valid),))
+                api.IOAVServiceWriteI2C.reset_mock()
+                allowed = source == 0x1919 and valid
+                self.assertEqual(tamper_lock.ddc_transfer("standby", 102), allowed)
+                self.assertEqual(api.IOAVServiceWriteI2C.call_count, 1 + allowed)
+            for valid in (False, True):
+                replies = iter(((0xD6, 1, valid),))
+                api.IOAVServiceWriteI2C.reset_mock()
+                self.assertEqual(tamper_lock.ddc_transfer("wake", 101), valid)
+                self.assertEqual(api.IOAVServiceWriteI2C.call_args_list[0].args[3][1:5], b"\x03\xd6\x00\x01")
+                api.IORegistryEntryIDMatching.assert_called_with(102)
+                ids.assert_called_with(timeout=2)
+                alarm.assert_called_with(3)
+
 
 class HIDTests(unittest.TestCase):
     def setUp(self):
@@ -685,6 +869,8 @@ class HIDTests(unittest.TestCase):
         self.api.CFBooleanGetValue.return_value = False
         self.api.CGGetOnlineDisplayList.side_effect = self.online_displays
         self.api.CGDisplayIsBuiltin.return_value = True
+        mock_panel(self, self.api)
+        self.enterContext(patch.object(tamper_lock.time, "sleep"))
 
     @staticmethod
     def online_displays(_limit, displays, count):
@@ -784,6 +970,17 @@ class HIDTests(unittest.TestCase):
                 self.stop_monitor()
                 self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
                 self.assertEqual(self.lock.call_count, int(not locked))
+
+    def test_docked_restart_and_stop_retry_wake_without_waiting_forever(self):
+        self.api.CGDisplayIsBuiltin.return_value = False
+        self.api.ddc.side_effect = then_repeat(1, 1, 0)
+        with patch.object(tamper_lock.time, "sleep"):
+            self.stop_monitor(3, 3)
+            self.assertEqual(self.api.ddc.call_args_list, [call("wake", 0)] * 3)
+            self.api.ddc.reset_mock()
+            self.api.ddc.side_effect = AssertionError("unexpected transfer")
+            self.stop_monitor(dry_run=True)
+            self.api.ddc.assert_not_called()
 
     def test_docked_return_to_ac_prevents_lid_sleep_and_stop_keeps_it(self):
         self.api.CGDisplayIsBuiltin.return_value = False
