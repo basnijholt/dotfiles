@@ -1,5 +1,8 @@
 { lib, ... }:
 
+let
+  storageRelease = "/var/lib/nas-docker-storage-release";
+in
 {
   imports = [
     ../dev-lxc/default.nix
@@ -9,6 +12,13 @@
     ./rclone-b2-backup.nix
     ./github-backup-sync.nix
   ];
+
+  # Root-only release marker, intentionally not created by this configuration.
+  systemd.services.docker.unitConfig.ConditionFileNotEmpty = storageRelease;
+  systemd.sockets.docker.unitConfig.ConditionFileNotEmpty = storageRelease;
+  systemd.services.docker-prune.unitConfig.ConditionFileNotEmpty = storageRelease;
+  systemd.timers.docker-prune.unitConfig.ConditionFileNotEmpty = storageRelease;
+  systemd.services.rclone-b2-backup.unitConfig.ConditionFileNotEmpty = storageRelease;
 
   networking.hostName = lib.mkForce "docker-lxc";
   networking.firewall.allowedTCPPorts = [ 9001 ];
