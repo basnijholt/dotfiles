@@ -1,5 +1,5 @@
 { comin }:
-{ pkgs, ... }:
+{ lib, pkgs, ... }:
 
 let
   sshKeys = import ../nixos/common/ssh-keys.nix;
@@ -9,6 +9,12 @@ let
 in
 {
   imports = [ comin.darwinModules.comin ];
+
+  # Use the host Nix so Comin can read the signing key format installed by Determinate.
+  launchd.daemons.comin.serviceConfig.EnvironmentVariables.PATH = lib.mkForce "${lib.makeBinPath [
+    pkgs.git
+    pkgs.openssh
+  ]}:/nix/var/nix/profiles/default/bin";
 
   services.comin = {
     enable = true;
