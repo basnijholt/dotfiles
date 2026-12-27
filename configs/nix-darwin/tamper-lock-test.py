@@ -1285,16 +1285,20 @@ class HIDTests(unittest.TestCase):
         api.CFRelease.assert_any_call(3)
 
 
-@unittest.skipUnless(sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS"), "changes power settings, so only on a CI Mac")
+@unittest.skipUnless(
+    sys.platform == "darwin" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
+    "changes power settings, so only on a disposable GitHub Mac",
+)
 class RealAPITests(unittest.TestCase):
     def test_lid_control_and_hold(self):
         lid = tamper_lock.LidControl(
             *map(tamper_lock.ctypes.CDLL, (tamper_lock.IOKIT, tamper_lock.CORE_FOUNDATION)), dry_run=False,
         )
         print("closed", lid.closed(), "on AC", lid.on_ac(), "docked", lid.docked())
-        for awake in (True, True, False):
-            lid.set_awake(awake)  # Raises if macOS refuses.
+        self.addCleanup(lid.set_awake, False)
+        lid.set_awake(True)  # Raises if macOS refuses.
         hold = tamper_lock.DisplayHold(dry_run=False)
+        self.addCleanup(hold.release)
         hold.poll(1000, confirmed=True, dim_due=False)
         self.assertIn(b"Physical idle lock", subprocess.check_output(("/usr/bin/pmset", "-g", "assertions")))
         hold.release()
