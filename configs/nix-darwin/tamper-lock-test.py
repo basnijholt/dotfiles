@@ -737,15 +737,14 @@ class HIDTests(unittest.TestCase):
                 self.api.CGDisplayIsBuiltin.return_value = builtin
                 self.api.CFBooleanGetValue.return_value = closed
                 self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(-2.0, -1.0, 42.0)
-                on_ac = [(12, 1)] if builtin else []  # With an external display, macOS prevents lid sleep itself.
-                self.lock.side_effect = lambda: self.assertEqual(self.lid_commands(), on_ac)
+                self.lock.side_effect = lambda: self.assertEqual(self.lid_commands(), [(12, 1)])
 
                 def on_battery():
-                    self.assertEqual(self.lid_commands(), [*on_ac, (12, 0)])
+                    self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
                     return 3
 
                 self.stop_monitor(3, on_battery)
-                self.assertEqual(self.lid_commands(), [*on_ac, (12, 0)])
+                self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
                 self.assertEqual(self.lock.call_count, int(closed and not locked))
 
     def test_first_check_on_battery_clears_setting_once(self):
@@ -785,12 +784,12 @@ class HIDTests(unittest.TestCase):
                 self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
                 self.assertEqual(self.lock.call_count, int(not locked))
 
-    def test_stop_while_docked_on_ac_leaves_lid_sleep_to_macos(self):
-        mock_hold_apis(self.api)
-        self.api.CFBooleanGetValue.return_value = True
-        self.api.CGDisplayIsBuiltin.side_effect = then_repeat(True, False)  # Closed on the charger, then docked.
-        self.stop_monitor(3, 3)
-        self.assertEqual(self.lid_commands(), [(12, 1)])
+    def test_docked_return_to_ac_prevents_lid_sleep_and_stop_keeps_it(self):
+        self.api.CGDisplayIsBuiltin.return_value = False
+        self.api.CFBooleanGetValue.side_effect = then_repeat(False, True)
+        self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(60.0, -2.0)
+        self.stop_monitor(3)
+        self.assertEqual(self.lid_commands(), [(12, 0), (12, 1)])  # powerd does not know that we cleared it.
         self.lock.assert_not_called()
 
     def test_failed_refresh_right_after_closing_locks_before_allowing_sleep(self):
@@ -891,7 +890,7 @@ class HIDTests(unittest.TestCase):
             with self.subTest(external_on_open=bool(displays)):
                 self.api.reset_mock()
                 self.check_hardware_flow(closed, (1001, replace(closed, lid_closed=False, external_displays=displays), 0))
-                self.assertEqual(self.lid_commands(), [] if displays else [(12, 1), (12, 0)])
+                self.assertEqual(self.lid_commands(), [(12, 1)] * 2 + ([] if displays else [(12, 0)]))
                 self.api.IOPMAssertionCreateWithName.assert_not_called()
                 self.lock.assert_not_called()
 
@@ -910,13 +909,21 @@ class HIDTests(unittest.TestCase):
         self.stop_monitor(3, lambda: after_missing_read(1011, 0), lambda: after_missing_read(1011, 1))
         self.lock.assert_called_once_with()
 
-    def test_unplug_with_unreadable_lid_locks_before_allowing_sleep(self):
-        self.api.IORegistryEntryCreateCFProperty.return_value = None
+    def test_unplug_with_unreadable_lid_locks_and_releases_hold_before_allowing_sleep(self):
+        mock_hold_apis(self.api)
+        self.api.attach_mock(self.lock, "lock_screen")
+        self.api.IORegistryEntryCreateCFProperty.side_effect = then_repeat(7, None)
+        self.api.CFBooleanGetValue.return_value = True
         self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(-2.0, 60.0)
-        self.lock.side_effect = lambda: self.assertEqual(self.lid_commands(), [(12, 1)])
         self.stop_monitor(3)
+        order = [entry[0] for entry in self.api.method_calls if entry[0] in (
+            "lock_screen", "DisplayServicesSetBrightness", "IOPMAssertionRelease", "IOConnectCallScalarMethod",
+        )]
+        self.assertEqual(order, [
+            "DisplayServicesSetBrightness", "IOConnectCallScalarMethod",
+            "lock_screen", "DisplayServicesSetBrightness", "IOPMAssertionRelease", "IOConnectCallScalarMethod",
+        ])
         self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
-        self.lock.assert_called_once_with()
 
     def test_failed_lid_clear_is_retried_once_in_cleanup(self):
         self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(-2.0, 60.0)

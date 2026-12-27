@@ -340,7 +340,7 @@ class LidControl:
     def __init__(self, iokit, cf, *, dry_run: bool) -> None:
         ptr, uint, status = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
         self.dry_run = dry_run
-        self.awake: bool | None = None  # None if macOS or a killed guard may have prevented lid sleep.
+        self.awake: bool | None = None  # What we last set, or None if unknown.
         get_service = bind(iokit, "IOServiceGetMatchingService", uint, uint, ptr)
         matching = bind(iokit, "IOServiceMatching", ptr, ctypes.c_char_p)(b"IOPMrootDomain")
         service = get_service(0, matching) if matching else 0
@@ -375,11 +375,9 @@ class LidControl:
         return any(not self.builtin(display) for display in displays[:count.value])
 
     def set_awake(self, awake: bool) -> None:
-        # powerd clears this shared bit on wake, so refresh only the AC override.
-        if awake == self.awake and (not awake or self.dry_run):
-            return
         if self.dry_run:
-            logging.info("Would %s lid sleep", "prevent" if awake else "allow")
+            if awake != self.awake:
+                logging.info("Would %s lid sleep", "prevent" if awake else "allow")
         else:
             self.awake = None  # Unknown if the call fails.
             value = (ctypes.c_uint64 * 1)(int(awake))
@@ -406,6 +404,7 @@ class PhysicalIdle:
         locking = closed is not False and not self.was_locked
         if locking:
             self.lock_for_hardware(time.monotonic(), reason)
+            self.hold.release()  # No later poll is guaranteed before the Mac sleeps.
         lid.set_awake(False)
         return locking
 
@@ -414,7 +413,7 @@ class PhysicalIdle:
         try:
             if lid is not None:
                 self.check_console()
-                # macOS itself prevents lid sleep when docked on AC, through the same setting.
+                # When docked on AC, macOS itself needs this setting to stay on.
                 if not (lid.on_ac() and lid.docked()):
                     self.allow_lid_sleep(lid, "lid sleep control stopping", closed=lid.closed())
         except HOLD_API_ERRORS as exc:
@@ -479,7 +478,7 @@ class PhysicalIdle:
         """Follow the lid and power, and return True if this poll locked the session."""
         unlocked = not self.was_locked  # Keeps the last known state if the console is unreadable.
         on_ac, docked = lid.on_ac(), lid.docked()
-        opening = closed is False and self.closed_unattended and unlocked
+        opening = closed is False and self.closed_unattended
         if opening:
             self.lock_for_hardware(now, "lid opened")
         if closed is not None:
@@ -487,13 +486,10 @@ class PhysicalIdle:
         if self.closed_unattended:
             self.hold.poll(now, confirmed=closed is True, dim_due=True, closed=True)
         elif closed:
-            self.hold.release()  # No later poll is guaranteed after restoring lid sleep.
+            self.hold.release()
         if not on_ac:
             return self.allow_lid_sleep(lid, "AC power disconnected", closed=closed) or opening
-        if docked:
-            lid.awake = None  # macOS decides, as without this guard.
-        else:
-            lid.set_awake(True)
+        lid.set_awake(True)  # Repeat every poll, because powerd shares this setting and clears it on wake.
         return opening
 
     def poll_hold(self, curr: HardwareState | None, now: float, elapsed: float) -> None:
