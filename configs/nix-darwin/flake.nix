@@ -67,6 +67,9 @@
             "betterdisplay"
             "stats"
           ];
+          homebrew.extraConfig = ''
+            cask "basnijholt/tap/back-to-bug", trusted: true # Rolling screen recorder
+          '';
           services.macos-hotkey-app-switcher.enable = true;
         }
       ];
