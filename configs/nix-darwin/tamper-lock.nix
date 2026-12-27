@@ -1,8 +1,9 @@
 # Headless mode locks on lid open, AC disconnect, or display, keyboard, mouse, or Thunderbolt dock attach/detach.
 # Headless polling can miss changes between polls, and reconnects may lock the session.
-# Physical-idle mode locks on resumed physical input or the same hardware changes after the configured idle period.
-# With a working pointer tap, an open lid, AC, and no external display, physical-idle mode holds off auto-lock.
-# At the idle threshold, it turns off the backlight once no app reports a Video Wake Lock.
+# Physical-idle mode locks on resumed physical input or attachment changes after the configured idle period.
+# With a working pointer tap, physical-idle mode prevents lid sleep on AC and holds off auto-lock without an external display.
+# It dims on lid close or, with the lid open, after the idle threshold when no app reports a Video Wake Lock.
+# It locks an unattended session on lid open or before allowing lid sleep on AC loss with the lid closed.
 # Both are best effort: the first frame or input can get through.
 { config, lib, pkgs, ... }:
 
@@ -17,9 +18,11 @@ in
     type = lib.types.nullOr lib.types.ints.positive;
     default = null;
     description = ''
-      Lock on resumed physical input or hardware changes after this many idle seconds, or null to disable this mode.
-      With a working pointer event tap, the lid open, AC connected, and no external display, hold off auto-lock from halfway through the idle period.
-      At the idle threshold, turn off the built-in backlight once a check confirms that no app reports a Video Wake Lock.
+      Lock on resumed physical input or attachment changes after this many idle seconds, or null to disable this mode.
+      With a working pointer event tap, keep the Mac awake with the lid closed on AC and restore normal lid sleep on battery.
+      With no external display, hold off auto-lock and turn off the backlight immediately when the lid closes on AC.
+      With the lid open on AC and no external display, hold off auto-lock from halfway through the idle period and dim at the idle threshold if there is no Video Wake Lock.
+      Lock on lid open if the session was unlocked at the previous closed-lid check, or when unplugged with the lid closed and the session unlocked.
     '';
   };
   options.local.tamperLock.physicalIdlePython = lib.mkOption {
