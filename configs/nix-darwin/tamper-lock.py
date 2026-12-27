@@ -1,9 +1,9 @@
 """Lock a Mac on hardware changes or physical input.
 
 Headless mode checks the hardware every second and locks on changes.
-Physical idle mode waits until nobody has touched the Mac for a set time.
+Physical idle mode locks on the next touch or hardware change after a set idle time.
 On AC it prevents lid sleep and, without an external display, holds off auto-lock and darkens the panel.
-After the idle period it locks on the next touch or hardware change.
+It also locks an unattended session on lid open or when unplugged with the lid closed.
 """
 
 import argparse
@@ -123,14 +123,10 @@ def is_external_switch(entry: dict) -> bool:
     return type(route) is int and route > 0  # Route zero is the host controller.
 
 
-def read_hardware_state(*, lid_and_power: bool = True) -> HardwareState:
-    lid = ac = None
-    if lid_and_power:
-        lid = parse_first_bool(read_ioreg("-r", "-k", "AppleClamshellState"), "AppleClamshellState")
-        ac = parse_first_bool(read_ioreg("-r", "-c", "AppleSmartBattery"), "ExternalConnected")
+def read_hardware_state() -> HardwareState:
     return HardwareState(
-        lid_closed=lid,
-        ac_connected=ac,
+        lid_closed=parse_first_bool(read_ioreg("-r", "-k", "AppleClamshellState"), "AppleClamshellState"),
+        ac_connected=parse_first_bool(read_ioreg("-r", "-c", "AppleSmartBattery"), "ExternalConnected"),
         external_displays=read_attachments("DCPAVServiceProxy", lambda entry: entry.get("Location") == "External"),
         external_inputs=read_attachments("IOHIDInterface", is_external_input),
         thunderbolt_docks=read_attachments("IOThunderboltSwitch", is_external_switch),
@@ -222,15 +218,14 @@ def run_headless(*, once: bool, dry_run: bool) -> None:
 class HardwareSample(Thread):
     """One read-only sample; the HID loop owns the baseline and all lock decisions."""
 
-    def __init__(self, started: float, *, lid_and_power: bool = True) -> None:
+    def __init__(self, started: float) -> None:
         super().__init__(daemon=True)
         self.started = started
-        self.lid_and_power = lid_and_power
         self.outdated = False  # Only the loop thread invalidates samples.
         self.state: HardwareState | None = None
 
     def run(self) -> None:
-        self.state = read_hardware_state(lid_and_power=self.lid_and_power)
+        self.state = read_hardware_state()
 
 
 kIOPMAssertionTypePreventUserIdleDisplaySleep = b"PreventUserIdleDisplaySleep"
@@ -379,7 +374,6 @@ class LidControl:
             open_service = bind(iokit, "IOServiceOpen", status, uint, uint, uint, ctypes.POINTER(uint))
             DisplayHold.checked_call(open_service, service, task, 0, ctypes.byref(self.connect))
             cleanup.callback(close, self.connect)
-            cleanup.callback(self.set_awake, False)
 
     def builtin_only(self) -> bool:
         displays, count = (ctypes.c_uint32 * 2)(), ctypes.c_uint32()
@@ -410,25 +404,24 @@ class PhysicalIdle:
         self.sample: HardwareSample | None = None
         self.hold = DisplayHold(dry_run=dry_run)
         self.lid: LidControl | None = None
-        self.lid_cleanup = ExitStack()
-        self.closed_unlocked = False  # Opening must not relock a session that was already locked.
+        self.closed_unattended = False  # Last readable closed-lid check was unlocked with no external display.
 
     def stop_lid(self, error: Exception | None = None) -> None:
+        lid, self.lid = self.lid, None
         try:
-            self.lid_cleanup.close()
+            if lid is not None and not lid.dry_run:
+                lid.set_awake(False)
         except HOLD_API_ERRORS as exc:
             error = error or exc
         if error is not None:
             logging.warning("Lid sleep control unavailable: %s", error)
-            self.hold.failed = True
-        self.lid = None
 
     def check_console(self) -> bool | None:
         locked = read_screen_locked()
         if locked is None:
             return None
         if locked:
-            self.closed_unlocked = False
+            self.closed_unattended = False
         was_locked, self.was_locked = self.was_locked, locked
         if was_locked and not locked:
             # Authentication (including Touch ID) may not deliver a HID value.
@@ -453,15 +446,17 @@ class PhysicalIdle:
         unlocked = self.check_console()  # Keep noticing native lock/unlock without HID input.
         now = time.monotonic()
         closed = False
-        if self.lid is not None:
+        if lid := self.lid:
+            closed = None
             try:
-                closed, locking = self.poll_lid(now, unlocked is not None and not self.was_locked)
-                if locking:
+                closed = lid.closed()
+                if self.poll_lid(lid, now, closed=closed, unlocked=unlocked is not None and not self.was_locked):
                     return
             except HOLD_API_ERRORS as exc:
-                self.hold.release()
+                if closed is True or (closed is None and self.closed_unattended):
+                    self.hold.release()
                 self.stop_lid(exc)
-        allow_hold = allow_hold and not self.hold.failed
+                closed = False
         elapsed = now - self.last_input
         sample_after = self.seconds / 2 if allow_hold else self.seconds  # The hold must start before macOS locks.
         eligible = unlocked is True and elapsed >= sample_after
@@ -472,42 +467,40 @@ class PhysicalIdle:
         stop = curr is not None and self.apply_sample(curr, now, elapsed)
         # Start the next hardware read before the playback check, which blocks this loop.
         if eligible and not stop and self.sample is None:
-            self.sample = HardwareSample(now, lid_and_power=self.lid is None)
+            self.sample = HardwareSample(now)
             self.sample.start()
         # After a hardware lock, wait for the next poll so brightness returns behind the lock screen.
         if allow_hold and not stop and closed is False:
             self.poll_hold(curr, now, elapsed)
-        if self.hold.failed and self.lid is not None:
-            self.stop_lid()
 
-    def poll_lid(self, now: float, unlocked: bool) -> tuple[bool | None, bool]:
-        lid = self.lid
-        assert lid is not None
-        closed = lid.closed()
+    def poll_lid(self, lid: LidControl, now: float, *, closed: bool | None, unlocked: bool) -> bool:
         on_ac = lid.power_estimate() == kIOPSTimeRemainingUnlimited
-        opening = closed is False and self.closed_unlocked and unlocked
+        opening = closed is False and self.closed_unattended and unlocked
         unplugging = closed is True and lid.awake is True and not on_ac and unlocked
-        if closed is not None:
-            self.closed_unlocked = closed is True and unlocked
         if opening or unplugging:
             self.lock_for_hardware(now, "lid opened" if opening else "AC power disconnected")
-        if not on_ac and not opening:
+        if closed is True and not on_ac:
             self.hold.release()  # No later poll is guaranteed after restoring lid sleep.
         lid.set_awake(on_ac)
+        if opening or unplugging:
+            return True
+        builtin_only = closed is True and lid.builtin_only()
+        if closed is not None:
+            self.closed_unattended = unlocked and builtin_only
         if closed is True and on_ac:
-            if self.was_locked or not lid.builtin_only():
+            if self.was_locked or not builtin_only:
                 self.hold.release()
             elif unlocked:
                 self.hold.poll(now, confirmed=True, dim_due=True, closed=True)
-        return closed, opening or unplugging
+        return False
 
     def poll_hold(self, curr: HardwareState | None, now: float, elapsed: float) -> None:
-        if elapsed < self.seconds / 2 or self.was_locked or (self.lid and not self.lid.builtin_only()):
+        if elapsed < self.seconds / 2 or self.was_locked:
             self.hold.release()
         else:
             confirmed = (
-                curr is not None and curr.external_displays == frozenset()
-                and (self.lid.awake if self.lid else curr.lid_closed is False and curr.ac_connected is True)
+                curr is not None and curr.lid_closed is False
+                and curr.ac_connected is True and curr.external_displays == frozenset()
             )
             self.hold.poll(now, confirmed=confirmed, dim_due=elapsed >= self.seconds)
 
@@ -529,7 +522,7 @@ class PhysicalIdle:
         """Update the lock baseline and return True if this poll should stop."""
         if curr.screen_locked is True:
             self.was_locked = True
-            self.closed_unlocked = False
+            self.closed_unattended = False
             self.invalidate_hardware()
             return True
         self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
@@ -544,6 +537,7 @@ class PhysicalIdle:
         self.request_lock(reason)
 
     def request_lock(self, reason: str) -> None:
+        self.closed_unattended = False  # The user may authenticate before we observe the lock.
         logging.info("%s: %s", "Would lock" if self.dry_run else "Locking", reason)
         if not self.dry_run:
             lock_screen()
@@ -712,7 +706,7 @@ kCFRunLoopRunTimedOut = 3
 
 def run_physical_idle(idle: PhysicalIdle) -> None:
     ptr, uint = ctypes.c_void_p, ctypes.c_uint32
-    running = stopping = False
+    stopping = False
 
     def stop(_signum, _frame):
         # Raising inside a ctypes input callback could lose the shutdown request.
@@ -743,23 +737,19 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
                 logging.warning("Physical pointer event tap unavailable (%s); leaving lid sleep and auto-lock to macOS", exc)
 
             cleanup.callback(idle.invalidate_hardware)  # No join: pending reads cannot act on their own.
-            cleanup.callback(idle.stop_lid)
-            cleanup.callback(idle.hold.release)
             if allow_hold:
                 try:
-                    idle.lid = LidControl(hid, cf, idle.lid_cleanup, dry_run=idle.dry_run)
+                    idle.lid = LidControl(hid, cf, cleanup, dry_run=idle.dry_run)
                 except HOLD_API_ERRORS as exc:
                     idle.stop_lid(exc)
-            # Setup failures exit cleanly, but launchd must restart a failed run loop.
-            running = True
+            cleanup.callback(idle.stop_lid)
+            cleanup.callback(idle.hold.release)
             while not stopping:
                 idle.poll_hardware(allow_hold=allow_hold)
                 if run(mode, 1.0, False) != kCFRunLoopRunTimedOut:
                     raise RuntimeError("HID run loop stopped")
     except (OSError, AttributeError, ValueError, ctypes.ArgumentError, RuntimeError) as exc:
         logging.warning("Physical idle monitoring unavailable: %s", exc)
-        if running:
-            raise SystemExit(1) from exc
     if stopping:
         raise SystemExit(1)
 
