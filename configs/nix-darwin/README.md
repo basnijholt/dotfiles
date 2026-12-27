@@ -59,8 +59,9 @@ After a self-reload, verify `/run/current-system` and the activation effects dir
 
 ## Physical-idle lock on the daily M5
 
-The daily M5 stays awake on the charger with the lid closed, even overnight, without a virtual display.
-With no external display, closing the lid keeps an unlocked session available to agents and turns off the built-in backlight on the first check, even during video playback.
+With no external display, the daily M5 stays awake on a charger or power bank with the lid closed, even overnight, without a virtual display.
+Closing the lid then keeps an unlocked session available to agents and turns off the built-in backlight on the first check, even during video playback.
+With an external display on AC, macOS alone decides about lid sleep, so disconnecting the display with the lid closed can put the Mac to sleep even on the charger.
 Opening the lid locks immediately only if the last closed-lid check was on the charger and saw an unlocked session and no external display, then restores the backlight behind the lock screen.
 Unplugging with the lid closed locks an unlocked session before restoring normal lid sleep, which lets the Mac sleep immediately.
 Stopping or updating the guard while an undocked Mac is closed on the charger locks it and restores normal lid sleep, so it sleeps until the lid is opened; open the lid before merging a change to the guard.
@@ -71,7 +72,7 @@ After ten idle minutes, the guard requests the native macOS lock on the first ph
 Opening while docked, unplugging with the lid open, and connecting or disconnecting an external display, keyboard, mouse, or Thunderbolt dock can also trigger the lock after ten idle minutes.
 The first observation of each device class establishes a baseline, so being already docked does not itself trigger a lock.
 Brief hardware changes can be missed between polls, and the first input or frame can get through before the lock.
-If the guard crashes, the brightness-up key brings the screen back and the first check after a restart reapplies the lid setting for the current power source.
+If the guard crashes, the brightness-up key brings the screen back, and its restart reapplies or clears the lid setting even if input monitoring no longer works.
 Clicks, movement, scrolling, and gestures on the built-in trackpad count as physical input, read through a listen-only event tap because the trackpad reports nothing to the HID manager.
 Pointer events that an agent or another program posts do not count, but a virtual pointing device can.
 Unreadable physical devices, virtual keyboards, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.

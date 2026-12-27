@@ -16,8 +16,8 @@ in
     default = null;
     description = ''
       Lock on resumed physical input or hardware changes after this many idle seconds, or null to disable this mode.
-      With a working pointer event tap, keep the Mac awake with the lid closed on AC and restore normal lid sleep on battery.
-      With no external display, hold off auto-lock and turn off the backlight immediately when the lid closes on AC.
+      With a working pointer event tap and no external display, keep the Mac awake with the lid closed on AC, hold off auto-lock, and turn off the backlight immediately.
+      Restore normal lid sleep on battery, and leave it to macOS with an external display on AC.
       With the lid open on AC and no external display, hold off auto-lock from halfway through the idle period and dim at the idle threshold if there is no Video Wake Lock.
       Lock immediately on lid open only if the previous closed-lid check was on AC and saw an unlocked session with no external display.
       Lock an unlocked session immediately when unplugged with the lid closed.
