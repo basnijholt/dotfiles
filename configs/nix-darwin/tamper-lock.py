@@ -477,6 +477,7 @@ class LidControl:
         ptr, uint, status = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
         self.dry_run = dry_run
         self.awake: bool | None = None  # What we last set, or None if unknown.
+        self.externals = 0
         get_service = bind(iokit, "IOServiceGetMatchingService", uint, uint, ptr)
         matching = bind(iokit, "IOServiceMatching", ptr, ctypes.c_char_p)(b"IOPMrootDomain")
         service = get_service(0, matching) if matching else 0
@@ -503,9 +504,11 @@ class LidControl:
     def on_ac(self) -> bool:
         return self.power_estimate() == kIOPSTimeRemainingUnlimited
 
-    def external_count(self) -> int | None:
+    def external_count(self) -> int:
         displays = online_displays(self.cg, builtin=False)
-        return None if displays is None else len(displays)
+        if displays is not None:  # A failed read keeps the last known count.
+            self.externals = len(displays)
+        return self.externals
 
     def set_awake(self, awake: bool) -> None:
         if self.dry_run:
@@ -608,8 +611,7 @@ class PhysicalIdle:
         if eligible and not stop and self.sample is None:
             self.sample = HardwareSample(now)
             self.sample.start()
-        # One failed display read keeps the hold; it still ends if it stays unconfirmed.
-        if stop or changed or self.was_locked or not self.lid or external not in (None, 1) or elapsed < sample_after:
+        if stop or changed or self.was_locked or external != 1 or elapsed < sample_after:
             if self.hold.probed:
                 if external not in (None, 1) and not stop and unlocked and elapsed >= self.seconds:
                     self.lock_for_hardware(now, "external display attached" if external else "external display detached")

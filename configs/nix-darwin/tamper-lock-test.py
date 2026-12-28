@@ -836,27 +836,31 @@ class PhysicalIdleTests(unittest.TestCase):
         self.assertNotIn(call("standby"), api.ddc.call_args_list)
         api.IOPMAssertionCreateWithName.assert_not_called()
 
-    def test_failed_display_read_keeps_the_dark_hold_and_still_wakes_on_touch(self):
+    def test_failed_display_reads_keep_the_last_count(self):
         api = self.dock_with_ddc()
         self.real_mock_lid(api)
         api.CGDisplayIsBuiltin.return_value = False
-        self.poll_docked()
-        api.ddc.assert_any_call("standby")
         online = api.CGGetOnlineDisplayList.side_effect
-        api.CGGetOnlineDisplayList.side_effect = None
+        self.poll_at(1000)
         api.CGGetOnlineDisplayList.return_value = -1
-        self.poll_at(1602)
+        api.CGGetOnlineDisplayList.side_effect = None
+        self.poll_at(1001)
+        api.CFBooleanGetValue.return_value = False
+        self.poll_at(1002)  # Still docked, so opening the lid does not lock right away.
+        self.lock.assert_not_called()
+        api.CFBooleanGetValue.return_value = True
         api.CGGetOnlineDisplayList.side_effect = online
-        self.poll_at(1603)
+        self.poll_docked()
+        api.CGGetOnlineDisplayList.side_effect = None
+        self.poll_at(1602)
         api.IOPMAssertionRelease.assert_not_called()
         self.lock.assert_not_called()
         self.assertEqual(api.ddc.call_args, call("standby"))
         self.assertEqual(api.IOConnectCallScalarMethod.call_args.args[2][0], 1)
-        api.CGGetOnlineDisplayList.side_effect = None
-        self.input_at(1604)
-        self.poll_at(1604, locked=True)
-        order = [c for c in api.mock_calls if c in (call.lock_screen(), call.ddc("wake"))]
-        self.assertEqual(order, [call.lock_screen(), call.ddc("wake")])
+        self.poll_at(1613)  # Hardware samples stopped confirming the dock too.
+        self.poll_at(1614)
+        api.IOPMAssertionRelease.assert_called_once()
+        self.assertEqual(api.ddc.call_args, call("wake"))
 
     def test_docked_brightness_restores_when_builtin_comes_back_online(self):
         api = self.dock_with_ddc()
