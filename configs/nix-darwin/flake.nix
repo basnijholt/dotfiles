@@ -147,6 +147,24 @@
             }
           ];
         };
+        # Headless Mac Studio, set up and recovered through a network KVM
+        "basnijholt-mac-studio" = mkDarwin {
+          privacyApps = false;
+          primaryUser = "basnijholt";
+          extraModules = [
+            ./headless-dev.nix
+            {
+              # Keep the LocalHostName stable for darwin-rebuild's flake lookup.
+              networking.hostName = "basnijholt-mac-studio";
+              networking.computerName = "basnijholt-mac-studio";
+              # "Start up when power is connected: Always", so a smart plug can turn it
+              # on again after a shutdown. Needs macOS 26.5+; nix-darwin has no option.
+              system.activationScripts.postActivation.text = ''
+                pmset -a autorestartatconnect 1 || echo "autorestartatconnect: not set, needs macOS 26.5+" >&2
+              '';
+            }
+          ];
+        };
         # Marcella's M5 MacBook Air
         "marcellas-macbook-air" = mkDarwin {
           privacyApps = true;
