@@ -1,7 +1,9 @@
+{ lib, ... }:
 {
   imports = [ ./always-on.nix ];
 
-  local.tamperLock.enable = true;
+  local.tamperLock.physicalIdle = true;
+  system.activationScripts.power.text = lib.mkAfter "pmset -b sleep 1\n";
   services.macos-hotkey-app-switcher.enable = true;
 
   homebrew.casks = [

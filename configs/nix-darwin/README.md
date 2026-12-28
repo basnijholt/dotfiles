@@ -24,7 +24,7 @@ nixswitch
 
 ## Comin (all Macs)
 
-Comin automatically applies Bas-signed commits on `main` on all six profiles.
+Comin automatically applies Bas-signed commits on `main` on all five profiles.
 Before enabling automatic deployment, verify that the current remote `main` tip is signed by Bas and already contains the install-only Homebrew policy.
 Comin builds the selected remote tip, not the bootstrap revision, so an older signed tip can still deploy a generation with `--force-cleanup --zap` after a newer local switch.
 Do not use a local pre-merge branch or accept a pending manual confirmation to enable automatic mode.
@@ -37,7 +37,6 @@ sudo darwin-rebuild switch --flake 'github:basnijholt/dotfiles/<reviewed-main-ti
 
 If `darwin-rebuild` is not installed yet, use `sudo nix run nix-darwin -- switch --flake` with the same flake reference.
 The bootstrap switch itself bypasses Comin's signature verification.
-For away mode, use `basnijholt-macbook-pro-m5-headless` explicitly; the physical hostname remains `basnijholt-macbook-pro-m5`.
 Preserve any local edits when reconciling the live checkout with a reviewed revision.
 Before switching to the daily personal M5 profile, verify that the guard's exact Python path still matches the existing Input Monitoring grant.
 The pinned upstream v0.15.0 source still reports v0.14.0 in `comin --version`.
@@ -48,7 +47,7 @@ To bootstrap the preference, run the switch manually from Terminal (Aqua) or SSH
 Homebrew activation on every profile, including manual `nixswitch`, uses `brew bundle --no-upgrade` to install missing entries and skip routine upgrades, with auto-update and cleanup disabled.
 New installs can still require dependency updates or interactive preparation.
 Run Homebrew maintenance separately, and avoid Bundle cleanup because some installed tools are intentionally unmanaged.
-Both personal M5 profiles declare Stats and Back to Bug.
+The personal M5 declares Stats and Back to Bug.
 
 Run `comin status`, check `sudo tail -n 100 /var/log/comin.log`, and query `curl -fsS http://127.0.0.1:4243/metrics`.
 If you need to approve a generation on an installation still in manual mode, match the UUID listed as needing confirmation for deployment in `comin confirmation show` to the Builder's generation UUID in `comin status`, then review the corresponding commit and its Homebrew impact.
@@ -57,58 +56,27 @@ The [self-reload patch](https://github.com/nlewo/comin/pull/231) lets activation
 The [generation preemption backport](https://github.com/nlewo/comin/pull/271) keeps the newest generation in the store while it waits for evaluation.
 After a self-reload, verify `/run/current-system` and the activation effects directly.
 
-## Physical-idle lock on the daily M5
+## Lid guard (M1 Air, M2 Pro and personal M5)
 
-With no external display, the daily M5 stays awake on a charger or power bank with the lid closed, even overnight.
-Closing the lid then keeps an unlocked session available to agents and turns off the built-in backlight on the first check, even during video playback.
-Disconnecting an external display with the lid closed can still put the Mac to sleep on the charger, because macOS then restores normal lid sleep itself.
-Opening the lid locks immediately only if the last closed-lid check was on the charger and saw an unlocked session and no external display, then restores the backlight behind the lock screen.
-Unplugging with the lid closed locks an unlocked session before restoring normal lid sleep, which lets the Mac sleep immediately.
-Stopping or updating the guard while an undocked Mac is closed on the charger locks it and restores normal lid sleep, so it sleeps until the lid is opened; open the lid before merging a change to the guard.
+When the Mac is plugged in with the lid closed and no external display, it stays awake and keeps the built-in backlight off without locking the session.
+If power drops, the guard keeps the Mac awake and dark for two minutes; reconnecting the charger cancels the countdown.
+At two minutes it locks if needed and lets the Mac sleep, and opening the lid during the countdown or on AC locks right away if the session was left unlocked.
+A closed Mac that loses its external display or dock power locks and can sleep immediately.
+Restarting the guard on AC leaves the lid setting alone, but stopping on battery locks a closed session and lets it sleep even during the two-minute wait.
 
-With the lid open on AC and no external display, the guard holds off macOS auto-lock after five minutes without physical input and turns off the built-in backlight after ten minutes once a check confirms that no app reports a `Video Wake Lock`.
-The open-lid hold ends on physical input or a session lock, or after more than ten seconds without confirming that the lid is open, AC is connected, and no external display is attached.
-On AC with exactly one external display that answers DDC/CI and reports input `0x19` (the Dell's Thunderbolt input), the guard also holds off auto-lock after five minutes, with the lid open or closed.
-At ten idle minutes, if no app reports a `Video Wake Lock`, the Dell enters standby without disconnecting its display or USB hub, and the built-in backlight turns off if the lid is open.
-If the display does not qualify, macOS auto-lock remains in charge while docked.
-After ten idle minutes, the guard requests the native macOS lock on the first physical input it observes, before restoring brightness.
-Opening while docked, unplugging with the lid open, and connecting or disconnecting an external display, keyboard, mouse, or Thunderbolt dock can also trigger the lock after ten idle minutes.
-The first observation of each device class establishes a baseline, so being already docked does not itself trigger a lock.
-Brief hardware changes can be missed between polls, and the first input or frame can get through before the lock.
-If the guard crashes, the brightness-up key brings the screen back, and its restart reapplies or clears the lid setting even if input monitoring no longer works.
-Before putting the Dell in standby, the guard records that a wake is owed.
-When the hold ends or the guard restarts, it requests a DDC/CI wake only if that marker exists and clears it after all attached DDC displays report that they are on.
-If the session has not locked since the standby request, the guard locks it before that wake, including when standby fails or the guard stops, updates, or restarts, so agents lose control until someone unlocks it.
-Wake retries pause when the display cable is disconnected and resume on reconnect, even if its registry ID changed.
-On shutdown the guard exits without waiting for the wake worker, which can retry for up to twenty seconds.
-Clicks, movement, scrolling, and gestures on the built-in trackpad count as physical input, read through a listen-only event tap because the trackpad reports nothing to the HID manager.
-Pointer events that an agent or another program posts do not count, but a virtual pointing device can.
-Unreadable physical devices, virtual keyboards, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.
-If the event tap cannot open, the guard logs one warning and leaves lid sleep and auto-lock to macOS, while keyboard, external mouse, and hardware locking still work after the idle period.
-If either the lid control or display hold fails, the other can still work.
-If the HID manager cannot open, the guard logs one warning and the normal macOS auto-lock stays in effect.
+With Input Monitoring, the guard can delay macOS auto-lock after five idle minutes and darken the built-in panel at ten minutes if there is no video playback wake lock.
+On AC it can do the same with a supported Dell display on Thunderbolt input `0x19`, putting that display in standby without disconnecting it.
+After ten idle minutes physical input or a hardware change requests a lock, and the guard locks before waking a dark Dell unless the session has already locked.
+The first input or frame can get through, and polling can miss brief hardware changes.
+Without Input Monitoring or a working pointer tap, lid control still works, but macOS handles auto-lock while open or docked.
+After a reboot, someone must open the lid and log in locally because of FileVault.
+If the built-in screen stays dark after a crash, press the brightness-up key.
 
-If the physical-idle lock is unavailable, check `~/Library/Logs/tamper-lock.log`.
-If the warning mentions Input Monitoring, grant it to the exact Nix Python executable named in the log, not to Bash or another shell.
-The grant applies to all scripts run by that interpreter, not just the guard.
-Only the daily guard uses the `nixpkgs-physical-idle-python` input, so updates to the main `nixpkgs` input do not change its interpreter path.
-When intentionally updating that pin, change both its URL revision and lock entry, then recheck that the exact executable in `ProgramArguments[0]` has Input Monitoring before deploying.
-After fixing access, restart the LaunchAgent because it does not retry after a clean exit.
+Warnings go to `~/Library/Logs/tamper-lock.log`.
+If the personal M5 loses Input Monitoring, grant it to the exact Nix Python executable named in the log and restart the LaunchAgent.
+The `nixpkgs-physical-idle-python` input keeps that executable stable across normal nixpkgs updates.
 
-There is no automatic display handoff or physical disconnect on the daily M5.
-
-## Headless display (M1, M2 and personal M5 headless profile)
-
-Remote agents use the built-in screen while the Mac stays awake with the lid closed.
-When no external display is attached, the guard turns off the built-in backlight while the lid is closed.
-When the lid is open and the backlight is off, the guard requests a lock before restoring brightness unless the session is already locked.
-After a restart, someone must open the lid and log in locally because of FileVault.
-
-On the personal M5, select the headless profile with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.
-To return to the daily profile, open the lid and check that the built-in screen is lit before running `nixswitch`.
-If the built-in screen stays dark after a profile switch, logout or restart, press the brightness-up key.
-
-### Dedicated headless Homebrew setup
+## Dedicated headless Homebrew setup
 
 The M1 and M2 share a lean Homebrew cask list in [`headless-dev.nix`](headless-dev.nix).
 The M2 also declares the MindRoom Chat cask.
