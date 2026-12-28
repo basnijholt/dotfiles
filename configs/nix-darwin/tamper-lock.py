@@ -47,8 +47,6 @@ class HardwareState:
     external_displays: frozenset[int] | None = field(default=None, repr=False)
     external_inputs: frozenset[int] | None = field(default=None, repr=False)
     thunderbolt_docks: frozenset[int] | None = field(default=None, repr=False)
-    # An attachment or detachment reason waiting for a readable screen lock state.
-    pending_attachment: str | None = field(default=None, repr=False)
 
 
 def read_ioreg(*args, timeout=5):
@@ -145,11 +143,11 @@ def read_hardware_state() -> HardwareState:
 
 
 def evaluate_transition(prev: HardwareState | None, curr: HardwareState) -> tuple[HardwareState, str | None]:
+    """Compare usable samples from an unlocked session."""
     state = curr if prev is None else replace(
         prev, **{key: value for key, value in vars(curr).items() if value is not None},
     )
-    attachment_reason = state.pending_attachment
-    detachment_reason = None
+    attachment_reason = detachment_reason = None
     for key, label in ATTACHMENT_LABELS.items():
         before = getattr(prev, key, None)
         after = getattr(curr, key)
@@ -159,20 +157,13 @@ def evaluate_transition(prev: HardwareState | None, curr: HardwareState) -> tupl
             attachment_reason = attachment_reason or f"{label} attached"
         elif before - after:
             detachment_reason = detachment_reason or f"{label} detached"
-    # Prefer additions to detachments in the same sample.
-    attachment_reason = attachment_reason or detachment_reason
-    # Remember changes across an unknown console state until we can decide whether to lock.
-    state = replace(state, pending_attachment=attachment_reason if curr.screen_locked is None else None)
-    # Remember hardware changes while locked, but don't act on them when the user unlocks.
-    if curr.screen_locked is not False:
-        return state, None
     if prev is not None:
         if prev.lid_closed is True and curr.lid_closed is False:
             return state, "lid opened"
         # Lid control owns closed-lid AC loss; the hardware sweep can see it before powerd.
         if state.lid_closed is False and prev.ac_connected is True and curr.ac_connected is False:
             return state, "AC power disconnected"
-    return state, attachment_reason
+    return state, attachment_reason or detachment_reason  # Prefer additions in the same sample.
 
 
 def lock_screen() -> None:
@@ -359,8 +350,8 @@ class DisplayHold:
         else:
             brightness = ctypes.c_float()
             self.checked_call(self.get_brightness, display_id, ctypes.byref(brightness))
+            self.dimmed = brightness.value or 0.5
             if brightness.value:
-                self.dimmed = brightness.value
                 self.checked_call(self.set_brightness, display_id, 0.0)
 
     def poll(self, now: float, *, confirmed: bool, dim_due: bool, closed: bool = False) -> None:
@@ -606,7 +597,7 @@ class PhysicalIdle:
                 self.hold.poll(now, confirmed=bool(confirmed), dim_due=elapsed >= PHYSICAL_IDLE_SECONDS, closed=closed is True)
 
     def poll_lid(self, lid: LidControl, now: float, *, closed: bool | None, docked: bool) -> bool:
-        """Follow the lid and power, returning True to skip the regular idle checks."""
+        """Follow the lid and power, returning True if this poll locked the session."""
         unlocked = not self.was_locked  # Keeps the last known state if the console is unreadable.
         on_ac = lid.on_ac()
         opening = closed is False and self.closed_unattended
@@ -626,14 +617,12 @@ class PhysicalIdle:
             return self.allow_lid_sleep(lid, "AC power disconnected", closed=closed) or opening
         if closed is not None:
             self.closed_unattended = closed and unlocked and not docked
-        if self.closed_unattended and not self.hold.probed:
+        if (self.closed_unattended or (closed and not docked)) and not self.hold.probed:
             self.hold.poll(now, confirmed=grace or closed is True, dim_due=True, closed=True)
         elif closed and not self.hold.probed:
             self.hold.release()
         lid.set_awake(True)  # Repeat every poll, because powerd shares this setting and clears it on wake.
-        if grace:
-            self.invalidate_hardware()  # Do not act on a sweep that saw the temporary AC loss.
-        return opening or grace
+        return opening
 
     def take_usable_sample(self, now: float) -> HardwareState | None:
         if self.sample is None or self.sample.is_alive():

@@ -58,10 +58,11 @@ After a self-reload, verify `/run/current-system` and the activation effects dir
 
 ## Lid guard (M1 Air, M2 Pro and personal M5)
 
-When the Mac is plugged in with the lid closed and no external display, the guard keeps it awake and turns off the backlight if the session is unlocked.
-If power drops, the guard waits two minutes before allowing lid sleep and keeps any unlocked session awake and dark; reconnecting the charger cancels the countdown.
+When the Mac is plugged in with the lid closed and no external display, the guard keeps it awake and turns off the backlight, even if the session is locked.
+If power drops, the guard keeps the Mac awake and dark for two minutes before allowing lid sleep; reconnecting the charger cancels the countdown.
 At two minutes it locks if needed and lets the Mac sleep, and opening the lid during the countdown or on AC locks right away if the session was left unlocked.
-A closed Mac that loses power while still docked locks and can sleep immediately, but losing just the display on AC does not enable lid sleep.
+A closed Mac that loses power while still docked locks and can sleep immediately.
+Disconnecting an external display with the lid closed can still put the Mac to sleep on the charger because macOS restores normal lid sleep itself.
 Stopping the guard on AC leaves the lid setting alone, but stopping on battery locks a closed session if needed and lets it sleep even during the two-minute wait.
 The M1 and M2 still stay on with the lid open on AC, with display sleep and the screensaver disabled.
 
@@ -71,7 +72,7 @@ After ten idle minutes physical input or a hardware change requests a lock, and 
 The first input or frame can get through, and polling can miss brief hardware changes.
 Without Input Monitoring or a working pointer tap, lid control still works without holding off macOS auto-lock while open or docked.
 After a reboot, someone must open the lid and log in locally because of FileVault.
-If the built-in screen stays dark after a crash, press the brightness-up key.
+If the guard is down, the brightness-up key restores a dark screen.
 
 Warnings go to `~/Library/Logs/tamper-lock.log`.
 If the personal M5 loses Input Monitoring, grant it to the exact Nix Python executable named in the log and restart the LaunchAgent.

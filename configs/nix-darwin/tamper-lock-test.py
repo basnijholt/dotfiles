@@ -140,15 +140,6 @@ class TransitionTests(unittest.TestCase):
             with self.subTest(prev=prev, curr=curr):
                 self.assertEqual(tamper_lock.evaluate_transition(prev, curr), (curr, reason))
 
-    def test_changes_while_locked_or_lock_status_unknown(self):
-        for screen_locked in (True, None):
-            with self.subTest(screen_locked=screen_locked):
-                curr = replace(self.changed, screen_locked=screen_locked)
-                tracked, reason = tamper_lock.evaluate_transition(self.ready, curr)
-                self.assertIsNone(reason)
-                self.assertEqual(tracked, replace(self.changed, screen_locked=screen_locked is True))
-                self.assertEqual(tamper_lock.evaluate_transition(tracked, self.changed), (self.changed, None))
-
     def test_transient_missing_fields(self):
         for prev in (self.ready, self.changed):
             curr = replace(prev, lid_closed=None, ac_connected=None)
@@ -251,25 +242,6 @@ class AttachmentTests(unittest.TestCase):
                 self.assertEqual((tracked, reason), (attached, None))
                 self.assertEqual(self.evaluate(tracked, detached), (detached, "external display detached"))
 
-    def test_hardware_changes_defer_for_unknown_console_and_clear_on_lock(self):
-        present = [self.display]
-        for before, after, action in (([], present, "attached"), (present, [], "detached")):
-            with self.subTest(action=action):
-                initial = self.sample(DCPAVServiceProxy=before)
-                changed = self.sample(DCPAVServiceProxy=after)
-                unknown = replace(changed, screen_locked=None)
-                tracked, reason = self.evaluate(initial, unknown)
-                self.assertIsNone(reason)
-
-                locked = replace(changed, screen_locked=True)
-                for prev in (initial, tracked):
-                    self.assertEqual(self.evaluate(prev, locked), (locked, None))
-                self.assertEqual(self.evaluate(locked, unknown), (locked, None))
-                self.assertEqual(self.evaluate(locked, changed), (changed, None))
-
-                tracked, reason = self.evaluate(tracked, replace(initial, screen_locked=None))
-                self.assertIsNone(reason)
-                self.assertEqual(self.evaluate(tracked, initial), (initial, f"external display {action}"))
 
 class PhysicalIdleTests(unittest.TestCase):
     docked = tamper_lock.HardwareState(False, True, True, external_displays=frozenset({101}))
@@ -840,12 +812,52 @@ class PhysicalIdleTests(unittest.TestCase):
         self.poll_at(1601, replace(self.undocked, ac_connected=False))  # Only the sweep sees the loss.
         self.lock.assert_not_called()
         api.IOPSGetTimeRemainingEstimate.return_value = 60.0
-        self.poll_at(1602)
+        self.poll_at(1602, self.undocked)  # The next sweep sees AC back while powerd still reports battery.
+        self.assertEqual(self.idle.hardware, self.undocked)
         api.IOPSGetTimeRemainingEstimate.return_value = -2.0
         self.poll_at(1603)
         self.lock.assert_not_called()
         api.IOPMAssertionRelease.assert_not_called()
         self.assertTrue(self.idle.lid.awake)
+
+    def test_keyboard_attachment_during_battery_grace_locks_after_idle(self):
+        api = self.hold_apis().return_value
+        self.real_mock_lid(api)
+        powered = replace(self.undocked, external_inputs=frozenset())
+        battery = replace(powered, ac_connected=False)
+        self.poll_at(1599)
+        self.poll_at(1600, powered)
+        api.IOPSGetTimeRemainingEstimate.return_value = 60.0
+        self.poll_at(1601, battery)
+        self.lock.assert_not_called()
+        with self.assertLogs(level="INFO") as log:
+            self.poll_at(1602, replace(battery, external_inputs=frozenset({102})))
+        self.assertIn("INFO:root:Locking: external keyboard or mouse attached", log.output)
+        self.lock.assert_called_once_with()
+        api.IOPMAssertionRelease.assert_not_called()
+        self.assertTrue(self.idle.lid.awake)
+
+    def test_open_restores_locked_or_already_dark_panel(self):
+        api = self.hold_apis().return_value
+        for locked, dark in ((True, False), (True, True), (False, True)):
+            with self.subTest(locked=locked, already_dark=dark):
+                api.reset_mock()
+                self.lock.reset_mock()
+                self.idle = tamper_lock.PhysicalIdle(dry_run=False)
+                self.real_mock_lid(api)
+                if dark:
+                    api.DisplayServicesGetBrightness.side_effect = None  # Leave the zero-initialized output alone.
+                    api.DisplayServicesGetBrightness.return_value = 0
+                self.poll_at(1000, locked=locked)
+                api.IOPMAssertionCreateWithName.assert_called_once()
+                expected = [] if dark else [call(8, 0.0)]
+                self.assertEqual(api.DisplayServicesSetBrightness.call_args_list, expected)
+                api.CFBooleanGetValue.return_value = False
+                self.poll_at(1001, locked=locked)
+                self.poll_at(1002, locked=True)
+                self.assertEqual(api.DisplayServicesSetBrightness.call_args_list, expected + [call(8, 0.5 if dark else 0.625)])
+                api.IOPMAssertionRelease.assert_called_once_with(42)
+                self.assertEqual(self.lock.call_count, int(not locked))
 
     def test_closed_undocked_battery_grace(self):
         api = self.hold_apis().return_value
@@ -861,8 +873,8 @@ class PhysicalIdleTests(unittest.TestCase):
                 self.real_mock_lid(api)
 
                 def set_awake(_connection, _method, args, *_):
-                    if not args[0] and not locked:
-                        self.lock.assert_called_once_with()
+                    if not args[0]:
+                        self.assertEqual(self.lock.call_count, int(not locked))
                         if ending != "open":
                             api.IOPMAssertionRelease.assert_called_once_with(42)
                     return 0
@@ -876,8 +888,8 @@ class PhysicalIdleTests(unittest.TestCase):
                 self.poll_at(1720, locked=locked)
                 self.lock.assert_not_called()
                 api.IOPMAssertionRelease.assert_not_called()
-                self.assertEqual(api.DisplayServicesSetBrightness.call_args_list, [] if locked else [dim])
-                self.assertEqual(api.IOPMAssertionCreateWithName.call_count, int(not locked))
+                api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
+                api.IOPMAssertionCreateWithName.assert_called_once()
                 self.assertTrue(self.idle.lid.awake)
                 if ending == "reconnect":
                     api.IOPSGetTimeRemainingEstimate.return_value = -2.0
@@ -897,7 +909,7 @@ class PhysicalIdleTests(unittest.TestCase):
                     self.poll_at(1721, locked=locked)
                 self.assertFalse(self.idle.lid.awake)
                 self.assertEqual([c for c in api.mock_calls if c in (lock, dim, restore, release)],
-                                 [] if locked else [dim, lock, restore, release])
+                                 [dim, *([] if locked else [lock]), restore, release])
 
     def test_closed_docked_power_loss_allows_sleep_but_display_loss_on_ac_does_not(self):
         api = self.hold_apis().return_value
