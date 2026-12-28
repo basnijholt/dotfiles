@@ -84,6 +84,7 @@ The `nixpkgs-physical-idle-python` input keeps that executable stable across nor
 
 The M1, M2 and Mac Studio share a lean Homebrew cask list in [`headless-dev.nix`](headless-dev.nix).
 The M2 also declares the MindRoom Chat cask.
+The Mac Studio also imports the full [`homebrew.nix`](homebrew.nix) list.
 
 ## Headless Mac Studio
 
@@ -91,6 +92,7 @@ No monitor is needed: a network KVM on HDMI and USB covers the screen, keyboard 
 
 1. Through the KVM, finish Setup Assistant with the account name `basnijholt` and turn on Remote Login in System Settings > General > Sharing.
 2. Over SSH, install Homebrew and Nix as above, then do the first switch with the `basnijholt-mac-studio` profile.
+   Follow [Installation for me](../../README.md#installation-for-me-basnijholt) for the shell setup, uv tools and AI CLIs, and install Xcode from the App Store.
 3. Through the KVM, sign in to Tailscale, turn on Screen Sharing, and grant Input Monitoring to the Python executable named in `~/Library/Logs/tamper-lock.log`.
    Then restart the guard with `launchctl kickstart -k gui/$(id -u)/org.nixos.tamper-lock`.
 

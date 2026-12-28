@@ -149,11 +149,15 @@
         };
         # Headless Mac Studio, set up and recovered through a network KVM
         "basnijholt-mac-studio" = mkDarwin {
-          privacyApps = false;
+          privacyApps = true;
           primaryUser = "basnijholt";
           extraModules = [
             ./headless-dev.nix
+            # The full tool list, which the M2 also has installed
+            ./homebrew.nix
             {
+              # headless-dev.nix already declares these
+              local.skipCasks = [ "1password" "brave-browser" "google-chrome" "iterm2" "tailscale-app" ];
               # Keep the LocalHostName stable for darwin-rebuild's flake lookup.
               networking.hostName = "basnijholt-mac-studio";
               networking.computerName = "basnijholt-mac-studio";
