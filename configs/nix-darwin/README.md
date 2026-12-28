@@ -24,7 +24,7 @@ nixswitch
 
 ## Comin (all Macs)
 
-Comin automatically applies Bas-signed commits on `main` on all five profiles.
+Comin automatically applies Bas-signed commits on `main` on all six profiles.
 Before enabling automatic deployment, verify that the current remote `main` tip is signed by Bas and already contains the install-only Homebrew policy.
 Comin builds the selected remote tip, not the bootstrap revision, so an older signed tip can still deploy a generation with `--force-cleanup --zap` after a newer local switch.
 Do not use a local pre-merge branch or accept a pending manual confirmation to enable automatic mode.
@@ -56,7 +56,7 @@ The [self-reload patch](https://github.com/nlewo/comin/pull/231) lets activation
 The [generation preemption backport](https://github.com/nlewo/comin/pull/271) keeps the newest generation in the store while it waits for evaluation.
 After a self-reload, verify `/run/current-system` and the activation effects directly.
 
-## Lid guard (M1 Air, M2 Pro and personal M5)
+## Lid guard (M1 Air, M2 Pro, personal M5 and Mac Studio)
 
 When the Mac is plugged in with the lid closed and no external display, the guard keeps it awake and turns off the backlight, even if the session is locked.
 If power drops, the guard keeps the Mac awake and dark for two minutes before allowing lid sleep; reconnecting the charger cancels the countdown.
@@ -73,6 +73,7 @@ Connecting or disconnecting a Bluetooth keyboard or mouse does not count, but us
 The first input or frame can get through, and polling can miss brief hardware changes.
 Without Input Monitoring or a working pointer tap, lid control still works without holding off macOS auto-lock while open or docked.
 After a reboot, someone must open the lid and log in locally because of FileVault.
+The Mac Studio has no lid or battery, so there the guard only locks on physical input after ten idle minutes and on hardware changes.
 If the guard is down, the brightness-up key restores a dark screen.
 
 Warnings go to `~/Library/Logs/tamper-lock.log`.
@@ -81,8 +82,26 @@ The `nixpkgs-physical-idle-python` input keeps that executable stable across nor
 
 ## Dedicated headless Homebrew setup
 
-The M1 and M2 share a lean Homebrew cask list in [`headless-dev.nix`](headless-dev.nix).
+The M1, M2 and Mac Studio share a lean Homebrew cask list in [`headless-dev.nix`](headless-dev.nix).
 The M2 also declares the MindRoom Chat cask.
+The Mac Studio also imports the full [`homebrew.nix`](homebrew.nix) list.
+
+## Headless Mac Studio
+
+No monitor is needed: a network KVM on HDMI and USB covers the screen, keyboard and mouse.
+
+1. Through the KVM, finish Setup Assistant with the account name `basnijholt` and turn on Remote Login in System Settings > General > Sharing.
+2. Over SSH, install Homebrew and Nix as above, then do the first switch with the `basnijholt-mac-studio` profile.
+   Follow [Installation for me](../../README.md#installation-for-me-basnijholt) for the shell setup, uv tools and AI CLIs, and install Xcode from the App Store.
+3. Through the KVM, sign in to Tailscale, turn on Screen Sharing, and grant Input Monitoring to the Python executable named in `~/Library/Logs/tamper-lock.log`.
+   Then restart the guard with `launchctl kickstart -k gui/$(id -u)/org.nixos.tamper-lock`.
+
+With FileVault on, type the password on the KVM after a reboot, which also logs in and starts Tailscale.
+Unlocking with `ssh` from the LAN works too, but it does not log in to the desktop, so Tailscale stays down until someone logs in through the KVM or Screen Sharing.
+
+The profile makes the Mac start up whenever power is connected (macOS 26.5+), so it can be turned on remotely with a smart plug after a shutdown.
+Before relying on it, check that `pmset -g | grep autorestartatconnect` prints 1.
+Wait at least 30 seconds between cutting and restoring power.
 
 ## M2 iMessage bridge
 
