@@ -861,6 +861,23 @@ class PhysicalIdleTests(unittest.TestCase):
         api.IOPMAssertionRelease.assert_called_once_with(42)
         self.lock.assert_not_called()
 
+    def test_probe_finishing_on_battery_does_not_qualify_the_display(self):
+        api = self.open_dock()
+        opened = replace(self.docked, lid_closed=False)
+        api.ddc_result.side_effect = lambda op: None
+        for now in (1000, 1001, 1300):
+            self.poll_at(now)
+        for now in (1301, 1302):
+            self.poll_at(now, opened)
+        api.ddc.assert_called_once_with("probe")
+        self.idle.lid.on_ac.return_value = False
+        self.poll_at(1303, replace(opened, ac_connected=False))
+        api.ddc_result.side_effect = lambda op: 0
+        for now in (1304, 1600, 1601, 1602):
+            self.poll_at(now, replace(opened, ac_connected=False))
+        api.IOPMAssertionCreateWithName.assert_not_called()
+        self.lock.assert_not_called()
+
     def open_dock(self):
         api = self.dock_with_ddc()
         self.idle.lid.closed.return_value = False

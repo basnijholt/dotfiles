@@ -465,7 +465,7 @@ class DisplayHold:
             if result is None:
                 return
             self.ddc_job = None
-            if result:
+            if result and op != "wake":  # A wake can fail on every poll while no display answers.
                 logging.warning("External display %s failed (exit status %d)", op, result)
             if (op == "probe" and self.probed is False) or (op == "standby" and result and self.probed):
                 self.release()
@@ -555,7 +555,7 @@ class PhysicalIdle:
             self.lock_for_hardware(time.monotonic(), reason)
         if closed is not False or self.hold.probed:
             self.hold.release()  # No later poll is guaranteed before the Mac sleeps.
-            self.hold.probed = None
+        self.hold.probed = None  # Also discards a probe that is still running.
         if lid.awake is not False:
             lid.set_awake(False)
         return locking
