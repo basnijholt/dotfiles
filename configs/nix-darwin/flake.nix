@@ -41,7 +41,9 @@
             ./worktree-venv-cleanup.nix
             macos-hotkey-app-switcher.darwinModules.default
             ./charge-limit.nix
-            ./tamper-lock.nix
+            (import ./tamper-lock.nix {
+              physicalIdlePython = nixpkgs-physical-idle-python.legacyPackages.aarch64-darwin.python3;
+            })
             {
               options = {
                 privacyApps = nixpkgs.lib.mkOption {
@@ -55,19 +57,6 @@
           ]
           ++ extraModules;
         };
-      m5Common = [
-        ./homebrew.nix
-        ./ollama.nix
-        {
-          networking.hostName = "basnijholt-macbook-pro-m5";
-          networking.computerName = "basnijholt-macbook-pro-m5";
-          homebrew.casks = [ "stats" ];
-          homebrew.extraConfig = ''
-            cask "basnijholt/tap/back-to-bug", trusted: true # Rolling screen recorder
-          '';
-          services.macos-hotkey-app-switcher.enable = true;
-        }
-      ];
     in
     {
       darwinConfigurations = {
@@ -75,30 +64,22 @@
         "basnijholt-macbook-pro-m5" = mkDarwin {
           privacyApps = true;
           primaryUser = "basnijholt";
-          extraModules = m5Common ++ [
+          extraModules = [
+            ./homebrew.nix
+            ./ollama.nix
             {
-              local.tamperLock.physicalIdleSeconds = 600;
-              local.tamperLock.physicalIdlePython = nixpkgs-physical-idle-python.legacyPackages.aarch64-darwin.python3;
-              # Restore normal sleep and Tailscale settings after away mode.
+              networking.hostName = "basnijholt-macbook-pro-m5";
+              networking.computerName = "basnijholt-macbook-pro-m5";
+              homebrew.casks = [ "stats" ];
+              homebrew.extraConfig = ''
+                cask "basnijholt/tap/back-to-bug", trusted: true # Rolling screen recorder
+              '';
+              services.macos-hotkey-app-switcher.enable = true;
+              local.tamperLock.physicalIdle = true;
               power.sleep.display = 10;
+              # Clear persistent settings if the old away profile ran on this Mac.
               power.restartAfterFreeze = false;
-              system.activationScripts.power.text = nixpkgs.lib.mkAfter "pmset -a disablesleep 0\n";
               system.defaults.CustomUserPreferences."io.tailscale.ipn.macsys"."AlwaysOn.Enabled" = false;
-            }
-          ];
-        };
-        # Enter: sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless
-        # Return: nixswitch (LocalHostName stays basnijholt-macbook-pro-m5).
-        "basnijholt-macbook-pro-m5-headless" = mkDarwin {
-          privacyApps = true;
-          primaryUser = "basnijholt";
-          extraModules = m5Common ++ [
-            ./always-on.nix
-            {
-              services.comin.hostname = "basnijholt-macbook-pro-m5-headless";
-              local.tamperLock.enable = true;
-              # Don't leave this portable Mac capped at 80% after returning to laptop mode.
-              local.chargeLimit = nixpkgs.lib.mkForce null;
             }
           ];
         };
@@ -116,6 +97,11 @@
               # locks. The Mac itself stays awake and reachable over SSH. Wake the
               # display with `caffeinate -u -t 1` before taking a screenshot over SSH.
               power.sleep.display = nixpkgs.lib.mkForce 10;
+              system.activationScripts.postActivation.text = ''
+                # power.sleep.computer only covers idle sleep; closing the lid still sleeps without this.
+                # This is global, so on battery it also stays up and rides out short power cuts.
+                pmset -a disablesleep 1
+              '';
               homebrew.casks = [ "betterdisplay" ];
               # BetterDisplay gives Screen Sharing a display with the lid closed.
               # It starts after login, and its first launch needs Gatekeeper approval.

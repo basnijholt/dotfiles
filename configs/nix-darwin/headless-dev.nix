@@ -1,7 +1,8 @@
 {
   imports = [ ./always-on.nix ];
 
-  local.tamperLock.enable = true;
+  local.tamperLock.physicalIdle = true;
+  local.screensaverIdleTime = 0;
   services.macos-hotkey-app-switcher.enable = true;
 
   homebrew.casks = [

@@ -25,12 +25,6 @@
   # macOS updates by hand instead.
   system.defaults.SoftwareUpdate.AutomaticallyInstallMacOSUpdates = false;
 
-  system.activationScripts.postActivation.text = ''
-    # power.sleep.computer only covers idle sleep; closing the lid still sleeps without this.
-    # This is global, so on battery it also stays up and rides out short power cuts.
-    pmset -a disablesleep 1
-  '';
-
   # Not declarative: Screen Sharing has to be switched on once in System
   # Settings > General > Sharing. Starting it with launchctl opens port 5900,
   # but macOS then rejects clients with "Screen Sharing is not permitted".
