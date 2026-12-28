@@ -778,16 +778,29 @@ class PhysicalIdleTests(unittest.TestCase):
         self.lock.assert_called_once()
         api.ddc.assert_called_with("wake")
 
-    def test_unconfirmed_standby_locks_before_lighting_either_panel(self):
+    def test_session_locks_before_either_panel_lights_up(self):
         api = self.open_dock()
-        api.ddc_result.side_effect = lambda op: int(op == "standby")
-        self.poll_docked(replace(self.docked, lid_closed=False))
-        self.poll_at(1602)
-        steps = [
-            call.ddc("standby"), call.DisplayServicesSetBrightness(8, 0.0), call.lock_screen(),
-            call.ddc("wake"), call.DisplayServicesSetBrightness(8, 0.625), call.IOPMAssertionRelease(42),
-        ]
-        self.assertEqual([c for c in api.mock_calls if c in steps], steps)
+        dark = [call.ddc("standby"), call.DisplayServicesSetBrightness(8, 0.0)]
+        lit = [call.lock_screen(), call.DisplayServicesSetBrightness(8, 0.625), call.ddc("wake")]
+        for case, standby in (("standby fails", 1), ("console unreadable", 0), ("standby running", None), ("stalled", 0)):
+            with self.subTest(case=case):
+                api.reset_mock()
+                self.idle.last_input, self.idle.was_locked = 1000, False
+                tamper_lock.DDC_LOCK.write_bytes(b"")
+                api.ddc_result.side_effect = lambda op: standby if op == "standby" else 0
+                self.poll_docked(replace(self.docked, lid_closed=False))
+                if case == "console unreadable" or case == "standby running":
+                    self.console.return_value = None
+                    self.input_at(1602)
+                    self.poll_at(1602, locked=None)
+                elif case == "stalled":
+                    self.poll_at(1612)
+                    self.poll_at(1613)
+                else:
+                    self.poll_at(1602)
+                expected = dark + (lit[:2] if standby is None else lit)
+                self.assertEqual([c for c in api.mock_calls if c in dark + lit], expected)
+                self.idle.hold.stop()
 
     def test_lock_seen_only_by_worker_is_not_repeated_before_the_wake(self):
         api = self.dock_with_ddc()

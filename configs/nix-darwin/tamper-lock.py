@@ -425,7 +425,17 @@ class DisplayHold:
         except HOLD_API_ERRORS as exc:
             self.release(error=exc)
 
+    def lock_if_owed(self) -> int:
+        """Lock unless the session has locked since the external display went dark; zero means that display is awake."""
+        owed = DDC_LOCK.stat().st_size
+        if owed == WAKE_AND_LOCK:
+            self.lock()
+        return owed
+
     def release(self, *, error: Exception | None = None) -> None:
+        if self.probed and self.brightness_checked:
+            with suppress(OSError):
+                self.lock_if_owed()  # Before the built-in panel lights up.
         if self.dimmed is not None:
             with suppress(*HOLD_API_ERRORS):  # The built-in panel can disappear during a lid transition.
                 self.dim(restore=True)
@@ -449,25 +459,18 @@ class DisplayHold:
     def poll_ddc(self, external: int | None, *, single: bool = False) -> None:
         if self.dry_run:
             return
-        changed = False
         if self.ddc_job is not None:
             op, child = self.ddc_job
             result = child.poll()
             if result is None:
                 return
             self.ddc_job = None
-            changed = (op == "probe" and self.probed is False) or (op == "standby" and result and self.probed)
-            if changed:
+            if (op == "probe" and self.probed is False) or (op == "standby" and result and self.probed):
+                self.release()
                 self.probed = not result
-        if external != 0 and not (self.probed and self.brightness_checked):
-            with suppress(OSError):
-                owed = DDC_LOCK.stat().st_size
-                if owed == WAKE_AND_LOCK:
-                    self.lock()
-                if owed:
-                    self.start_ddc("wake")
-        if changed:
-            self.release()
+        with suppress(OSError):
+            if external != 0 and not (self.probed and self.brightness_checked) and self.lock_if_owed():
+                self.start_ddc("wake")
         with suppress(OSError):
             if single and self.probed is None and not self.failed and self.start_ddc("probe"):
                 self.probed = False
