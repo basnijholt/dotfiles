@@ -1,4 +1,5 @@
 # Headless mode locks on lid open, AC disconnect, or display, keyboard, mouse, or Thunderbolt dock attach/detach.
+# It turns off the built-in backlight with the lid closed and no external display.
 # Headless polling can miss changes between polls, and reconnects may lock the session.
 # The physicalIdleSeconds option below describes physical-idle mode.
 # Both are best effort: the first frame or input can get through.
@@ -10,7 +11,7 @@ let
   logDir = "${homeDir}/Library/Logs/tamper-lock";
 in
 {
-  options.local.tamperLock.enable = lib.mkEnableOption "physical tamper-lock agent for headless Macs";
+  options.local.tamperLock.enable = lib.mkEnableOption "the headless guard that locks on hardware changes and manages the built-in backlight";
   options.local.tamperLock.physicalIdleSeconds = lib.mkOption {
     type = lib.types.nullOr lib.types.ints.positive;
     default = null;

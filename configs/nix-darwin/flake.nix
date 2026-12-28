@@ -33,7 +33,6 @@
           privacyApps,
           primaryUser,
           extraModules ? [ ],
-          virtualDisplayEligible ? false,
         }:
         nix-darwin.lib.darwinSystem {
           modules = [
@@ -43,7 +42,6 @@
             macos-hotkey-app-switcher.darwinModules.default
             ./charge-limit.nix
             ./tamper-lock.nix
-            (import ./virtual-display.nix { eligible = virtualDisplayEligible; })
             {
               options = {
                 privacyApps = nixpkgs.lib.mkOption {
@@ -63,10 +61,7 @@
         {
           networking.hostName = "basnijholt-macbook-pro-m5";
           networking.computerName = "basnijholt-macbook-pro-m5";
-          homebrew.casks = [
-            "betterdisplay"
-            "stats"
-          ];
+          homebrew.casks = [ "stats" ];
           homebrew.extraConfig = ''
             cask "basnijholt/tap/back-to-bug", trusted: true # Rolling screen recorder
           '';
@@ -84,7 +79,7 @@
             {
               local.tamperLock.physicalIdleSeconds = 600;
               local.tamperLock.physicalIdlePython = nixpkgs-physical-idle-python.legacyPackages.aarch64-darwin.python3;
-              # Undo persistent away-mode settings without zapping BetterDisplay.
+              # Restore normal sleep and Tailscale settings after away mode.
               power.sleep.display = 10;
               power.restartAfterFreeze = false;
               system.activationScripts.power.text = nixpkgs.lib.mkAfter "pmset -a disablesleep 0\n";
@@ -97,7 +92,6 @@
         "basnijholt-macbook-pro-m5-headless" = mkDarwin {
           privacyApps = true;
           primaryUser = "basnijholt";
-          virtualDisplayEligible = true;
           extraModules = m5Common ++ [
             ./always-on.nix
             {
@@ -123,6 +117,12 @@
               # display with `caffeinate -u -t 1` before taking a screenshot over SSH.
               power.sleep.display = nixpkgs.lib.mkForce 10;
               homebrew.casks = [ "betterdisplay" ];
+              # BetterDisplay gives Screen Sharing a display with the lid closed.
+              # It starts after login, and its first launch needs Gatekeeper approval.
+              launchd.user.agents.betterdisplay = {
+                command = "/usr/bin/open -a BetterDisplay";
+                serviceConfig.RunAtLoad = true;
+              };
               services.macos-hotkey-app-switcher.enable = true;
             }
           ];
@@ -131,7 +131,6 @@
         "basnijholt-macbook-pro-m2" = mkDarwin {
           privacyApps = true;
           primaryUser = "basnijholt";
-          virtualDisplayEligible = true;
           extraModules = [
             ./headless-dev.nix
             ./imessage.nix
@@ -142,7 +141,6 @@
               networking.computerName = "basnijholt-macbook-pro-m2";
               services.macos-hotkey-app-switcher.enable = true;
               homebrew = {
-                casks = [ "betterdisplay" ];
                 taps = [ "mindroom-ai/tap" ];
                 extraConfig = ''
                   cask "mindroom-ai/tap/mindroom-chat", trusted: true
@@ -155,10 +153,7 @@
         "basnijholt-macbook-air-m1" = mkDarwin {
           privacyApps = false;
           primaryUser = "basnijholt";
-          virtualDisplayEligible = true;
           extraModules = [
-            # The login agent opens the existing, manually managed
-            # ~/Applications/BetterDisplay.app; do not install the cask.
             ./headless-dev.nix
             {
               # Keep the LocalHostName stable for darwin-rebuild's flake lookup.

@@ -48,7 +48,7 @@ To bootstrap the preference, run the switch manually from Terminal (Aqua) or SSH
 Homebrew activation on every profile, including manual `nixswitch`, uses `brew bundle --no-upgrade` to install missing entries and skip routine upgrades, with auto-update and cleanup disabled.
 New installs can still require dependency updates or interactive preparation.
 Run Homebrew maintenance separately, and avoid Bundle cleanup because some installed tools are intentionally unmanaged.
-Both personal M5 profiles declare Stats and Back to Bug alongside BetterDisplay.
+Both personal M5 profiles declare Stats and Back to Bug.
 
 Run `comin status`, check `sudo tail -n 100 /var/log/comin.log`, and query `curl -fsS http://127.0.0.1:4243/metrics`.
 If you need to approve a generation on an installation still in manual mode, match the UUID listed as needing confirmation for deployment in `comin confirmation show` to the Builder's generation UUID in `comin status`, then review the corresponding commit and its Homebrew impact.
@@ -59,7 +59,7 @@ After a self-reload, verify `/run/current-system` and the activation effects dir
 
 ## Physical-idle lock on the daily M5
 
-With no external display, the daily M5 stays awake on a charger or power bank with the lid closed, even overnight, without a virtual display.
+With no external display, the daily M5 stays awake on a charger or power bank with the lid closed, even overnight.
 Closing the lid then keeps an unlocked session available to agents and turns off the built-in backlight on the first check, even during video playback.
 Disconnecting an external display with the lid closed can still put the Mac to sleep on the charger, because macOS then restores normal lid sleep itself.
 Opening the lid locks immediately only if the last closed-lid check was on the charger and saw an unlocked session and no external display, then restores the backlight behind the lock screen.
@@ -96,66 +96,20 @@ When intentionally updating that pin, change both its URL revision and lock entr
 After fixing access, restart the LaunchAgent because it does not retry after a clean exit.
 
 There is no automatic display handoff or physical disconnect on the daily M5.
-If the virtual display owner crashes, neither crash polling nor restoring the layout on restart can guarantee that macOS locks before the last physical output returns.
-The opt-in display helper does not change the daily guard or native macOS lock settings.
-
-If you previously enabled the experimental `autoAway` handoff and it was interrupted, recover locally under supervision using a known-good earlier generation without the handoff before trying the native helper.
-Ensure no old handoff commands can still run and independently confirm the session is genuinely locked before restoring outputs.
-With a separate access path, restore the Dell as the usable main before turning off BetterDisplay's `Headless` display.
-Only retire `~/Library/Application Support/tamper-lock-pending` after verifying the recovered layout and lock; the current guard does not read or clear that marker.
 
 ## Headless display (M1, M2 and personal M5 headless profile)
 
-The `virtual-display` helper provides a 2560 × 1440 desktop with 5120 × 2880 backing pixels at 60 Hz for the primary user's logged-in Aqua session.
-It does not create a login session, change sleep settings, or set up Screen Sharing.
-The launch agent keeps the job name `org.nixos.betterdisplay` when it switches from BetterDisplay to `serve <primary-user>`.
-`serve` starts only with no online display or with one usable, awake, independent built-in main.
-It refuses any existing external or virtual display.
+Remote agents use the built-in screen while the Mac stays awake with the lid closed.
+When no external display is attached, the guard turns off the built-in backlight while the lid is closed and requests a lock before restoring brightness when the lid opens.
+After a restart, someone must open the lid and log in locally because of FileVault.
 
-From this directory, build the helper with `nix build --no-link --print-out-paths .#darwinConfigurations.<profile>.config.system.build.virtualDisplay`, using a profile from [`flake.nix`](flake.nix).
-From Terminal in the primary user's active desktop, run `<store-path>/bin/virtual-display inspect` to list the online displays and their modes.
-Read the listing even if the command exits nonzero, as it does when no verified `Nix 5K` is present.
-
-Switch one Mac at a time, with the M1 before the M2.
-Keep the Mac on AC with the lid open, a working built-in panel, and a separate way to reach and recover it.
-Never stop either display provider or roll back with the lid closed.
-Leave BetterDisplay installed but turn off its own automatic start and quit the app, since replacing its launch agent does not quit it.
-Use `inspect` to confirm that only the awake, usable, independent built-in main remains before switching.
-Comin automatically applies Bas-signed commits on `main`, so make the first switch by hand before merging the opt-in.
-Until the opt-in is on `main`, another deployment could switch the agent back to BetterDisplay.
-Before switching, wait until `comin status` shows no running deployment and run `comin suspend`.
-After merging, keep the lid open, wait until `comin status` shows the merged commit, run `comin resume`, and check that `serve` still runs once Comin has deployed it.
-If Comin restarted in the meantime and `comin resume` reports that it is not suspended, run `comin suspend` and then `comin resume`.
-In your local checkout, set `local.virtualDisplay.enable = true;` in the selected host's `extraModules` in [`flake.nix`](flake.nix) and run `sudo darwin-rebuild switch --flake .#<profile>` from this directory.
-On the personal M5, select the headless profile explicitly with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.
-`nixswitch` still selects the daily profile on that Mac.
-
-Check that the `serve` owner and its `inspect --watch` child are both running, then use `log show --last 10m --process virtual-display` to check their current reports by PID.
-With the lid open, look for `serve: verified built-in pair` from the current verifier with no later degradation, and use a fresh `inspect` to confirm both desktops and the Nix 5K mode.
-Close the lid for the first time only after verifying the display pair and confirming that local and remote control both work with the lid open.
-Supervise that lid close and reopen, and check for `serve: verified sole native main` while the lid is closed.
-A verified layout does not prove remote control works when Nix 5K is the only screen.
-Under supervision, confirm that login and remote control work with the lid closed and again after reopening it before relying on the Mac remotely.
-The owner keeps an acquired display through setup or layout failure, sleep, lost console, or a lost verifier, but verifier loss ends layout reporting until restart.
-
-A handled `SIGTERM` or `SIGINT` stops `serve` without a launchd retry.
-To stop `serve`, run `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.betterdisplay"` in Terminal as the logged-in primary user.
-Launchd retries a failed start, but that does not guarantee a screen because every start must pass the Aqua console and display admission checks again.
-The 30-second throttle delays retries; it is not a recovery deadline.
-A rebuild that restarts the agent, a logout, or loss of the owner removes the native display.
-Open the lid on each affected Mac before merging any change that rebuilds the helper, including a `flake.lock` update, because Comin can restart the agent and remove the display.
-Test owner loss, retry, and rollback only with the lid open, a working built-in panel, and separate recovery access.
-With those safeguards in place, roll back by stopping the native owner and switching back to a known-good generation.
-Restore BetterDisplay's original startup only after the native job is no longer active or due to restart.
-The helper does not restore macOS display layouts or guarantee recovery.
-It does not lock the session or give privacy, so reopening the lid may show an unlocked desktop.
-Do not use it for daily panel standby or to disconnect the last physical output.
-The private macOS APIs can change, and synthetic checks cannot prove that closed-lid operation, Screen Sharing, or recovery will work on the actual setup.
+On the personal M5, select the headless profile with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.
+Use `nixswitch` to return to the daily profile.
 
 ### Dedicated headless Homebrew setup
 
 The M1 and M2 share a lean Homebrew cask list in [`headless-dev.nix`](headless-dev.nix).
-BetterDisplay is managed manually on the M1; the M2 declares BetterDisplay and MindRoom Chat as casks.
+The M2 also declares the MindRoom Chat cask.
 
 ## M2 iMessage bridge
 
@@ -166,7 +120,8 @@ The bridge rewrites config.yaml on start, so activation compares parsed YAML and
 The secret is a YAML fragment with appservice.as_token and appservice.hs_token, which must match configs/nixos/hosts/hetzner-matrix/secrets/imessage-appservice-env.age, and bridge.login_shared_secret, which is as_token: plus the double-puppet as_token from doublepuppet-appservice-env.age.
 Rotate or edit it with cd secrets && nix run github:ryantm/agenix -- -e imessage-bridge-secrets.yaml.age, then switch; activation decrypts it with the Mac's SSH host key, so a replacement Mac needs its host key added to secrets/secrets.nix and the file rekeyed with agenix -r.
 
-Apply the Mac configuration with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m2` and apply the server configuration under configs/nixos/hosts/hetzner-matrix too. Run this from a Git checkout so the flake can see shared files under `configs/nixos`.
+Apply the Mac configuration with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m2` and apply the server configuration under configs/nixos/hosts/hetzner-matrix too.
+Run this from a Git checkout so the flake can see shared files under `configs/nixos`.
 Grant Full Disk Access to /Users/basnijholt/Library/Application Support/mautrix-imessage/mautrix-imessage in System Settings and allow Messages automation and Contacts access when prompted.
 Messages must be signed in, and the Mac user must be logged in after a reboot.
 Launchd retries failed starts; logs are launchagent.stdout.log and launchagent.stderr.log in the private directory.

@@ -208,10 +208,34 @@ def lock_screen() -> None:
 
 def run_headless(*, once: bool, dry_run: bool) -> None:
     observe_only = once or dry_run
-    prev = None
+    prev = worker = restore = None
+    warned = False
+
+    def backlight(closed):
+        nonlocal restore, warned
+        if closed and restore is None:
+            restore = 0.5  # A previous guard may have dimmed the panel.
+        try:
+            if panels := online_displays(ctypes.CDLL(CORE_GRAPHICS), builtin=True, checked=True):
+                panel, level = panels[0], ctypes.c_float()
+                get, put = brightness_api()
+                DisplayHold.checked_call(get, panel, ctypes.byref(level))
+                if closed == bool(level.value):  # Dim only if lit; restore only if dark.
+                    restore = level.value or restore
+                    DisplayHold.checked_call(put, panel, 0.0 if closed else restore)
+                if not closed:
+                    restore = None
+        except HOLD_API_ERRORS as exc:
+            if not warned:
+                logging.warning("Built-in backlight control unavailable: %s", exc)
+                warned = True
+
     while True:
         curr = read_hardware_state()
+        opening = prev is not None and prev.lid_closed is True and curr.lid_closed is False
         prev, reason = evaluate_transition(prev, curr)
+        if opening and curr.screen_locked is None:
+            reason = "lid opened"  # Request the lock even if we can't verify the console state.
         if observe_only:
             counts = {}
             for key in ATTACHMENT_LABELS:
@@ -224,6 +248,11 @@ def run_headless(*, once: bool, dry_run: bool) -> None:
                 lock_screen()
         if once:
             return
+        adjust = curr.external_displays == frozenset() if curr.lid_closed else restore is not None
+        if not observe_only and curr.lid_closed is not None and adjust and (worker is None or not worker.is_alive()):
+            # Do not wait for display calls in the lock loop.
+            worker = Thread(target=backlight, args=(curr.lid_closed,), daemon=True)
+            worker.start()
         time.sleep(1)
 
 
@@ -338,14 +367,26 @@ def launch_ddc(op: str) -> subprocess.Popen | None:
         )
 
 
-def online_displays(cg, *, builtin: bool) -> list[int]:
+def online_displays(cg, *, builtin: bool, checked: bool = False) -> list[int]:
     uint = ctypes.c_uint32
     online = bind(cg, "CGGetOnlineDisplayList", ctypes.c_int, uint, ctypes.POINTER(uint), ctypes.POINTER(uint))
     is_builtin = bind(cg, "CGDisplayIsBuiltin", uint, uint)
     displays, count = (uint * 3)(), uint()
-    if not online(len(displays), displays, ctypes.byref(count)):
+    status = online(len(displays), displays, ctypes.byref(count))
+    if not status:
         return [entry for entry in displays[:count.value] if bool(is_builtin(entry)) == builtin]
+    if checked:
+        raise RuntimeError(f"CGGetOnlineDisplayList failed ({status:#x})")
     return []
+
+
+def brightness_api():
+    display = ctypes.CDLL("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices")
+    uint, status, level = ctypes.c_uint32, ctypes.c_int, ctypes.c_float
+    return (
+        bind(display, "DisplayServicesGetBrightness", status, uint, ctypes.POINTER(level)),
+        bind(display, "DisplayServicesSetBrightness", status, uint, level),
+    )
 
 
 class DisplayHold:
@@ -370,9 +411,7 @@ class DisplayHold:
     def acquire(self) -> None:
         ptr, uint, status = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
         iokit, cf, self.cg = (ctypes.CDLL(path) for path in (IOKIT, CORE_FOUNDATION, CORE_GRAPHICS))
-        display = ctypes.CDLL("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices")
-        self.get_brightness = bind(display, "DisplayServicesGetBrightness", status, uint, ctypes.POINTER(ctypes.c_float))
-        self.set_brightness = bind(display, "DisplayServicesSetBrightness", status, uint, ctypes.c_float)
+        self.get_brightness, self.set_brightness = brightness_api()
         release_string = bind(cf, "CFRelease", None, ptr)
         create = bind(iokit, "IOPMAssertionCreateWithName", status, ptr, uint, ptr, ctypes.POINTER(uint))
         release = bind(iokit, "IOPMAssertionRelease", status, uint)
