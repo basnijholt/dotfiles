@@ -33,7 +33,9 @@ ATTACHMENT_LABELS = {
 IOKIT = "/System/Library/Frameworks/IOKit.framework/IOKit"
 CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+# Serializes DDC transfers. Its size says what a dark external display is owed; zero is nothing.
 DDC_LOCK = Path.home() / ".tamper-lock-ddc.lock"
+WAKE_AND_LOCK, WAKE = 1, 2
 
 
 @dataclass(frozen=True)
@@ -319,18 +321,28 @@ def ddc_transfer(op: str, fd: int) -> bool:
     return False
 
 
-def launch_ddc(op: str) -> subprocess.Popen:
+def launch_ddc(op: str) -> subprocess.Popen | None:
     with DDC_LOCK.open("a") as bus:
         fd = bus.fileno()
         # Reserve the bus before spawning so a shutdown wake can never overtake standby.
         if op != "wake":
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return None  # Try again on a later poll.
             if op == "standby":
-                os.ftruncate(fd, 1)
+                os.ftruncate(fd, WAKE_AND_LOCK)
         return subprocess.Popen(
             [sys.executable, "-I", "-B", "-S", __file__, "--ddc", op, str(fd)],
             pass_fds=(fd,), stderr=subprocess.DEVNULL, start_new_session=op == "wake",
         )
+
+
+def note_lock() -> None:
+    """Do not lock again before the wake: the user may have authenticated on another display by then."""
+    with suppress(OSError):
+        if DDC_LOCK.stat().st_size == WAKE_AND_LOCK:
+            os.truncate(DDC_LOCK, WAKE)
 
 
 def online_displays(cg, *, builtin: bool) -> list[int]:
@@ -346,8 +358,9 @@ def online_displays(cg, *, builtin: bool) -> list[int]:
 class DisplayHold:
     """Keep the idle session usable by agents without lighting the panels."""
 
-    def __init__(self, *, dry_run: bool) -> None:
+    def __init__(self, *, dry_run: bool, lock: Callable[[], None]) -> None:
         self.dry_run = dry_run
+        self.lock = lock
         self.last_confirmation: float | None = None
         self.failed = self.brightness_checked = False
         self.cleanup = ExitStack()
@@ -387,7 +400,7 @@ class DisplayHold:
         if restore:
             self.checked_call(self.set_brightness, display_id, self.dimmed)
             self.dimmed = None
-        elif self.dimmed is None:
+        else:
             brightness = ctypes.c_float()
             self.checked_call(self.get_brightness, display_id, ctypes.byref(brightness))
             if brightness.value:
@@ -414,7 +427,7 @@ class DisplayHold:
                     if self.probed and not self.start_ddc("standby"):
                         return
                     self.brightness_checked = True
-                if not closed or not self.probed:
+                if self.dimmed is None and not (closed and self.probed):
                     self.dim()  # Repeat, because the built-in panel can be missing from one display list.
         except HOLD_API_ERRORS as exc:
             self.release(error=exc)
@@ -435,11 +448,10 @@ class DisplayHold:
         self.last_confirmation, self.brightness_checked = None, False
 
     def start_ddc(self, op: str) -> bool:
-        if not self.dry_run and self.ddc_job is None:
-            with suppress(BlockingIOError):
-                self.ddc_job = op, launch_ddc(op)
-                return True
-        return False
+        if self.dry_run or self.ddc_job is not None or (child := launch_ddc(op)) is None:
+            return False
+        self.ddc_job = op, child
+        return True
 
     def poll_ddc(self, external: int | None, *, single: bool = False) -> None:
         if self.dry_run:
@@ -455,16 +467,19 @@ class DisplayHold:
                 self.probed = not result
         if external != 0 and not (self.probed and self.brightness_checked):
             with suppress(OSError):
-                if DDC_LOCK.stat().st_size and self.start_ddc("wake"):
+                owed = DDC_LOCK.stat().st_size
+                if owed == WAKE_AND_LOCK:
+                    self.lock()
+                if owed and self.start_ddc("wake"):
                     return
         with suppress(OSError):
             if single and self.probed is None and not self.failed and self.start_ddc("probe"):
                 self.probed = False
 
     def stop(self) -> None:
-        self.release()
-        self.ddc_job = None  # A second wake waits for the first and then finds nothing to do.
+        self.ddc_job = self.probed = None  # A second wake waits for the first and then finds nothing to do.
         self.poll_ddc(None)
+        self.release()
 
 
 kPMSetClamshellSleepState = 12
@@ -526,15 +541,11 @@ class PhysicalIdle:
         self.was_locked = False
         self.hardware: HardwareState | None = None
         self.sample: HardwareSample | None = None
-        self.hold = DisplayHold(dry_run=dry_run)
+        self.hold = DisplayHold(
+            dry_run=dry_run, lock=lambda: self.lock_for_hardware(time.monotonic(), "waking the external display"),
+        )
         self.lid: LidControl | None = None
         self.closed_unattended = False  # Last readable check was closed on AC, unlocked, and without an external display.
-
-    def lock_dark(self) -> None:
-        """Lock before a guard stop or restart wakes an attached Dell without a touch."""
-        with suppress(OSError):
-            if DDC_LOCK.stat().st_size and (self.lid is None or self.lid.external_count()) and self.check_console():
-                self.request_lock("guard stopped or restarted while the external display is dark")
 
     def allow_lid_sleep(self, lid: LidControl, reason: str, *, closed: bool | None) -> bool:
         """Lock a closed session first: the Mac sleeps next, and can reopen without a password for five minutes."""
@@ -567,6 +578,8 @@ class PhysicalIdle:
             return None
         if locked:
             self.closed_unattended = False
+            if not self.dry_run:
+                note_lock()
         was_locked, self.was_locked = self.was_locked, locked
         if was_locked and not locked:
             # Authentication (including Touch ID) may not deliver a HID value.
@@ -690,6 +703,7 @@ class PhysicalIdle:
         logging.info("%s: %s", "Would lock" if self.dry_run else "Locking", reason)
         if not self.dry_run:
             lock_screen()
+            note_lock()
 
 
 def bind(library, name, restype, *argtypes):
@@ -875,8 +889,6 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
                 idle.stop_lid(exc)
             cleanup.callback(idle.stop_lid)
             cleanup.callback(idle.hold.stop)
-            cleanup.callback(idle.lock_dark)
-            idle.lock_dark()
             check_access = bind(hid, "IOHIDCheckAccess", uint, uint)
             if check_access(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted:
                 raise RuntimeError(
