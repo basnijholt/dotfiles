@@ -153,6 +153,10 @@ class TransitionTests(unittest.TestCase):
 class AttachmentTests(unittest.TestCase):
     display = {"Location": "External", "IORegistryEntryID": 101}
     keyboard = {"Transport": "USB", "PrimaryUsagePage": 1, "PrimaryUsage": 6, "IORegistryEntryID": 102}
+    composite = {
+        "Transport": "USB", "PrimaryUsagePage": 12, "PrimaryUsage": 1,
+        "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 6}], "IORegistryEntryID": 103,
+    }
     evaluate = staticmethod(tamper_lock.evaluate_transition)
 
     @staticmethod
@@ -177,17 +181,10 @@ class AttachmentTests(unittest.TestCase):
 
     def test_physical_hardware_edges(self):
         empty = self.sample(closed=False)
-        mouse = dict(self.keyboard, Transport="Bluetooth", PrimaryUsage=2)
-        composite = {
-            "Transport": "Bluetooth Low Energy", "PrimaryUsagePage": 12, "PrimaryUsage": 1,
-            "DeviceUsagePairs": [{"DeviceUsagePage": 1, "DeviceUsage": 6}], "IORegistryEntryID": 103,
-        }
         for probe, device, label in (
             ("DCPAVServiceProxy", self.display, "external display"),
             ("IOHIDInterface", self.keyboard, "external keyboard or mouse"),
-            ("IOHIDInterface", mouse, "external keyboard or mouse"),
-            ("IOHIDInterface", composite, "external keyboard or mouse"),
-            ("IOHIDInterface", dict(composite, Transport="BluetoothLowEnergy"), "external keyboard or mouse"),
+            ("IOHIDInterface", self.composite, "external keyboard or mouse"),
             ("IOThunderboltSwitch", {"Route String": 1, "IORegistryEntryID": 104}, "Thunderbolt dock"),
         ):
             with self.subTest(probe=probe, device=device):
@@ -215,6 +212,9 @@ class AttachmentTests(unittest.TestCase):
                 dict(self.keyboard, **{"Built-In": True}),
                 dict(self.keyboard, Transport="SPI"),
                 dict(self.keyboard, Transport="Virtual"),
+                dict(self.keyboard, Transport="Bluetooth", PrimaryUsage=2),
+                dict(self.composite, Transport="Bluetooth Low Energy"),
+                dict(self.composite, Transport="BluetoothLowEnergy"),
                 dict(self.keyboard, PrimaryUsage=4),
                 dict(self.keyboard, PrimaryUsagePage=12),
             ],

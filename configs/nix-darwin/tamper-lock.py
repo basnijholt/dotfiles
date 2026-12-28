@@ -105,7 +105,7 @@ MOUSE_KEYBOARD_USAGES = (kHIDUsage_GD_Mouse, kHIDUsage_GD_Keyboard)
 
 
 def is_external_input(entry: dict) -> bool:
-    if entry.get("Built-In") or entry.get("Transport") not in ("USB", "Bluetooth", "Bluetooth Low Energy", "BluetoothLowEnergy"):
+    if entry.get("Built-In") or entry.get("Transport") != "USB":
         return False
     if (
         entry.get("PrimaryUsagePage") == kHIDPage_GenericDesktop

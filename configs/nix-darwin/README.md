@@ -69,6 +69,7 @@ The M1 and M2 still stay on with the lid open on AC, with display sleep and the 
 With Input Monitoring, the guard can delay macOS auto-lock after five idle minutes and darken the built-in panel at ten minutes if there is no video playback wake lock.
 On AC it can do the same with a supported Dell display on Thunderbolt input `0x19`, putting that display in standby without disconnecting it.
 After ten idle minutes physical input or a hardware change requests a lock, and the guard locks before waking a dark Dell unless the session has already locked.
+Connecting or disconnecting a Bluetooth keyboard or mouse does not count, but using it does.
 The first input or frame can get through, and polling can miss brief hardware changes.
 Without Input Monitoring or a working pointer tap, lid control still works without holding off macOS auto-lock while open or docked.
 After a reboot, someone must open the lid and log in locally because of FileVault.
