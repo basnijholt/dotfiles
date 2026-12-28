@@ -333,14 +333,14 @@ def launch_ddc(op: str) -> subprocess.Popen:
         )
 
 
-def online_displays(cg, *, builtin: bool) -> list[int] | None:
+def online_displays(cg, *, builtin: bool) -> list[int]:
     uint = ctypes.c_uint32
     online = bind(cg, "CGGetOnlineDisplayList", ctypes.c_int, uint, ctypes.POINTER(uint), ctypes.POINTER(uint))
     is_builtin = bind(cg, "CGDisplayIsBuiltin", uint, uint)
     displays, count = (uint * 3)(), uint()
-    if online(len(displays), displays, ctypes.byref(count)):
-        return None
-    return [entry for entry in displays[:count.value] if bool(is_builtin(entry)) == builtin]
+    if not online(len(displays), displays, ctypes.byref(count)):
+        return [entry for entry in displays[:count.value] if bool(is_builtin(entry)) == builtin]
+    return []
 
 
 class DisplayHold:
@@ -381,7 +381,7 @@ class DisplayHold:
             self.cleanup.callback(self.checked_call, release, assertion.value)
 
     def dim(self, *, restore: bool = False) -> None:
-        display_id = next(iter(online_displays(self.cg, builtin=True) or ()), None)
+        display_id = next(iter(online_displays(self.cg, builtin=True)), None)
         if display_id is None:
             return
         if restore:
@@ -477,7 +477,6 @@ class LidControl:
         ptr, uint, status = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
         self.dry_run = dry_run
         self.awake: bool | None = None  # What we last set, or None if unknown.
-        self.externals = 0
         get_service = bind(iokit, "IOServiceGetMatchingService", uint, uint, ptr)
         matching = bind(iokit, "IOServiceMatching", ptr, ctypes.c_char_p)(b"IOPMrootDomain")
         service = get_service(0, matching) if matching else 0
@@ -505,10 +504,7 @@ class LidControl:
         return self.power_estimate() == kIOPSTimeRemainingUnlimited
 
     def external_count(self) -> int:
-        displays = online_displays(self.cg, builtin=False)
-        if displays is not None:  # A failed read keeps the last known count.
-            self.externals = len(displays)
-        return self.externals
+        return len(online_displays(self.cg, builtin=False))
 
     def set_awake(self, awake: bool) -> None:
         if self.dry_run:
