@@ -725,6 +725,34 @@ class PhysicalIdleTests(unittest.TestCase):
         self.assertEqual(api.method_calls[0], call.lock_screen())
         self.assertEqual(api.ddc.call_args_list, [call("wake")] * 2)
 
+    def test_standby_that_cannot_start_returns_auto_lock_to_macos(self):
+        api = self.dock_with_ddc()
+        launch = tamper_lock.launch_ddc.side_effect
+
+        def full_disk(op):
+            if op == "standby":
+                raise OSError(28, "No space left on device")
+            return launch(op)
+
+        tamper_lock.launch_ddc.side_effect = full_disk
+        with self.assertLogs(level="WARNING") as log:
+            self.poll_docked()
+        self.assertEqual(len(log.output), 1)
+        api.IOPMAssertionCreateWithName.assert_called_once()
+        api.IOPMAssertionRelease.assert_called_once_with(42)
+
+    def test_builtin_missing_from_one_display_list_is_dimmed_on_the_next_poll(self):
+        api = self.hold_apis().return_value
+        mock_panel(self, api)
+        online = api.CGGetOnlineDisplayList.side_effect
+        api.CGGetOnlineDisplayList.side_effect = None
+        api.CGGetOnlineDisplayList.return_value = -1
+        self.hold_at_threshold()
+        api.DisplayServicesSetBrightness.assert_not_called()
+        api.CGGetOnlineDisplayList.side_effect = online
+        self.poll_at(1601, self.open_on_ac)
+        api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
+
     def test_unreadable_console_on_touch_does_not_lock_but_releases_hold(self):
         api = self.dock_with_ddc()
         self.poll_docked()
@@ -1113,6 +1141,25 @@ class HIDTests(unittest.TestCase):
                 self.assertEqual(self.lid_commands(), [(12, 1), (12, 0)])
                 self.assertEqual(self.lock.call_count, int(not locked))
 
+    def test_stop_or_restart_locks_before_waking_a_dark_dell(self):
+        self.api.attach_mock(self.lock, "lock_screen")
+        for docked, access, locked in ((True, 0, False), (True, 1, False), (True, 0, True), (False, 0, False)):
+            with self.subTest(docked=docked, access=access, locked=locked):
+                self.api.reset_mock()
+                self.api.CGDisplayIsBuiltin.return_value = not docked
+                self.api.IOHIDCheckAccess.return_value = access
+                self.console.return_value = locked
+                tamper_lock.DDC_LOCK.stat.return_value.st_size = 1  # The Dell went dark under a killed guard.
+                self.stop_monitor()
+                order = [c for c in self.api.mock_calls if c in (call.lock_screen(), call.ddc("wake"))]
+                self.assertEqual(order[:1], [call.lock_screen()] if docked and not locked else [call.ddc("wake")])
+        self.api.reset_mock()
+        self.api.CGDisplayIsBuiltin.return_value = False
+        marker = tamper_lock.DDC_LOCK.stat.return_value
+        marker.st_size = 0
+        self.stop_monitor(lambda: setattr(marker, "st_size", 1) or 1)
+        order = [c for c in self.api.mock_calls if c in (call.lock_screen(), call.ddc("wake"))]
+        self.assertEqual(order, [call.lock_screen(), call.ddc("wake")])
 
     def test_docked_return_to_ac_prevents_lid_sleep_and_stop_keeps_it(self):
         self.api.CGDisplayIsBuiltin.return_value = False

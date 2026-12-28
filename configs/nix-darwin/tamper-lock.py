@@ -407,14 +407,15 @@ class DisplayHold:
                 self.last_confirmation = now
             if now - self.last_confirmation > 10:
                 self.release()
-            elif dim_due and not self.brightness_checked and not self.dry_run:
-                if (self.probed and not confirmed) or ((not closed or self.probed) and video_wake_lock() is not False):
-                    return
-                if self.probed and not self.start_ddc("standby"):
-                    return
-                self.brightness_checked = True
+            elif dim_due and not self.dry_run:
+                if not self.brightness_checked:
+                    if (self.probed and not confirmed) or ((not closed or self.probed) and video_wake_lock() is not False):
+                        return
+                    if self.probed and not self.start_ddc("standby"):
+                        return
+                    self.brightness_checked = True
                 if not closed or not self.probed:
-                    self.dim()
+                    self.dim()  # Repeat, because the built-in panel can be missing from one display list.
         except HOLD_API_ERRORS as exc:
             self.release(error=exc)
 
@@ -435,7 +436,7 @@ class DisplayHold:
 
     def start_ddc(self, op: str) -> bool:
         if not self.dry_run and self.ddc_job is None:
-            with suppress(OSError):
+            with suppress(BlockingIOError):
                 self.ddc_job = op, launch_ddc(op)
                 return True
         return False
@@ -456,13 +457,13 @@ class DisplayHold:
             with suppress(OSError):
                 if DDC_LOCK.stat().st_size and self.start_ddc("wake"):
                     return
-        if single and self.probed is None and not self.failed and self.start_ddc("probe"):
-            self.probed = False
+        with suppress(OSError):
+            if single and self.probed is None and not self.failed and self.start_ddc("probe"):
+                self.probed = False
 
     def stop(self) -> None:
         self.release()
-        if self.ddc_job and self.ddc_job[0] != "wake":
-            self.ddc_job = None
+        self.ddc_job = None  # A second wake waits for the first and then finds nothing to do.
         self.poll_ddc(None)
 
 
@@ -528,6 +529,12 @@ class PhysicalIdle:
         self.hold = DisplayHold(dry_run=dry_run)
         self.lid: LidControl | None = None
         self.closed_unattended = False  # Last readable check was closed on AC, unlocked, and without an external display.
+
+    def lock_dark(self) -> None:
+        """Lock before a guard stop or restart wakes an attached Dell without a touch."""
+        with suppress(OSError):
+            if DDC_LOCK.stat().st_size and (self.lid is None or self.lid.external_count()) and self.check_console():
+                self.request_lock("guard stopped or restarted while the external display is dark")
 
     def allow_lid_sleep(self, lid: LidControl, reason: str, *, closed: bool | None) -> bool:
         """Lock a closed session first: the Mac sleeps next, and can reopen without a password for five minutes."""
@@ -868,6 +875,8 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
                 idle.stop_lid(exc)
             cleanup.callback(idle.stop_lid)
             cleanup.callback(idle.hold.stop)
+            cleanup.callback(idle.lock_dark)
+            idle.lock_dark()
             check_access = bind(hid, "IOHIDCheckAccess", uint, uint)
             if check_access(kIOHIDRequestTypeListenEvent) != kIOHIDAccessTypeGranted:
                 raise RuntimeError(
