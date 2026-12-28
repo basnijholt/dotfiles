@@ -209,6 +209,7 @@ def lock_screen() -> None:
 def run_headless(*, once: bool, dry_run: bool) -> None:
     observe_only = once or dry_run
     prev = None
+    warned_backlight = False
     while True:
         curr = read_hardware_state()
         prev, reason = evaluate_transition(prev, curr)
@@ -224,6 +225,15 @@ def run_headless(*, once: bool, dry_run: bool) -> None:
                 lock_screen()
         if once:
             return
+        if not observe_only and (
+            curr.lid_closed is False or (curr.lid_closed is True and curr.external_displays == frozenset())
+        ):
+            try:
+                set_lid_backlight(curr.lid_closed, lock_owed=reason is None and curr.screen_locked is not True)
+            except HOLD_API_ERRORS as exc:
+                if not warned_backlight:
+                    logging.warning("Built-in backlight control unavailable: %s", exc)
+                    warned_backlight = True
         time.sleep(1)
 
 
@@ -346,6 +356,23 @@ def online_displays(cg, *, builtin: bool) -> list[int]:
     if not online(len(displays), displays, ctypes.byref(count)):
         return [entry for entry in displays[:count.value] if bool(is_builtin(entry)) == builtin]
     return []
+
+
+def set_lid_backlight(closed: bool, *, lock_owed: bool) -> None:
+    panels = online_displays(ctypes.CDLL(CORE_GRAPHICS), builtin=True)
+    display = ctypes.CDLL("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices")
+    uint, status, level = ctypes.c_uint32, ctypes.c_int, ctypes.c_float
+    get = bind(display, "DisplayServicesGetBrightness", status, uint, ctypes.POINTER(level))
+    put = bind(display, "DisplayServicesSetBrightness", status, uint, level)
+    for panel in panels:
+        brightness = level()
+        DisplayHold.checked_call(get, panel, ctypes.byref(brightness))
+        if (closed and brightness.value != 0.0) or (not closed and brightness.value == 0.0):
+            if not closed and lock_owed:
+                logging.info("Locking: restoring the built-in backlight")
+                lock_screen()
+                lock_owed = False
+            DisplayHold.checked_call(put, panel, 0.0 if closed else 0.5)
 
 
 class DisplayHold:

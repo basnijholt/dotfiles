@@ -4,9 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'configs/nix-darwin/virtual-display*.m'
       - 'configs/nix-darwin/tamper-lock*.py'
-      - 'configs/nix-darwin/virtual-display.nix'
       - 'configs/nix-darwin/tamper-lock.nix'
       - '.github/workflows/nix-darwin-tests.yml'
 
@@ -31,13 +29,5 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Test the physical-idle guard
+      - name: Test the tamper-lock guard
         run: python -I -B -S tamper-lock-test.py
-
-      - name: Compile the virtual display helper and run its synthetic tests
-        run: |
-          clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics \
-            -framework ApplicationServices virtual-display.m -o "$RUNNER_TEMP/virtual-display"
-          clang -fobjc-arc -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics \
-            -framework ApplicationServices -UNDEBUG virtual-display-test.m -o "$RUNNER_TEMP/virtual-display-test"
-          "$RUNNER_TEMP/virtual-display-test"

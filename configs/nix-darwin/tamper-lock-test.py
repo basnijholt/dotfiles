@@ -10,6 +10,7 @@ import tempfile
 import threading
 import unittest
 import weakref
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, call, patch
@@ -336,15 +337,62 @@ class AttachmentTests(unittest.TestCase):
         for dry_run, action in ((False, "Locking"), (True, "Would lock")):
             with (
                 self.subTest(dry_run=dry_run),
+                patch.object(tamper_lock.ctypes, "CDLL") as cdll,
                 patch.object(tamper_lock, "read_hardware_state", side_effect=(attached, detached)),
                 patch.object(tamper_lock, "lock_screen") as lock,
                 patch.object(tamper_lock.time, "sleep", side_effect=(None, KeyboardInterrupt)),
                 self.assertLogs(level="INFO") as log,
             ):
+                mock_hold_apis(cdll.return_value)
                 with self.assertRaises(KeyboardInterrupt):
                     tamper_lock.run_headless(once=False, dry_run=dry_run)
                 self.assertEqual(lock.call_args_list, [] if dry_run else [call()])
                 self.assertIn(f"INFO:root:{action}: external display detached", log.output)
+
+
+class HeadlessBacklightTests(unittest.TestCase):
+    def test_lid_backlight(self):
+        closed = tamper_lock.HardwareState(False, True, True, external_displays=frozenset())
+        opened, unknown = replace(closed, lid_closed=False), replace(closed, lid_closed=None)
+        docked = replace(closed, external_displays=frozenset({101}))
+        dim, lock = call.DisplayServicesSetBrightness(8, 0.0), call.lock_screen()
+        wake = call.DisplayServicesSetBrightness(8, 0.5)
+        for name, samples, readings, expected in (
+            ("close and open", (opened, closed, opened), (0.625, 0.625, 0.0), [dim, lock, wake]),
+            ("restart while closed", (closed, opened), (0.0, 0.0), [lock, wake]),
+            ("restart after opening", (opened, opened), (0.0, 0.5), [lock, wake]),
+            ("unreadable console", (closed, replace(opened, screen_locked=None)), (0.0, 0.0), [lock, wake]),
+            ("already locked", (closed, replace(opened, screen_locked=True)), (0.0, 0.0), [wake]),
+            ("external display", (docked,), (), [lock]),
+            ("unreadable lid", (docked, unknown), (), [lock, lock]),
+            ("API failure", (closed, closed, opened), (), [lock]),
+            ("dry run", (closed, opened), (), []),
+            ("once", (closed,), (), []),
+        ):
+            api = Mock()
+            mock_hold_apis(api)
+            levels = iter(readings)
+
+            def get(_panel, out):
+                if name == "API failure":
+                    raise OSError("DisplayServices unavailable")
+                out._obj.value = next(levels)
+                return 0
+
+            api.DisplayServicesGetBrightness.side_effect = get
+            with (
+                self.subTest(name=name),
+                patch.object(tamper_lock.ctypes, "CDLL", return_value=api),
+                patch.object(tamper_lock, "read_hardware_state", side_effect=samples),
+                patch.object(tamper_lock, "lock_screen", api.lock_screen),
+                patch.object(tamper_lock.time, "sleep", side_effect=[None] * (len(samples) - 1) + [KeyboardInterrupt]),
+                patch.object(tamper_lock.logging, "warning") as warning,
+            ):
+                once = name == "once"
+                with nullcontext() if once else self.assertRaises(KeyboardInterrupt):
+                    tamper_lock.run_headless(once=once, dry_run=name == "dry run")
+                self.assertEqual([c for c in api.method_calls if c[0] in ("DisplayServicesSetBrightness", "lock_screen")], expected)
+                self.assertEqual(warning.call_count, int(name == "API failure"))
 
 
 class PhysicalIdleTests(unittest.TestCase):
