@@ -68,11 +68,19 @@ Stopping or updating the guard while an undocked Mac is closed on the charger lo
 
 With the lid open on AC and no external display, the guard holds off macOS auto-lock after five minutes without physical input and turns off the built-in backlight after ten minutes once a check confirms that no app reports a `Video Wake Lock`.
 The open-lid hold ends on physical input or a session lock, or after more than ten seconds without confirming that the lid is open, AC is connected, and no external display is attached.
+On AC with exactly one external display that answers DDC/CI and reports input `0x19` (the Dell's Thunderbolt input), the guard also holds off auto-lock after five minutes, with the lid open or closed.
+At ten idle minutes, if no app reports a `Video Wake Lock`, the Dell enters standby without disconnecting its display or USB hub, and the built-in backlight turns off if the lid is open.
+If the display does not qualify, macOS auto-lock remains in charge while docked.
 After ten idle minutes, the guard requests the native macOS lock on the first physical input it observes, before restoring brightness.
 Opening while docked, unplugging with the lid open, and connecting or disconnecting an external display, keyboard, mouse, or Thunderbolt dock can also trigger the lock after ten idle minutes.
 The first observation of each device class establishes a baseline, so being already docked does not itself trigger a lock.
 Brief hardware changes can be missed between polls, and the first input or frame can get through before the lock.
 If the guard crashes, the brightness-up key brings the screen back, and its restart reapplies or clears the lid setting even if input monitoring no longer works.
+Before putting the Dell in standby, the guard records that a wake is owed.
+When the hold ends or the guard restarts, it requests a DDC/CI wake only if that marker exists and clears it after all attached DDC displays report that they are on.
+If the session has not locked since the standby request, the guard locks it before that wake, including when standby fails or the guard stops, updates, or restarts, so agents lose control until someone unlocks it.
+Wake retries pause when the display cable is disconnected and resume on reconnect, even if its registry ID changed.
+On shutdown the guard exits without waiting for the wake worker, which can retry for up to twenty seconds.
 Clicks, movement, scrolling, and gestures on the built-in trackpad count as physical input, read through a listen-only event tap because the trackpad reports nothing to the HID manager.
 Pointer events that an agent or another program posts do not count, but a virtual pointing device can.
 Unreadable physical devices, virtual keyboards, and remapped special keys that do not appear as ordinary physical input do not reset the idle timer.

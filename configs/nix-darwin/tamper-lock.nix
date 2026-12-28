@@ -19,6 +19,9 @@ in
       With a working pointer event tap, keep the Mac awake with the lid closed on AC and restore normal lid sleep on battery.
       With no external display, hold off auto-lock and turn off the backlight immediately when the lid closes on AC.
       With the lid open on AC and no external display, hold off auto-lock from halfway through the idle period and dim at the idle threshold if there is no Video Wake Lock.
+      On AC with a single DDC/CI display on input 0x19, hold off auto-lock from halfway through the idle period regardless of lid position.
+      At the idle threshold without a Video Wake Lock, put that display in standby and dim the built-in panel if the lid is open.
+      Request the lock before waking the external display on resumed physical input or hardware changes after the idle period.
       Lock immediately on lid open only if the previous closed-lid check was on AC and saw an unlocked session with no external display.
       Lock an unlocked session immediately when unplugged with the lid closed.
     '';
