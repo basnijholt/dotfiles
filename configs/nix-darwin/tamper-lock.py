@@ -291,18 +291,20 @@ def ddc_panel(op: str, entry: int) -> bool:
             if op == "wake":
                 return None  # Retry the wake write as well as the read.
 
-    if op != "wake" and get(0x60) & 0xFF != 0x19:
-        return False
-    if op == "standby":
-        return send(0x03, 0xD6, 0, 4) == 0
-    if op == "wake":
-        send(0x03, 0xD6, 0, 1)
-        time.sleep(0.5)
-    return get(0xD6) == 1
+    power = 4 if op == "standby" else 1
+    while op == "wake" or get(0x60) & 0xFF == 0x19:
+        if op != "probe":
+            send(0x03, 0xD6, 0, power)
+            time.sleep(0.5)
+        if get(0xD6) == power:
+            return True
+        if op != "standby":  # A lost standby write would leave the screen lit and unlocked, so retry until the alarm.
+            break
+    return False
 
 
 def ddc_transfer(op: str, fd: int) -> bool:
-    signal.alarm(20 if op == "wake" else 3)
+    signal.alarm(20 if op == "wake" else 5)
     if op != "wake":
         ids = external_display_ids(timeout=2)
         return bool(ids and len(ids) == 1 and ddc_panel(op, next(iter(ids))))
@@ -331,12 +333,13 @@ def launch_ddc(op: str) -> subprocess.Popen:
         )
 
 
-def online_displays(cg, *, builtin: bool) -> list[int]:
+def online_displays(cg, *, builtin: bool) -> list[int] | None:
     uint = ctypes.c_uint32
     online = bind(cg, "CGGetOnlineDisplayList", ctypes.c_int, uint, ctypes.POINTER(uint), ctypes.POINTER(uint))
     is_builtin = bind(cg, "CGDisplayIsBuiltin", uint, uint)
     displays, count = (uint * 3)(), uint()
-    DisplayHold.checked_call(online, len(displays), displays, ctypes.byref(count))
+    if online(len(displays), displays, ctypes.byref(count)):
+        return None
     return [entry for entry in displays[:count.value] if bool(is_builtin(entry)) == builtin]
 
 
@@ -378,7 +381,7 @@ class DisplayHold:
             self.cleanup.callback(self.checked_call, release, assertion.value)
 
     def dim(self, *, restore: bool = False) -> None:
-        display_id = next(iter(online_displays(self.cg, builtin=True)), None)
+        display_id = next(iter(online_displays(self.cg, builtin=True) or ()), None)
         if display_id is None:
             return
         if restore:
@@ -393,7 +396,7 @@ class DisplayHold:
 
     def poll(self, now: float, *, confirmed: bool, dim_due: bool, closed: bool = False) -> None:
         try:
-            if self.last_confirmation is None or self.failed:
+            if self.last_confirmation is None:
                 self.release()
                 if not confirmed or self.failed:
                     return
@@ -500,8 +503,9 @@ class LidControl:
     def on_ac(self) -> bool:
         return self.power_estimate() == kIOPSTimeRemainingUnlimited
 
-    def external_count(self) -> int:
-        return len(online_displays(self.cg, builtin=False))
+    def external_count(self) -> int | None:
+        displays = online_displays(self.cg, builtin=False)
+        return None if displays is None else len(displays)
 
     def set_awake(self, awake: bool) -> None:
         if self.dry_run:
@@ -543,10 +547,7 @@ class PhysicalIdle:
             if lid is not None:
                 self.check_console()
                 # When docked on AC, macOS itself needs this setting to stay on.
-                docked = False
-                with suppress(*HOLD_API_ERRORS):
-                    docked = lid.external_count() > 0
-                if not (lid.on_ac() and docked):
+                if not (lid.on_ac() and lid.external_count()):
                     self.allow_lid_sleep(lid, "lid sleep control stopping", closed=lid.closed())
         except HOLD_API_ERRORS as exc:
             error = error or exc
@@ -607,7 +608,8 @@ class PhysicalIdle:
         if eligible and not stop and self.sample is None:
             self.sample = HardwareSample(now)
             self.sample.start()
-        if stop or changed or self.was_locked or external != 1 or elapsed < sample_after:
+        # One failed display read keeps the hold; it still ends if it stays unconfirmed.
+        if stop or changed or self.was_locked or not self.lid or external not in (None, 1) or elapsed < sample_after:
             if self.hold.probed:
                 if external not in (None, 1) and not stop and unlocked and elapsed >= self.seconds:
                     self.lock_for_hardware(now, "external display attached" if external else "external display detached")

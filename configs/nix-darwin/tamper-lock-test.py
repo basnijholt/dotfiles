@@ -836,35 +836,27 @@ class PhysicalIdleTests(unittest.TestCase):
         self.assertNotIn(call("standby"), api.ddc.call_args_list)
         api.IOPMAssertionCreateWithName.assert_not_called()
 
-    def test_display_api_error_after_touch_does_not_prevent_wake(self):
+    def test_failed_display_read_keeps_the_dark_hold_and_still_wakes_on_touch(self):
         api = self.dock_with_ddc()
         self.real_mock_lid(api)
         api.CGDisplayIsBuiltin.return_value = False
         self.poll_docked()
         api.ddc.assert_any_call("standby")
-        self.input_at(1602)
-        api.CGGetOnlineDisplayList.__name__ = "CGGetOnlineDisplayList"
+        online = api.CGGetOnlineDisplayList.side_effect
         api.CGGetOnlineDisplayList.side_effect = None
         api.CGGetOnlineDisplayList.return_value = -1
-        with self.assertLogs(level="WARNING") as log:
-            self.poll_at(1602, locked=True)
-        self.assertIn("CGGetOnlineDisplayList failed", log.output[0])
+        self.poll_at(1602)
+        api.CGGetOnlineDisplayList.side_effect = online
+        self.poll_at(1603)
+        api.IOPMAssertionRelease.assert_not_called()
+        self.lock.assert_not_called()
+        self.assertEqual(api.ddc.call_args, call("standby"))
+        self.assertEqual(api.IOConnectCallScalarMethod.call_args.args[2][0], 1)
+        api.CGGetOnlineDisplayList.side_effect = None
+        self.input_at(1604)
+        self.poll_at(1604, locked=True)
         order = [c for c in api.mock_calls if c in (call.lock_screen(), call.ddc("wake"))]
-        self.assertEqual(order[-2:], [call.lock_screen(), call.ddc("wake")])
-        self.assertEqual(api.IOConnectCallScalarMethod.call_args.args[2][0], 0)
-
-    def test_display_api_error_locks_a_closed_session_before_clearing_lid_setting(self):
-        api = self.dock_with_ddc()
-        self.real_mock_lid(api)
-        self.poll_at(1000)
-        api.CGGetOnlineDisplayList.__name__ = "CGGetOnlineDisplayList"
-        api.CGGetOnlineDisplayList.side_effect = None
-        api.CGGetOnlineDisplayList.return_value = -1
-        self.lock.side_effect = lambda: self.assertEqual(api.IOConnectCallScalarMethod.call_args.args[2][0], 1)
-        with self.assertLogs(level="WARNING"):
-            self.poll_at(1001)
-        self.lock.assert_called_once()
-        self.assertEqual(api.IOConnectCallScalarMethod.call_args.args[2][0], 0)
+        self.assertEqual(order, [call.lock_screen(), call.ddc("wake")])
 
     def test_docked_brightness_restores_when_builtin_comes_back_online(self):
         api = self.dock_with_ddc()
@@ -948,7 +940,7 @@ class DDCTests(unittest.TestCase):
         self.assertEqual(calls[2].kwargs["pass_fds"], (9,))
         self.assertTrue(calls[3].kwargs["start_new_session"])
 
-    def test_probe_and_standby_retry_invalid_ddc_then_validate_input(self):
+    def test_probe_and_standby_retry_until_confirmed_but_never_on_another_input(self):
         api = Mock()
         api.IOAVServiceWriteI2C.return_value = 0
 
@@ -968,12 +960,18 @@ class DDCTests(unittest.TestCase):
             patch.object(tamper_lock, "video_wake_lock", return_value=False) as video,
             patch.object(tamper_lock.signal, "alarm"), patch.object(tamper_lock.time, "sleep"),
         ):
-            for op in ("probe", "standby"):
-                replies = iter([(0x60, 0x1919, False)] * 2 + [(0x60, 0x1919, True)] + [(0xD6, 1, False)] * 2 + [(0xD6, 1, True)])
+            source, power, standby = b"\x01\x60", b"\x01\xd6", b"\x03\xd6\x00\x04"
+            for op, power_replies, expected in (
+                ("probe", [(0xD6, 1, False)] * 2 + [(0xD6, 1, True)], [power] * 3),
+                # The first standby write is lost, and the Dell answers badly while it goes dark.
+                ("standby", [(0xD6, 1, True), (0x60, 0x1919, True), (0xD6, 4, False), (0xD6, 4, True)],
+                 [standby, power, source, standby, power, power]),
+            ):
+                replies = iter([(0x60, 0x1919, False)] * 2 + [(0x60, 0x1919, True)] + power_replies)
                 api.IOAVServiceWriteI2C.reset_mock()
                 self.assertTrue(tamper_lock.ddc_transfer(op, 0))
                 frames = [c.args[3][1:-1] for c in api.IOAVServiceWriteI2C.call_args_list]
-                self.assertEqual(frames, [b"\x01\x60"] * 3 + ([b"\x01\xd6"] * 3 if op == "probe" else [b"\x03\xd6\x00\x04"]))
+                self.assertEqual(frames, [source] * 3 + expected)
             replies = iter([(0x60, 0x1918, True)])
             api.IOAVServiceWriteI2C.reset_mock()
             self.assertFalse(tamper_lock.ddc_transfer("standby", 0))
