@@ -105,7 +105,8 @@ When the lid is open and the backlight is off, the guard requests a lock before 
 After a restart, someone must open the lid and log in locally because of FileVault.
 
 On the personal M5, select the headless profile with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.
-Use `nixswitch` to return to the daily profile.
+To return to the daily profile, open the lid and check that the built-in screen is lit before running `nixswitch`.
+If the built-in screen stays dark after a profile switch, logout or restart, press the brightness-up key.
 
 ### Dedicated headless Homebrew setup
 
