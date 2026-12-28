@@ -778,14 +778,24 @@ class PhysicalIdleTests(unittest.TestCase):
         self.lock.assert_called_once()
         api.ddc.assert_called_with("wake")
 
-    def test_unconfirmed_standby_locks(self):
-        api = self.dock_with_ddc()
+    def test_unconfirmed_standby_locks_before_lighting_either_panel(self):
+        api = self.open_dock()
         api.ddc_result.side_effect = lambda op: int(op == "standby")
-        self.poll_docked()
+        self.poll_docked(replace(self.docked, lid_closed=False))
         self.poll_at(1602)
-        order = [c for c in api.mock_calls if c in (call.lock_screen(), call.ddc("standby"), call.ddc("wake"))]
-        self.assertEqual(order, [call.ddc("standby"), call.lock_screen(), call.ddc("wake")])
-        api.IOPMAssertionRelease.assert_called_once_with(42)
+        steps = [
+            call.ddc("standby"), call.DisplayServicesSetBrightness(8, 0.0), call.lock_screen(),
+            call.ddc("wake"), call.DisplayServicesSetBrightness(8, 0.625), call.IOPMAssertionRelease(42),
+        ]
+        self.assertEqual([c for c in api.mock_calls if c in steps], steps)
+
+    def test_lock_seen_only_by_worker_is_not_repeated_before_the_wake(self):
+        api = self.dock_with_ddc()
+        self.poll_docked()
+        self.poll_at(1602, replace(self.docked, screen_locked=True))
+        self.poll_at(1603)
+        self.lock.assert_not_called()
+        api.ddc.assert_called_with("wake")
 
     def test_failed_probe_repeats_only_when_display_set_changes_or_after_input(self):
         api = self.dock_with_ddc()
@@ -824,7 +834,7 @@ class PhysicalIdleTests(unittest.TestCase):
         self.assertEqual(api.method_calls[0], call.lock_screen())
         api.ddc.assert_called_once_with("wake")
 
-    def test_open_dock_dims_builtin_and_native_lock_wakes(self):
+    def open_dock(self):
         api = self.dock_with_ddc()
         self.idle.lid.closed.return_value = False
 
@@ -835,6 +845,10 @@ class PhysicalIdleTests(unittest.TestCase):
         api.CGGetOnlineDisplayList.side_effect = online
         api.CGMainDisplayID.return_value = 9
         api.CGDisplayIsBuiltin.side_effect = lambda entry: entry == 8
+        return api
+
+    def test_open_dock_dims_builtin_and_native_lock_wakes(self):
+        api = self.open_dock()
         self.poll_docked(replace(self.docked, lid_closed=False))
         api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
         self.poll_at(1602, locked=True)

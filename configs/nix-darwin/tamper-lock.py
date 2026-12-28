@@ -338,13 +338,6 @@ def launch_ddc(op: str) -> subprocess.Popen | None:
         )
 
 
-def note_lock() -> None:
-    """Do not lock again before the wake: the user may have authenticated on another display by then."""
-    with suppress(OSError):
-        if DDC_LOCK.stat().st_size == WAKE_AND_LOCK:
-            os.truncate(DDC_LOCK, WAKE)
-
-
 def online_displays(cg, *, builtin: bool) -> list[int]:
     uint = ctypes.c_uint32
     online = bind(cg, "CGGetOnlineDisplayList", ctypes.c_int, uint, ctypes.POINTER(uint), ctypes.POINTER(uint))
@@ -456,22 +449,25 @@ class DisplayHold:
     def poll_ddc(self, external: int | None, *, single: bool = False) -> None:
         if self.dry_run:
             return
+        changed = False
         if self.ddc_job is not None:
             op, child = self.ddc_job
             result = child.poll()
             if result is None:
                 return
             self.ddc_job = None
-            if (op == "probe" and self.probed is False) or (op == "standby" and result and self.probed):
-                self.release()
+            changed = (op == "probe" and self.probed is False) or (op == "standby" and result and self.probed)
+            if changed:
                 self.probed = not result
         if external != 0 and not (self.probed and self.brightness_checked):
             with suppress(OSError):
                 owed = DDC_LOCK.stat().st_size
                 if owed == WAKE_AND_LOCK:
                     self.lock()
-                if owed and self.start_ddc("wake"):
-                    return
+                if owed:
+                    self.start_ddc("wake")
+        if changed:
+            self.release()
         with suppress(OSError):
             if single and self.probed is None and not self.failed and self.start_ddc("probe"):
                 self.probed = False
@@ -572,14 +568,19 @@ class PhysicalIdle:
         if error is not None:
             logging.warning("Lid sleep control unavailable: %s", error)
 
+    def note_lock(self) -> None:
+        """Do not lock again on lid open or before the wake: the user may authenticate before the next check."""
+        self.closed_unattended = False
+        with suppress(OSError):
+            if not self.dry_run and DDC_LOCK.stat().st_size == WAKE_AND_LOCK:
+                os.truncate(DDC_LOCK, WAKE)
+
     def check_console(self) -> bool | None:
         locked = read_screen_locked()
         if locked is None:
             return None
         if locked:
-            self.closed_unattended = False
-            if not self.dry_run:
-                note_lock()
+            self.note_lock()
         was_locked, self.was_locked = self.was_locked, locked
         if was_locked and not locked:
             # Authentication (including Touch ID) may not deliver a HID value.
@@ -684,7 +685,7 @@ class PhysicalIdle:
         """Update the lock baseline and return True if this poll should stop."""
         if curr.screen_locked is True:
             self.was_locked = True
-            self.closed_unattended = False
+            self.note_lock()
             self.invalidate_hardware()
             return True
         self.hardware, reason = evaluate_transition(self.hardware, curr, startup_attachments=False)
@@ -699,11 +700,10 @@ class PhysicalIdle:
         self.request_lock(reason)
 
     def request_lock(self, reason: str) -> None:
-        self.closed_unattended = False  # The user may authenticate before we observe the lock.
         logging.info("%s: %s", "Would lock" if self.dry_run else "Locking", reason)
         if not self.dry_run:
             lock_screen()
-            note_lock()
+        self.note_lock()
 
 
 def bind(library, name, restype, *argtypes):
