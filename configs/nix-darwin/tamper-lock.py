@@ -10,13 +10,14 @@ import argparse
 import ctypes
 import fcntl
 import logging
+import os
 import plistlib
 import signal
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from functools import reduce
 from operator import xor
@@ -32,6 +33,7 @@ ATTACHMENT_LABELS = {
 IOKIT = "/System/Library/Frameworks/IOKit.framework/IOKit"
 CORE_FOUNDATION = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
 CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
+DDC_LOCK = Path.home() / ".tamper-lock-ddc.lock"
 
 
 @dataclass(frozen=True)
@@ -279,45 +281,50 @@ def ddc_panel(op: str, entry: int) -> bool:
         return write(av, 0x37, 0x51, frame + bytes([reduce(xor, frame, 0x6E ^ 0x51)]), len(frame) + 1)
 
     def get(code):
-        if send(0x01, code):
-            return None
-        time.sleep(0.05)
         reply = (ctypes.c_ubyte * 11)()
-        if (not read(av, 0x37, 0x51, reply, len(reply)) and not reduce(xor, reply, 0x50)
-                and bytes(reply[:5]) == bytes((0x6E, 0x88, 2, 0, code))):
-            return reply[8] << 8 | reply[9]
-        return None
+        while True:
+            status = send(0x01, code)
+            time.sleep(0.05)
+            if (not status and not read(av, 0x37, 0x51, reply, len(reply)) and not reduce(xor, reply, 0x50)
+                    and bytes(reply[:5]) == bytes((0x6E, 0x88, 2, 0, code))):
+                return reply[8] << 8 | reply[9]
+            if op == "wake":
+                return None  # Retry the wake write as well as the read.
 
+    if op != "wake" and get(0x60) & 0xFF != 0x19:
+        return False
+    if op == "standby":
+        return send(0x03, 0xD6, 0, 4) == 0
     if op == "wake":
         send(0x03, 0xD6, 0, 1)
         time.sleep(0.5)
-        return get(0xD6) == 1
-    source = get(0x60)
-    if source is None or source & 0xFF != 0x19:
-        return False
-    return get(0xD6) == 1 if op == "probe" else send(0x03, 0xD6, 0, 4) == 0
+    return get(0xD6) == 1
 
 
 def ddc_transfer(op: str, fd: int) -> bool:
     signal.alarm(20 if op == "wake" else 3)
     if op != "wake":
         ids = external_display_ids(timeout=2)
-        return bool(ids and len(ids) == 1 and (op == "probe" or video_wake_lock() is False)
-                    and ddc_panel(op, next(iter(ids))))
+        return bool(ids and len(ids) == 1 and ddc_panel(op, next(iter(ids))))
     fcntl.flock(fd, fcntl.LOCK_EX)
+    if not os.fstat(fd).st_size:
+        return True
     while (ids := external_display_ids(timeout=2)) != frozenset():
         if ids and all([ddc_panel(op, entry) for entry in ids]):  # Do not skip later panels after a failure.
+            os.ftruncate(fd, 0)
             return True
         time.sleep(0.45)
     return False
 
 
 def launch_ddc(op: str) -> subprocess.Popen:
-    with (Path.home() / ".tamper-lock-ddc.lock").open("a") as bus:
+    with DDC_LOCK.open("a") as bus:
         fd = bus.fileno()
         # Reserve the bus before spawning so a shutdown wake can never overtake standby.
         if op != "wake":
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if op == "standby":
+                os.ftruncate(fd, 1)
         return subprocess.Popen(
             [sys.executable, "-I", "-B", "-S", __file__, "--ddc", op, str(fd)],
             pass_fds=(fd,), stderr=subprocess.DEVNULL, start_new_session=op == "wake",
@@ -329,9 +336,8 @@ def online_displays(cg, *, builtin: bool) -> list[int]:
     online = bind(cg, "CGGetOnlineDisplayList", ctypes.c_int, uint, ctypes.POINTER(uint), ctypes.POINTER(uint))
     is_builtin = bind(cg, "CGDisplayIsBuiltin", uint, uint)
     displays, count = (uint * 3)(), uint()
-    if not online(len(displays), displays, ctypes.byref(count)):
-        return [entry for entry in displays[:count.value] if bool(is_builtin(entry)) == builtin]
-    return []
+    DisplayHold.checked_call(online, len(displays), displays, ctypes.byref(count))
+    return [entry for entry in displays[:count.value] if bool(is_builtin(entry)) == builtin]
 
 
 class DisplayHold:
@@ -342,9 +348,9 @@ class DisplayHold:
         self.last_confirmation: float | None = None
         self.failed = self.brightness_checked = False
         self.cleanup = ExitStack()
-        self.wake_pending = True  # A killed predecessor could have left the Dell dark.
         self.ddc_job: tuple[str, subprocess.Popen] | None = None
         self.probed: bool | None = None
+        self.dimmed: float | None = None
 
     @staticmethod
     def checked_call(fn, *args) -> None:
@@ -354,7 +360,7 @@ class DisplayHold:
 
     def acquire(self) -> None:
         ptr, uint, status = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
-        iokit, cf = (ctypes.CDLL(path) for path in (IOKIT, CORE_FOUNDATION))
+        iokit, cf, self.cg = (ctypes.CDLL(path) for path in (IOKIT, CORE_FOUNDATION, CORE_GRAPHICS))
         display = ctypes.CDLL("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices")
         self.get_brightness = bind(display, "DisplayServicesGetBrightness", status, uint, ctypes.POINTER(ctypes.c_float))
         self.set_brightness = bind(display, "DisplayServicesSetBrightness", status, uint, ctypes.c_float)
@@ -371,28 +377,31 @@ class DisplayHold:
             self.checked_call(create, assertion_type, kIOPMAssertionLevelOn, name, ctypes.byref(assertion))
             self.cleanup.callback(self.checked_call, release, assertion.value)
 
-    def dim(self) -> None:
-        display_id = next(iter(online_displays(ctypes.CDLL(CORE_GRAPHICS), builtin=True)), None)
+    def dim(self, *, restore: bool = False) -> None:
+        display_id = next(iter(online_displays(self.cg, builtin=True)), None)
         if display_id is None:
             return
-        brightness = ctypes.c_float()
-        self.checked_call(self.get_brightness, display_id, ctypes.byref(brightness))
-        if brightness.value:
-            self.cleanup.callback(self.checked_call, self.set_brightness, display_id, brightness.value)
-            self.checked_call(self.set_brightness, display_id, 0.0)
+        if restore:
+            self.checked_call(self.set_brightness, display_id, self.dimmed)
+            self.dimmed = None
+        elif self.dimmed is None:
+            brightness = ctypes.c_float()
+            self.checked_call(self.get_brightness, display_id, ctypes.byref(brightness))
+            if brightness.value:
+                self.dimmed = brightness.value
+                self.checked_call(self.set_brightness, display_id, 0.0)
 
     def poll(self, now: float, *, confirmed: bool, dim_due: bool, closed: bool = False) -> None:
-        if self.failed:
-            return
         try:
+            if self.last_confirmation is None or self.failed:
+                self.release()
+                if not confirmed or self.failed:
+                    return
+                if not self.dry_run:
+                    self.acquire()
+                logging.info("%s auto-lock", "Would hold off" if self.dry_run else "Holding off")
             if confirmed:
-                if self.last_confirmation is None:
-                    if not self.dry_run:
-                        self.acquire()
-                    logging.info("%s auto-lock", "Would hold off" if self.dry_run else "Holding off")
                 self.last_confirmation = now
-            if self.last_confirmation is None:
-                return
             if now - self.last_confirmation > 10:
                 self.release()
             elif dim_due and not self.brightness_checked and not self.dry_run:
@@ -407,8 +416,9 @@ class DisplayHold:
             self.release(error=exc)
 
     def release(self, *, error: Exception | None = None) -> None:
-        if self.probed and self.brightness_checked:
-            self.wake_pending = True
+        if self.dimmed is not None:
+            with suppress(*HOLD_API_ERRORS):  # The built-in panel can disappear during a lid transition.
+                self.dim(restore=True)
         try:
             self.cleanup.close()
         except HOLD_API_ERRORS as exc:
@@ -418,49 +428,39 @@ class DisplayHold:
             self.failed = True
         if self.last_confirmation is not None:
             logging.info("%s auto-lock hold", "Would end" if self.dry_run else "Ending")
-        self.last_confirmation = None
-        self.brightness_checked = False
+        self.last_confirmation, self.brightness_checked = None, False
 
     def start_ddc(self, op: str) -> bool:
-        if self.dry_run or self.ddc_job is not None:
-            return False
-        try:
-            self.ddc_job = op, launch_ddc(op)
-        except BlockingIOError:
-            return False
-        except OSError as exc:
-            self.release(error=exc)
-            return False
-        return True
+        if not self.dry_run and self.ddc_job is None:
+            with suppress(OSError):
+                self.ddc_job = op, launch_ddc(op)
+                return True
+        return False
 
-    def poll_ddc(self, docked: bool | None, *, single: bool = False) -> None:
+    def poll_ddc(self, external: int | None, *, single: bool = False) -> None:
+        if self.dry_run:
+            return
         if self.ddc_job is not None:
             op, child = self.ddc_job
             result = child.poll()
             if result is None:
                 return
             self.ddc_job = None
-            if op == "wake":
-                self.wake_pending = bool(result)
-            elif op == "probe" and self.probed is False:
-                if not result:
-                    self.release()  # The built-in-only hold may predate this dock.
-                self.probed = not result
-            elif op == "standby" and result and self.probed:
+            if (op == "probe" and self.probed is False) or (op == "standby" and result and self.probed):
                 self.release()
-                self.probed = False
-        if self.wake_pending and docked is not False:
-            self.start_ddc("wake")
-        elif single and not self.wake_pending and self.probed is None and not self.failed and self.start_ddc("probe"):
+                self.probed = not result
+        if external != 0 and not (self.probed and self.brightness_checked):
+            with suppress(OSError):
+                if DDC_LOCK.stat().st_size and self.start_ddc("wake"):
+                    return
+        if single and self.probed is None and not self.failed and self.start_ddc("probe"):
             self.probed = False
 
     def stop(self) -> None:
         self.release()
-        if self.ddc_job and self.ddc_job[0] == "wake" and self.ddc_job[1].poll() in (None, 0):
-            return
-        self.ddc_job = None
-        if self.wake_pending:
-            self.start_ddc("wake")
+        if self.ddc_job and self.ddc_job[0] != "wake":
+            self.ddc_job = None
+        self.poll_ddc(None)
 
 
 kPMSetClamshellSleepState = 12
@@ -500,8 +500,8 @@ class LidControl:
     def on_ac(self) -> bool:
         return self.power_estimate() == kIOPSTimeRemainingUnlimited
 
-    def docked(self) -> bool:
-        return bool(online_displays(self.cg, builtin=False))
+    def external_count(self) -> int:
+        return len(online_displays(self.cg, builtin=False))
 
     def set_awake(self, awake: bool) -> None:
         if self.dry_run:
@@ -531,7 +531,7 @@ class PhysicalIdle:
         locking = lid.awake is not False and closed is not False and not self.was_locked
         if locking:
             self.lock_for_hardware(time.monotonic(), reason)
-        if closed is not False:
+        if closed is not False or self.hold.probed:
             self.hold.release()  # No later poll is guaranteed before the Mac sleeps.
         if lid.awake is not False:
             lid.set_awake(False)
@@ -543,7 +543,10 @@ class PhysicalIdle:
             if lid is not None:
                 self.check_console()
                 # When docked on AC, macOS itself needs this setting to stay on.
-                if not (lid.on_ac() and lid.docked()):
+                docked = False
+                with suppress(*HOLD_API_ERRORS):
+                    docked = lid.external_count() > 0
+                if not (lid.on_ac() and docked):
                     self.allow_lid_sleep(lid, "lid sleep control stopping", closed=lid.closed())
         except HOLD_API_ERRORS as exc:
             error = error or exc
@@ -580,46 +583,46 @@ class PhysicalIdle:
     def poll_hardware(self, *, allow_hold: bool) -> None:
         unlocked = self.check_console()  # Keep noticing native lock/unlock without HID input.
         now = time.monotonic()
-        docked = self.lid.docked() if self.lid else None
-        closed = self.lid.closed() if self.lid else None
+        external = closed = None
         elapsed = now - self.last_input
         try:
-            if self.lid and self.poll_lid(self.lid, now, closed=closed, docked=bool(docked)):
-                self.hold.poll_ddc(docked)
-                return
+            if self.lid:
+                external, closed = self.lid.external_count(), self.lid.closed()
+                if self.poll_lid(self.lid, now, closed=closed, docked=bool(external)):
+                    self.hold.poll_ddc(external)
+                    return
         except HOLD_API_ERRORS as exc:
             self.stop_lid(exc)
-            closed = docked = None
+            external = closed = None
         sample_after = self.seconds / 2 if allow_hold else self.seconds  # The hold must start before macOS locks.
         eligible = unlocked is True and elapsed >= sample_after
         if not eligible:
             # An unreadable console pauses polling and retires the sweep, but is not a lock.
             self.invalidate_hardware(keep_baseline=unlocked is None)
         curr = self.take_usable_sample(now)
-        before = self.hardware.external_displays if self.hardware else None
-        displays = curr.external_displays if curr else None
-        changed = before is not None and displays is not None and before != displays
+        displays = getattr(curr, "external_displays", None)
+        changed = displays is not None and getattr(self.hardware, "external_displays", None) not in (None, displays)
         stop = curr is not None and self.apply_sample(curr, now, elapsed)
         # Start the next hardware read before the playback check, which blocks this loop.
         if eligible and not stop and self.sample is None:
             self.sample = HardwareSample(now)
             self.sample.start()
-        if stop or changed or self.was_locked or not docked or elapsed < sample_after:
+        if stop or changed or self.was_locked or external != 1 or elapsed < sample_after:
             if self.hold.probed:
-                if docked is False and not stop and unlocked and elapsed >= self.seconds:
-                    self.lock_for_hardware(now, "external display detached")
+                if external not in (None, 1) and not stop and unlocked and elapsed >= self.seconds:
+                    self.lock_for_hardware(now, "external display attached" if external else "external display detached")
                 self.hold.release()
             self.hold.probed = None
-        single = bool(eligible and not stop and allow_hold and docked and self.lid.awake is not False
+        single = bool(eligible and not stop and allow_hold and external == 1 and self.lid.awake is not False
                       and displays and len(displays) == 1 and curr.ac_connected)
-        self.hold.poll_ddc(docked, single=single)
+        self.hold.poll_ddc(external, single=single)
         # Keep the undocked restore on the next poll, behind the lock screen.
-        if allow_hold and not stop and (not closed or docked) and not self.closed_unattended:
+        if allow_hold and not stop and (not closed or external) and not self.closed_unattended:
             if elapsed < self.seconds / 2 or self.was_locked:
                 self.hold.release()
             else:
-                undocked = not closed and curr and curr.ac_connected and curr.lid_closed is False and displays == frozenset()
-                confirmed = undocked or (single and self.hold.probed and not self.hold.wake_pending)
+                undocked = curr and curr.ac_connected and curr.lid_closed is False and displays == frozenset()
+                confirmed = (single and self.hold.probed) or (not closed and undocked)
                 self.hold.poll(now, confirmed=bool(confirmed), dim_due=elapsed >= self.seconds, closed=closed is True)
 
     def poll_lid(self, lid: LidControl, now: float, *, closed: bool | None, docked: bool) -> bool:
@@ -630,19 +633,16 @@ class PhysicalIdle:
             self.lock_for_hardware(now, "lid opened")
         if not lid.on_ac():
             self.closed_unattended = False
-            if closed is False and self.hold.probed:
-                if unlocked and now - self.last_input >= self.seconds:
-                    self.lock_for_hardware(now, "AC power disconnected")
-                    opening = True
-                self.hold.release()
+            if closed is False and self.hold.probed and unlocked and now - self.last_input >= self.seconds:
+                self.lock_for_hardware(now, "AC power disconnected")
+                opening = True
             return self.allow_lid_sleep(lid, "AC power disconnected", closed=closed) or opening
         if closed is not None:
             self.closed_unattended = closed and unlocked and not docked
-        if not self.hold.probed:
-            if self.closed_unattended:
-                self.hold.poll(now, confirmed=closed is True, dim_due=True, closed=True)
-            elif closed:
-                self.hold.release()
+        if self.closed_unattended and not self.hold.probed:
+            self.hold.poll(now, confirmed=closed is True, dim_due=True, closed=True)
+        elif closed and not self.hold.probed:
+            self.hold.release()
         lid.set_awake(True)  # Repeat every poll, because powerd shares this setting and clears it on wake.
         return opening
 

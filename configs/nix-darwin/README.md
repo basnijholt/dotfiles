@@ -76,7 +76,8 @@ Opening while docked, unplugging with the lid open, and connecting or disconnect
 The first observation of each device class establishes a baseline, so being already docked does not itself trigger a lock.
 Brief hardware changes can be missed between polls, and the first input or frame can get through before the lock.
 If the guard crashes, the brightness-up key brings the screen back, and its restart reapplies or clears the lid setting even if input monitoring no longer works.
-Ending a docked hold after standby, or restarting the guard, requests a DDC/CI wake for each attached external display and retries until the displays report that they are on.
+Before putting the Dell in standby, the guard records that a wake is owed.
+When the hold ends or the guard restarts, it requests a DDC/CI wake only if that marker exists and clears it after all attached DDC displays report that they are on.
 Wake retries pause when the display cable is disconnected and resume on reconnect, even if its registry ID changed.
 On shutdown the guard exits without waiting for the wake worker, which can retry for up to twenty seconds.
 Clicks, movement, scrolling, and gestures on the built-in trackpad count as physical input, read through a listen-only event tap because the trackpad reports nothing to the HID manager.
