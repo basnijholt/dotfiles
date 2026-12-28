@@ -144,12 +144,12 @@ def read_hardware_state() -> HardwareState:
 
 def evaluate_transition(prev: HardwareState | None, curr: HardwareState) -> tuple[HardwareState, str | None]:
     """Compare usable samples from an unlocked session."""
-    state = curr if prev is None else replace(
-        prev, **{key: value for key, value in vars(curr).items() if value is not None},
-    )
+    if prev is None:
+        return curr, None
+    state = replace(prev, **{key: value for key, value in vars(curr).items() if value is not None})
     attachment_reason = detachment_reason = None
     for key, label in ATTACHMENT_LABELS.items():
-        before = getattr(prev, key, None)
+        before = getattr(prev, key)
         after = getattr(curr, key)
         if before is None or after is None:
             continue
@@ -157,12 +157,11 @@ def evaluate_transition(prev: HardwareState | None, curr: HardwareState) -> tupl
             attachment_reason = attachment_reason or f"{label} attached"
         elif before - after:
             detachment_reason = detachment_reason or f"{label} detached"
-    if prev is not None:
-        if prev.lid_closed is True and curr.lid_closed is False:
-            return state, "lid opened"
-        # Lid control owns closed-lid AC loss; the hardware sweep can see it before powerd.
-        if state.lid_closed is False and prev.ac_connected is True and curr.ac_connected is False:
-            return state, "AC power disconnected"
+    if prev.lid_closed is True and curr.lid_closed is False:
+        return state, "lid opened"
+    # Lid control owns closed-lid AC loss; the hardware sweep can see it before powerd.
+    if state.lid_closed is False and prev.ac_connected is True and curr.ac_connected is False:
+        return state, "AC power disconnected"
     return state, attachment_reason or detachment_reason  # Prefer additions in the same sample.
 
 
@@ -340,7 +339,7 @@ class DisplayHold:
             self.checked_call(create, assertion_type, kIOPMAssertionLevelOn, name, ctypes.byref(assertion))
             self.cleanup.callback(self.checked_call, release, assertion.value)
 
-    def dim(self, *, restore: bool = False) -> None:
+    def dim(self, *, restore: bool = False, closed: bool = False) -> None:
         display_id = next(iter(online_displays(self.cg, builtin=True)), None)
         if display_id is None:
             return
@@ -350,7 +349,7 @@ class DisplayHold:
         else:
             brightness = ctypes.c_float()
             self.checked_call(self.get_brightness, display_id, ctypes.byref(brightness))
-            self.dimmed = brightness.value or 0.5
+            self.dimmed = brightness.value or (0.5 if closed else None)
             if brightness.value:
                 self.checked_call(self.set_brightness, display_id, 0.0)
 
@@ -375,7 +374,7 @@ class DisplayHold:
                         return
                     self.brightness_checked = True
                 if self.dimmed is None and not (closed and self.probed):
-                    self.dim()  # Repeat, because the built-in panel can be missing from one display list.
+                    self.dim(closed=closed)  # Repeat, because the built-in panel can be missing from one display list.
         except HOLD_API_ERRORS as exc:
             self.release(error=exc)
 

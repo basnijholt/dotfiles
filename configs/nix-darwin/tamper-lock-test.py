@@ -445,6 +445,18 @@ class PhysicalIdleTests(unittest.TestCase):
         ])
         self.assertEqual(len(log.output), 3)  # Start, lock, end.
 
+    def test_hold_leaves_an_already_dark_open_panel_alone(self):
+        api = self.hold_apis().return_value
+        api.DisplayServicesGetBrightness.side_effect = None  # Leave the zero-initialized output alone.
+        api.DisplayServicesGetBrightness.return_value = 0
+        self.hold_at_threshold()
+        self.poll_at(1601, self.open_on_ac)
+        self.input_at(1602)
+        self.poll_at(1602)
+        api.DisplayServicesSetBrightness.assert_not_called()
+        self.assertEqual(api.DisplayServicesGetBrightness.call_count, 2)
+        api.IOPMAssertionRelease.assert_called_once_with(42)
+
     def test_unplugging_while_dark_locks_before_next_poll_restores_brightness(self):
         api = self.hold_apis().return_value
         api.attach_mock(self.lock, "lock_screen")
