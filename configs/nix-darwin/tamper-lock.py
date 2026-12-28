@@ -34,6 +34,7 @@ CORE_GRAPHICS = "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"
 # Serializes DDC transfers. Its size says what a dark external display is owed; zero is nothing.
 DDC_LOCK = Path.home() / ".tamper-lock-ddc.lock"
 WAKE_AND_LOCK, WAKE = 1, 2
+PHYSICAL_IDLE_SECONDS = 600
 BATTERY_GRACE_SECONDS = 120
 
 
@@ -168,7 +169,8 @@ def evaluate_transition(prev: HardwareState | None, curr: HardwareState) -> tupl
     if prev is not None:
         if prev.lid_closed is True and curr.lid_closed is False:
             return state, "lid opened"
-        if prev.ac_connected is True and curr.ac_connected is False:
+        # Lid control owns closed-lid AC loss; the hardware sweep can see it before powerd.
+        if state.lid_closed is False and prev.ac_connected is True and curr.ac_connected is False:
             return state, "AC power disconnected"
     return state, attachment_reason
 
@@ -496,8 +498,7 @@ class LidControl:
 
 
 class PhysicalIdle:
-    def __init__(self, seconds: int, *, dry_run: bool) -> None:
-        self.seconds = seconds
+    def __init__(self, *, dry_run: bool) -> None:
         self.dry_run = dry_run
         self.last_input = time.monotonic()
         self.was_locked = False
@@ -508,7 +509,6 @@ class PhysicalIdle:
         )
         self.lid: LidControl | None = None
         self.closed_unattended = False  # An unlocked session to secure on opening the lid.
-        self.closed_docked: bool | None = None  # Last dock state with the lid closed on AC.
         self.battery_since: float | None = None
 
     def allow_lid_sleep(self, lid: LidControl, reason: str, *, closed: bool | None) -> bool:
@@ -523,25 +523,13 @@ class PhysicalIdle:
             lid.set_awake(False)
         return locking
 
-    def stop_lid(self, error: Exception | None = None, *, keep_on_ac: bool = False) -> None:
-        lid, self.lid = self.lid, None
-        self.closed_unattended = False
-        if lid is not None:
-            self.check_console()
-            try:
-                if keep_on_ac and lid.on_ac():
-                    return  # Leave it in place for the next guard.
-            except HOLD_API_ERRORS as exc:
-                error = error or exc
+    def stop_lid(self) -> None:
+        self.check_console()  # Record any native lock before the display cleanup.
+        if self.lid is not None and not self.lid.on_ac():
             closed = None
-            try:
-                closed = lid.closed()
-            except HOLD_API_ERRORS as exc:
-                error = error or exc
-            # If even the clear fails, exit so launchd retries with fresh handles.
-            self.allow_lid_sleep(lid, "lid sleep control stopping", closed=closed)
-        if error is not None:
-            logging.warning("Lid sleep control unavailable: %s", error)
+            with suppress(*HOLD_API_ERRORS):
+                closed = self.lid.closed()
+            self.allow_lid_sleep(self.lid, "lid sleep control stopping", closed=closed)
 
     def note_lock(self) -> None:
         """Do not lock again on lid open or before the wake: the user may authenticate before the next check."""
@@ -567,7 +555,7 @@ class PhysicalIdle:
         elapsed = now - self.last_input
         self.last_input = now  # Consume the idle interval before checking or locking.
         self.invalidate_hardware()
-        if elapsed >= self.seconds and self.check_console():
+        if elapsed >= PHYSICAL_IDLE_SECONDS and self.check_console():
             self.request_lock("physical input resumed after idle")
 
     def invalidate_hardware(self, *, keep_baseline: bool = False) -> None:
@@ -581,16 +569,12 @@ class PhysicalIdle:
         now = time.monotonic()
         external = closed = None
         elapsed = now - self.last_input
-        try:
-            if self.lid:
-                external, closed = self.lid.external_count(), self.lid.closed()
-                if self.poll_lid(self.lid, now, closed=closed, docked=bool(external)):
-                    self.hold.poll_ddc(external)
-                    return
-        except HOLD_API_ERRORS as exc:
-            self.stop_lid(exc)
-            external = closed = None
-        sample_after = self.seconds / 2 if allow_hold else self.seconds  # The hold must start before macOS locks.
+        if self.lid:
+            external, closed = self.lid.external_count(), self.lid.closed()
+            if self.poll_lid(self.lid, now, closed=closed, docked=bool(external)):
+                self.hold.poll_ddc(external)
+                return
+        sample_after = PHYSICAL_IDLE_SECONDS / 2 if allow_hold else PHYSICAL_IDLE_SECONDS  # The hold must start before macOS locks.
         eligible = unlocked is True and elapsed >= sample_after
         if not eligible:
             # An unreadable console pauses polling and retires the sweep, but is not a lock.
@@ -605,7 +589,7 @@ class PhysicalIdle:
             self.sample.start()
         if stop or changed or self.was_locked or external != 1 or elapsed < sample_after:
             if self.hold.probed:
-                if external not in (None, 1) and not stop and unlocked and elapsed >= self.seconds:
+                if external not in (None, 1) and not stop and unlocked and elapsed >= PHYSICAL_IDLE_SECONDS:
                     self.lock_for_hardware(now, "external display attached" if external else "external display detached")
                 self.hold.release()
             self.hold.probed = None
@@ -614,12 +598,12 @@ class PhysicalIdle:
         self.hold.poll_ddc(external, single=single)
         # Keep the undocked restore on the next poll, behind the lock screen.
         if not stop and (not closed or external) and not self.closed_unattended:
-            if not allow_hold or elapsed < self.seconds / 2 or self.was_locked:
+            if not allow_hold or elapsed < PHYSICAL_IDLE_SECONDS / 2 or self.was_locked:
                 self.hold.release()
             else:
                 undocked = curr and curr.ac_connected and curr.lid_closed is False and displays == frozenset()
                 confirmed = (single and self.hold.probed) or (not closed and undocked)
-                self.hold.poll(now, confirmed=bool(confirmed), dim_due=elapsed >= self.seconds, closed=closed is True)
+                self.hold.poll(now, confirmed=bool(confirmed), dim_due=elapsed >= PHYSICAL_IDLE_SECONDS, closed=closed is True)
 
     def poll_lid(self, lid: LidControl, now: float, *, closed: bool | None, docked: bool) -> bool:
         """Follow the lid and power, returning True to skip the regular idle checks."""
@@ -628,29 +612,21 @@ class PhysicalIdle:
         opening = closed is False and self.closed_unattended
         if opening:
             self.lock_for_hardware(now, "lid opened")
-        if closed is False:
-            self.closed_docked = None
-        if on_ac or closed is False or docked:
+        if on_ac:
             self.battery_since = None
-        elif self.closed_docked is False and self.battery_since is None:
+        elif self.battery_since is None:
             self.battery_since = now
-        grace = self.battery_since is not None and now - self.battery_since < BATTERY_GRACE_SECONDS
+        grace = (self.battery_since is not None and now - self.battery_since < BATTERY_GRACE_SECONDS
+                 and closed is not False and not docked and not self.hold.probed and lid.awake is True)
         if not on_ac and not grace:
             self.closed_unattended = False
-            self.closed_docked = self.battery_since = None
-            if closed is False and self.hold.probed and unlocked and now - self.last_input >= self.seconds:
+            if closed is False and self.hold.probed and unlocked and now - self.last_input >= PHYSICAL_IDLE_SECONDS:
                 self.lock_for_hardware(now, "AC power disconnected")
                 opening = True
             return self.allow_lid_sleep(lid, "AC power disconnected", closed=closed) or opening
-        if self.closed_docked and not docked:
-            # Allow clamshell sleep after losing the display, until the lid opens or the dock returns.
-            self.allow_lid_sleep(lid, "external display detached", closed=closed)
-            return True
         if closed is not None:
             self.closed_unattended = closed and unlocked and not docked
-        if closed:
-            self.closed_docked = docked
-        if self.closed_docked is False and not self.hold.probed:
+        if self.closed_unattended and not self.hold.probed:
             self.hold.poll(now, confirmed=grace or closed is True, dim_due=True, closed=True)
         elif closed and not self.hold.probed:
             self.hold.release()
@@ -681,7 +657,7 @@ class PhysicalIdle:
             self.invalidate_hardware()
             return True
         self.hardware, reason = evaluate_transition(self.hardware, curr)
-        if reason and elapsed >= self.seconds:
+        if reason and elapsed >= PHYSICAL_IDLE_SECONDS:
             self.lock_for_hardware(now, reason)
             return True
         return False
@@ -873,13 +849,13 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
             previous_handler = signal.signal(signal.SIGTERM, stop)
             cleanup.callback(signal.signal, signal.SIGTERM, previous_handler)
             cleanup.callback(idle.hold.stop)
-            cleanup.callback(lambda: idle.stop_lid(keep_on_ac=stopping))
+            cleanup.callback(idle.stop_lid)
             hid = ctypes.CDLL(IOKIT)
             cf = ctypes.CDLL(CORE_FOUNDATION)
             try:
                 idle.lid = LidControl(hid, cf, dry_run=idle.dry_run)
             except HOLD_API_ERRORS as exc:
-                idle.stop_lid(exc)
+                logging.warning("Lid sleep control unavailable: %s", exc)
             run = None
             allow_hold = False
             try:
@@ -915,15 +891,10 @@ def run_physical_idle(idle: PhysicalIdle) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Lock on lid events or after physical idle.")
     parser.add_argument("--dry-run", action="store_true", help="log triggers without changing lid sleep, display, or lock state")
-    parser.add_argument(
-        "--physical-idle-seconds", type=int, default=600, help="idle time before locking on input or hardware changes",
-    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-    if args.physical_idle_seconds <= 0:
-        parser.error("--physical-idle-seconds must be positive")
-    run_physical_idle(PhysicalIdle(args.physical_idle_seconds, dry_run=args.dry_run))
+    run_physical_idle(PhysicalIdle(dry_run=args.dry_run))
 
 
 if __name__ == "__main__":

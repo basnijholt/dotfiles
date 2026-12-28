@@ -8,7 +8,6 @@ in
   options.local.tamperLock.physicalIdle = lib.mkEnableOption "the lid and ten-minute physical-idle guard";
 
   config = lib.mkIf config.local.tamperLock.physicalIdle {
-    power.sleep.display = 10;
     # Runs after the user LaunchAgents have been loaded, including on Comin switches.
     system.activationScripts.power.text = lib.mkAfter "pmset -a disablesleep 0\n";
 

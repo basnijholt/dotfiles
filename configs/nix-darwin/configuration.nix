@@ -2,6 +2,12 @@
 {
   imports = [
     {
+      options.local.screensaverIdleTime = lib.mkOption {
+        type = lib.types.int;
+        default = 600;
+        description = "Seconds of idle time before starting the screensaver, or 0 to disable it.";
+      };
+
       # nix-darwin runs this command through env after switching to the Brew user.
       # Bundle's cleanup setting does not suppress cleanup by child brew installs.
       options.homebrew.onActivation = lib.mkOption {
@@ -159,7 +165,7 @@
       # Start the screensaver (which locks the screen) after an idle timeout. Needed
       # on hosts that never turn the display off but still want to lock when idle.
       # nix-darwin has no option for this per-host (ByHost) key.
-      ${asUser} defaults -currentHost write com.apple.screensaver idleTime -int 600
+      ${asUser} defaults -currentHost write com.apple.screensaver idleTime -int ${toString config.local.screensaverIdleTime}
 
       # Per-host (ByHost) copy of the three-finger drag settings; System Settings
       # writes these too, but nix-darwin's trackpad options don't.

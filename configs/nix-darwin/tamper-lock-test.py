@@ -117,7 +117,7 @@ class PlistTests(unittest.TestCase):
             patch.object(tamper_lock.time, "monotonic", side_effect=(1000, 1600)),
             patch.object(tamper_lock, "lock_screen") as lock,
         ):
-            tamper_lock.PhysicalIdle(600, dry_run=False).input()
+            tamper_lock.PhysicalIdle(dry_run=False).input()
         output.assert_called_once_with(["/usr/sbin/ioreg", "-n", "Root", "-d", "1", "-a"], stderr=subprocess.DEVNULL, timeout=5)
         lock.assert_called_once_with()
 
@@ -133,7 +133,8 @@ class TransitionTests(unittest.TestCase):
             (None, self.changed, None),
             (self.ready, self.opened, "lid opened"),
             (self.opened, self.opened, None),
-            (self.ready, self.unplugged, "AC power disconnected"),
+            (self.ready, self.unplugged, None),
+            (self.opened, self.changed, "AC power disconnected"),
             (self.unplugged, self.unplugged, None),
         ):
             with self.subTest(prev=prev, curr=curr):
@@ -280,7 +281,7 @@ class PhysicalIdleTests(unittest.TestCase):
         self.console = self.enterContext(patch.object(tamper_lock, "read_screen_locked", return_value=False))
         self.pmset = self.enterContext(patch("subprocess.check_output", return_value=b""))
         self.lock = self.enterContext(patch.object(tamper_lock, "lock_screen"))
-        self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
+        self.idle = tamper_lock.PhysicalIdle(dry_run=False)
         self.samples = self.enterContext(patch.object(tamper_lock, "HardwareSample", side_effect=self.manual_sample))
         mock_panel(self, Mock())
 
@@ -346,7 +347,7 @@ class PhysicalIdleTests(unittest.TestCase):
         for screen_locked in (True, None):
             with self.subTest(screen_locked=screen_locked):
                 self.clock.return_value = 1000
-                self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
+                self.idle = tamper_lock.PhysicalIdle(dry_run=False)
                 self.console.return_value = screen_locked
                 self.input_at(1600)
                 self.console.return_value = False
@@ -359,7 +360,7 @@ class PhysicalIdleTests(unittest.TestCase):
             idle.input()
 
         with (
-            patch.object(sys, "argv", ["tamper-lock.py", "--physical-idle-seconds", "600", "--dry-run"]),
+            patch.object(sys, "argv", ["tamper-lock.py", "--dry-run"]),
             patch.object(tamper_lock, "run_physical_idle", side_effect=resume),
             self.assertLogs(level="INFO") as log,
         ):
@@ -390,7 +391,7 @@ class PhysicalIdleTests(unittest.TestCase):
         self.lock.assert_not_called()
 
     def test_slow_unrelated_probe_does_not_hide_persistent_ac_loss(self):
-        powered = replace(self.docked, thunderbolt_docks=frozenset({102}))
+        powered = replace(self.docked, lid_closed=False, thunderbolt_docks=frozenset({102}))
         unplugged = replace(powered, ac_connected=False)
         self.poll_at(1598)
         self.poll_at(1599, powered)
@@ -450,7 +451,7 @@ class PhysicalIdleTests(unittest.TestCase):
     def test_idle_to_hold_to_dark_to_touch(self):
         api = self.hold_apis().return_value
         api.attach_mock(self.lock, "lock_screen")
-        self.idle = tamper_lock.PhysicalIdle(24, dry_run=False)
+        self.enterContext(patch.object(tamper_lock, "PHYSICAL_IDLE_SECONDS", 24))
         with self.assertLogs(level="INFO") as log:
             self.poll_at(1012)
             self.poll_at(1013, self.open_on_ac)
@@ -536,7 +537,7 @@ class PhysicalIdleTests(unittest.TestCase):
             with self.subTest(change=change):
                 api.reset_mock()
                 self.clock.return_value = 1000
-                self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
+                self.idle = tamper_lock.PhysicalIdle(dry_run=False)
                 locked = change.get("screen_locked", False)
                 if locked is True:
                     self.hold_at_threshold()
@@ -593,7 +594,7 @@ class PhysicalIdleTests(unittest.TestCase):
 
     def test_dry_run_hold_calls_neither_api(self):
         cdll = self.hold_apis()
-        self.idle = tamper_lock.PhysicalIdle(600, dry_run=True)
+        self.idle = tamper_lock.PhysicalIdle(dry_run=True)
         with self.assertLogs(level="INFO") as log:
             self.hold_at_threshold()
             self.input_at(1601)
@@ -831,6 +832,21 @@ class PhysicalIdleTests(unittest.TestCase):
         with patch.object(tamper_lock.ctypes.c_uint32, "in_dll", return_value=4):
             self.idle.lid = tamper_lock.LidControl(api, api, dry_run=False)
 
+    def test_ac_sweep_sees_bump_before_powerd_without_locking(self):
+        api = self.hold_apis().return_value
+        self.real_mock_lid(api)
+        self.poll_at(1599)
+        self.poll_at(1600, self.undocked)
+        self.poll_at(1601, replace(self.undocked, ac_connected=False))  # Only the sweep sees the loss.
+        self.lock.assert_not_called()
+        api.IOPSGetTimeRemainingEstimate.return_value = 60.0
+        self.poll_at(1602)
+        api.IOPSGetTimeRemainingEstimate.return_value = -2.0
+        self.poll_at(1603)
+        self.lock.assert_not_called()
+        api.IOPMAssertionRelease.assert_not_called()
+        self.assertTrue(self.idle.lid.awake)
+
     def test_closed_undocked_battery_grace(self):
         api = self.hold_apis().return_value
         api.attach_mock(self.lock, "lock_screen")
@@ -841,12 +857,12 @@ class PhysicalIdleTests(unittest.TestCase):
             with self.subTest(ending=ending, locked=locked):
                 api.reset_mock()
                 self.clock.return_value = 1000
-                self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
+                self.idle = tamper_lock.PhysicalIdle(dry_run=False)
                 self.real_mock_lid(api)
 
                 def set_awake(_connection, _method, args, *_):
-                    if not args[0]:
-                        self.assertEqual(self.lock.call_count, int(not locked))
+                    if not args[0] and not locked:
+                        self.lock.assert_called_once_with()
                         if ending != "open":
                             api.IOPMAssertionRelease.assert_called_once_with(42)
                     return 0
@@ -860,7 +876,8 @@ class PhysicalIdleTests(unittest.TestCase):
                 self.poll_at(1720, locked=locked)
                 self.lock.assert_not_called()
                 api.IOPMAssertionRelease.assert_not_called()
-                api.DisplayServicesSetBrightness.assert_called_once_with(8, 0.0)
+                self.assertEqual(api.DisplayServicesSetBrightness.call_args_list, [] if locked else [dim])
+                self.assertEqual(api.IOPMAssertionCreateWithName.call_count, int(not locked))
                 self.assertTrue(self.idle.lid.awake)
                 if ending == "reconnect":
                     api.IOPSGetTimeRemainingEstimate.return_value = -2.0
@@ -880,27 +897,25 @@ class PhysicalIdleTests(unittest.TestCase):
                     self.poll_at(1721, locked=locked)
                 self.assertFalse(self.idle.lid.awake)
                 self.assertEqual([c for c in api.mock_calls if c in (lock, dim, restore, release)],
-                                 [dim, *([] if locked else [lock]), restore, release])
+                                 [] if locked else [dim, lock, restore, release])
 
-    def test_closed_docked_disconnect_has_no_grace(self):
+    def test_closed_docked_power_loss_allows_sleep_but_display_loss_on_ac_does_not(self):
         api = self.hold_apis().return_value
         api.attach_mock(self.lock, "lock_screen")
-        api.CGDisplayIsBuiltin.return_value = False
-        for unplug, detach in ((True, False), (True, True), (False, True)):
-            with self.subTest(unplug=unplug, detach=detach):
-                self.idle = tamper_lock.PhysicalIdle(600, dry_run=False)
+        for unplug in (True, False):
+            with self.subTest(unplug=unplug):
+                self.idle = tamper_lock.PhysicalIdle(dry_run=False)
                 self.real_mock_lid(api)
+                api.CGDisplayIsBuiltin.return_value = False
                 self.poll_at(1000)
                 api.reset_mock()
                 api.IOPSGetTimeRemainingEstimate.return_value = 60.0 if unplug else -2.0
-                api.CGDisplayIsBuiltin.return_value = detach
+                api.CGDisplayIsBuiltin.return_value = not unplug
                 self.poll_at(1001)
-                self.poll_at(1002, locked=True)
                 self.assertEqual([c[0] for c in api.mock_calls if c[0] in (
                     "lock_screen", "IOConnectCallScalarMethod",
-                )], ["lock_screen", "IOConnectCallScalarMethod"])
-                self.assertIs(self.idle.lid.awake, False)
-                api.CGDisplayIsBuiltin.return_value = False
+                )], [*(["lock_screen"] if unplug else []), "IOConnectCallScalarMethod"])
+                self.assertIs(self.idle.lid.awake, not unplug)
 
     def test_second_core_graphics_display_prevents_standby(self):
         api = self.dock_with_ddc()
@@ -1106,7 +1121,7 @@ class HIDTests(unittest.TestCase):
         return 0
 
     def run_monitor(self, *, dry_run=False):
-        tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(600, dry_run=dry_run))
+        tamper_lock.run_physical_idle(tamper_lock.PhysicalIdle(dry_run=dry_run))
 
     def lid_commands(self):
         return [(entry.args[1], entry.args[2][0]) for entry in self.api.IOConnectCallScalarMethod.call_args_list]
@@ -1135,7 +1150,7 @@ class HIDTests(unittest.TestCase):
 
         with patch("subprocess.check_output", return_value=b'named: "Video Wake Lock"') as pmset:
             self.stop_monitor(3, 3, on_open)
-        self.assertEqual(self.lid_commands(), [(12, 1)] * 4 + [(12, 0)])  # Also reasserts after a wake.
+        self.assertEqual(self.lid_commands(), [(12, 1)] * 4)  # Also reasserts after a wake.
         self.assertEqual([entry for entry in self.api.method_calls if entry[0] in (
             "DisplayServicesSetBrightness", "lock_screen", "IOPMAssertionRelease",
         )], [call.DisplayServicesSetBrightness(8, 0.0), call.lock_screen(),
@@ -1232,13 +1247,14 @@ class HIDTests(unittest.TestCase):
         self.assertEqual(self.lid_commands(), [(12, 0), (12, 1)])  # powerd does not know that we cleared it.
         self.lock.assert_not_called()
 
-    def test_failed_refresh_right_after_closing_locks_before_allowing_sleep(self):
-        self.api.CFBooleanGetValue.side_effect = then_repeat(False, True)
+    def test_failed_lid_refresh_exits_without_clearing_override_on_ac(self):
+        self.api.CFBooleanGetValue.return_value = True
+        self.api.CGDisplayIsBuiltin.return_value = False
         self.api.IOConnectCallScalarMethod.side_effect = (0, -1, 0)
-        self.lock.side_effect = lambda: self.assertEqual(self.lid_commands(), [(12, 1)] * 2)
-        self.stop_monitor(3, 3)
-        self.assertEqual(self.lid_commands(), [(12, 1), (12, 1), (12, 0)])
-        self.lock.assert_called_once_with()
+        self.assertIn("IOConnectCallScalarMethod failed", self.stop_monitor(3, 3))
+        self.api.CFRunLoopRunInMode.assert_called_once()
+        self.assertEqual(self.lid_commands(), [(12, 1)] * 2)
+        self.lock.assert_not_called()
 
     def test_quick_close_and_open_on_battery_does_not_lock(self):
         self.api.IOPSGetTimeRemainingEstimate.return_value = 60.0
@@ -1308,7 +1324,7 @@ class HIDTests(unittest.TestCase):
             with self.subTest(external_on_open=bool(displays)):
                 self.api.reset_mock()
                 self.check_hardware_flow(closed, (1001, replace(closed, lid_closed=False, external_displays=displays), 0))
-                self.assertEqual(self.lid_commands(), [(12, 1)] * 2 + [(12, 0)])
+                self.assertEqual(self.lid_commands(), [(12, 1)] * 2)
                 self.api.IOPMAssertionCreateWithName.assert_not_called()
                 self.lock.assert_not_called()
 
@@ -1331,62 +1347,35 @@ class HIDTests(unittest.TestCase):
         mock_hold_apis(self.api)
         self.api.attach_mock(self.lock, "lock_screen")
         self.api.CFBooleanGetValue.return_value = True
-        for readable, locked in itertools.product((True, False), (True, False)):
-            with self.subTest(readable=readable, locked=locked):
-                self.api.reset_mock()
-                self.console.side_effect = then_repeat(False, locked)
-                self.api.IORegistryEntryCreateCFProperty.side_effect = then_repeat(7, 7 if readable else None)
-                self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(-2.0, 60.0)
-                self.stop_monitor(3)
-                order = [entry[0] for entry in self.api.method_calls if entry[0] in (
-                    "lock_screen", "DisplayServicesSetBrightness", "IOPMAssertionRelease", "IOConnectCallScalarMethod",
-                )]
-                self.assertEqual(order, [
-                    "DisplayServicesSetBrightness", "IOConnectCallScalarMethod", "IOConnectCallScalarMethod",
-                    *([] if locked else ["lock_screen"]),
-                    "DisplayServicesSetBrightness", "IOPMAssertionRelease", "IOConnectCallScalarMethod",
-                ])
-                self.assertEqual(self.lid_commands(), [(12, 1), (12, 1), (12, 0)])
+        self.api.IORegistryEntryCreateCFProperty.side_effect = then_repeat(7, None)
+        self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(-2.0, 60.0)
+        self.assertIn("HID run loop stopped", self.stop_monitor(3))
+        brightness, lid, lock, release = (
+            "DisplayServicesSetBrightness", "IOConnectCallScalarMethod", "lock_screen", "IOPMAssertionRelease",
+        )
+        self.assertEqual([c[0] for c in self.api.method_calls if c[0] in (brightness, lid, lock, release)],
+                         [brightness, lid, lid, lock, brightness, release, lid])
+        self.assertEqual(self.lid_commands(), [(12, 1), (12, 1), (12, 0)])
 
     def test_failed_lid_clear_is_retried_once_in_cleanup(self):
         self.api.IOPSGetTimeRemainingEstimate.side_effect = then_repeat(-2.0, 60.0)
         self.api.IOConnectCallScalarMethod.side_effect = (0, -1, 0)
-        self.assertEqual(self.stop_monitor(3, 3).count("Lid sleep control unavailable:"), 1)
+        self.assertIn("IOConnectCallScalarMethod failed", self.stop_monitor(3))
+        self.api.CFRunLoopRunInMode.assert_called_once()
         self.assertEqual(self.lid_commands(), [(12, 1), (12, 0), (12, 0)])
 
-    def test_lid_api_failure_warns_once_and_falls_back(self):
-        self.api.CFBooleanGetValue.return_value = True
-        mock_hold_apis(self.api)
+    def test_lid_construction_failure_warns_once_and_still_watches_input(self):
+        tamper_lock.ctypes.c_uint32.in_dll.side_effect = ValueError("mach_task_self_")
 
-        def resume(*_args):
+        def resume():
             self.clock.return_value = 1600
             self.emit(7)
-            raise KeyboardInterrupt
 
-        for missing_symbol in (False, True):
-            with self.subTest(missing_symbol=missing_symbol):
-                self.api.reset_mock()
-                self.lock.reset_mock()
-                self.clock.return_value = 1000
-                self.api.IOConnectCallScalarMethod.side_effect = (0, -1, 0)
-                tamper_lock.ctypes.c_uint32.in_dll.side_effect = ValueError("mach_task_self_") if missing_symbol else None
-                ticks = iter((lambda: 3, lambda: 3, resume))
-                self.api.CFRunLoopRunInMode.side_effect = lambda *_: next(ticks)()
-                with self.assertLogs(level="WARNING") as log, self.assertRaises(KeyboardInterrupt):
-                    self.run_monitor()
-                self.assertEqual(len(log.output), 1)
-                self.assertEqual(self.lid_commands(), [] if missing_symbol else [(12, 1), (12, 1), (12, 0)])
-                self.assertEqual(self.api.IOPMAssertionRelease.call_count, int(not missing_symbol))
-                # Losing control while closed locks before the Mac may sleep; the later input locks in both cases.
-                self.assertEqual(self.lock.call_count, 1 if missing_symbol else 2)
-
-    def test_failed_lid_control_leaves_open_lid_hold_running(self):
-        opened = PhysicalIdleTests.open_on_ac
-        self.api.IOConnectCallScalarMethod.side_effect = (0, 0, 0, -1, 0)
-        log = self.check_hardware_flow(opened, (1598, opened, 0), (1599, opened, 0), (1600, opened, 0))
-        self.assertEqual(log.count("Lid sleep control unavailable:"), 1)
-        self.assertEqual(self.lid_commands(), [(12, 1)] * 4 + [(12, 0)])
-        self.assertEqual(self.api.DisplayServicesSetBrightness.call_args_list, [call(8, 0.0), call(8, 0.625)])
+        with self.assertLogs(level="WARNING") as log:
+            self.observe(resume)
+        self.assertEqual(log.output, ["WARNING:root:Lid sleep control unavailable: mach_task_self_"])
+        self.assertEqual(self.lid_commands(), [])
+        self.lock.assert_called_once_with()
 
     def test_failed_closed_hold_does_not_clear_lid_override(self):
         self.api.CFBooleanGetValue.return_value = True
@@ -1397,7 +1386,7 @@ class HIDTests(unittest.TestCase):
         with self.assertLogs(level="WARNING") as log, self.assertRaises(KeyboardInterrupt):
             self.run_monitor()
         self.assertEqual(len(log.output), 1)
-        self.assertEqual(self.lid_commands(), [(12, 1)] * 3 + [(12, 0)])
+        self.assertEqual(self.lid_commands(), [(12, 1)] * 3)
 
     def test_dry_run_only_logs_closed_hold_and_open_lock(self):
         self.api.CFBooleanGetValue.side_effect = then_repeat(True, False)
@@ -1684,7 +1673,7 @@ class HIDTests(unittest.TestCase):
         self.api.IOPMAssertionCreateWithName.assert_not_called()
         self.api.DisplayServicesGetBrightness.assert_not_called()
         self.api.DisplayServicesSetBrightness.assert_not_called()
-        self.assertEqual(self.lid_commands(), [(12, 1)] * 4 + [(12, 0)])
+        self.assertEqual(self.lid_commands(), [(12, 1)] * 4)
         self.assertEqual(samples.call_args_list, [call(1600), call(1601)])
         pmset.assert_not_called()
         self.lock.assert_called_once_with()

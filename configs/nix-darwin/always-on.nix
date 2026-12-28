@@ -1,7 +1,8 @@
-{ config, lib, ... }:
 {
-  # The shared AC-only override already keeps guarded Macs from idle-sleeping on AC.
-  power.sleep.computer = lib.mkIf (!config.local.tamperLock.physicalIdle) "never";
+  # Never sleep, and reboot itself if the kernel hangs
+  power.sleep.computer = "never";
+  # Keep the desktop available for remote control and screenshots.
+  power.sleep.display = "never";
   power.restartAfterFreeze = true;
   # Always on the charger, so keep the battery from sitting at 100%
   local.chargeLimit = 80;
@@ -23,12 +24,6 @@
   # stay down until someone logs in (FileVault rules out auto-login). Install
   # macOS updates by hand instead.
   system.defaults.SoftwareUpdate.AutomaticallyInstallMacOSUpdates = false;
-
-  system.activationScripts.postActivation.text = lib.mkIf (!config.local.tamperLock.physicalIdle) ''
-    # power.sleep.computer only covers idle sleep; closing the lid still sleeps without this.
-    # This is global, so on battery it also stays up and rides out short power cuts.
-    pmset -a disablesleep 1
-  '';
 
   # Not declarative: Screen Sharing has to be switched on once in System
   # Settings > General > Sharing. Starting it with launchctl opens port 5900,

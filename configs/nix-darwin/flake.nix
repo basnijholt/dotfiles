@@ -76,6 +76,7 @@
               '';
               services.macos-hotkey-app-switcher.enable = true;
               local.tamperLock.physicalIdle = true;
+              power.sleep.display = 10;
               # Clear persistent settings if the old away profile ran on this Mac.
               power.restartAfterFreeze = false;
               system.defaults.CustomUserPreferences."io.tailscale.ipn.macsys"."AlwaysOn.Enabled" = false;
@@ -92,7 +93,15 @@
             {
               networking.hostName = "basnijholt-macbook-pro-m5-2";
               networking.computerName = "basnijholt-macbook-pro-m5-2";
-              power.sleep.display = 10;
+              # Unlike the M2, turn the display off after 10 min idle so the screen
+              # locks. The Mac itself stays awake and reachable over SSH. Wake the
+              # display with `caffeinate -u -t 1` before taking a screenshot over SSH.
+              power.sleep.display = nixpkgs.lib.mkForce 10;
+              system.activationScripts.postActivation.text = ''
+                # power.sleep.computer only covers idle sleep; closing the lid still sleeps without this.
+                # This is global, so on battery it also stays up and rides out short power cuts.
+                pmset -a disablesleep 1
+              '';
               homebrew.casks = [ "betterdisplay" ];
               # BetterDisplay gives Screen Sharing a display with the lid closed.
               # It starts after login, and its first launch needs Gatekeeper approval.

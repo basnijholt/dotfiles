@@ -58,17 +58,18 @@ After a self-reload, verify `/run/current-system` and the activation effects dir
 
 ## Lid guard (M1 Air, M2 Pro and personal M5)
 
-When the Mac is plugged in with the lid closed and no external display, it stays awake and keeps the built-in backlight off without locking the session.
-If power drops, the guard keeps the Mac awake and dark for two minutes; reconnecting the charger cancels the countdown.
+When the Mac is plugged in with the lid closed and no external display, the guard keeps it awake and turns off the backlight if the session is unlocked.
+If power drops, the guard waits two minutes before allowing lid sleep and keeps any unlocked session awake and dark; reconnecting the charger cancels the countdown.
 At two minutes it locks if needed and lets the Mac sleep, and opening the lid during the countdown or on AC locks right away if the session was left unlocked.
-A closed Mac that loses its external display or dock power locks and can sleep immediately.
-Restarting the guard on AC leaves the lid setting alone, but stopping on battery locks a closed session and lets it sleep even during the two-minute wait.
+A closed Mac that loses power while still docked locks and can sleep immediately, but losing just the display on AC does not enable lid sleep.
+Stopping the guard on AC leaves the lid setting alone, but stopping on battery locks a closed session if needed and lets it sleep even during the two-minute wait.
+The M1 and M2 still stay on with the lid open on AC, with display sleep and the screensaver disabled.
 
 With Input Monitoring, the guard can delay macOS auto-lock after five idle minutes and darken the built-in panel at ten minutes if there is no video playback wake lock.
 On AC it can do the same with a supported Dell display on Thunderbolt input `0x19`, putting that display in standby without disconnecting it.
 After ten idle minutes physical input or a hardware change requests a lock, and the guard locks before waking a dark Dell unless the session has already locked.
 The first input or frame can get through, and polling can miss brief hardware changes.
-Without Input Monitoring or a working pointer tap, lid control still works, but macOS handles auto-lock while open or docked.
+Without Input Monitoring or a working pointer tap, lid control still works without holding off macOS auto-lock while open or docked.
 After a reboot, someone must open the lid and log in locally because of FileVault.
 If the built-in screen stays dark after a crash, press the brightness-up key.
 
