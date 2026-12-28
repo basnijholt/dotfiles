@@ -97,7 +97,8 @@ No monitor is needed: a network KVM on HDMI and USB covers the screen, keyboard 
 With FileVault on, type the password on the KVM after a reboot, which also logs in and starts Tailscale.
 Unlocking with `ssh` from the LAN works too, but it does not log in to the desktop, so Tailscale stays down until someone logs in through the KVM or Screen Sharing.
 
-The profile makes the Mac start up whenever power is connected, so it can be turned on remotely with a smart plug after a shutdown.
+The profile makes the Mac start up whenever power is connected (macOS 26.5+), so it can be turned on remotely with a smart plug after a shutdown.
+Before relying on it, check that `pmset -g | grep autorestartatconnect` prints 1.
 Wait at least 30 seconds between cutting and restoring power.
 
 ## M2 iMessage bridge
