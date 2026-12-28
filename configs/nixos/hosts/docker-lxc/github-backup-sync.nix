@@ -10,6 +10,7 @@
     script = ''
       ${pkgs.uv}/bin/uvx github-backup-sync \
         --root /mnt/tank/backups/github \
+        --https \
         --prune
     '';
     serviceConfig = {
