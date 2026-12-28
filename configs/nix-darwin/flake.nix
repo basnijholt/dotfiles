@@ -140,7 +140,6 @@
               # which breaks darwin-rebuild's LocalHostName flake lookup
               networking.hostName = "basnijholt-macbook-pro-m2";
               networking.computerName = "basnijholt-macbook-pro-m2";
-              services.macos-hotkey-app-switcher.enable = true;
               homebrew = {
                 casks = [ "betterdisplay" ];
                 taps = [ "mindroom-ai/tap" ];
