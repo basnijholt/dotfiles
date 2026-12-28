@@ -100,7 +100,8 @@ There is no automatic display handoff or physical disconnect on the daily M5.
 ## Headless display (M1, M2 and personal M5 headless profile)
 
 Remote agents use the built-in screen while the Mac stays awake with the lid closed.
-When no external display is attached, the guard turns off the built-in backlight while the lid is closed and requests a lock before restoring brightness when the lid opens.
+When no external display is attached, the guard turns off the built-in backlight while the lid is closed.
+When the lid is open and the backlight is off, the guard requests a lock before restoring brightness unless the session is already locked.
 After a restart, someone must open the lid and log in locally because of FileVault.
 
 On the personal M5, select the headless profile with `sudo darwin-rebuild switch --flake ~/dotfiles/configs/nix-darwin#basnijholt-macbook-pro-m5-headless`.

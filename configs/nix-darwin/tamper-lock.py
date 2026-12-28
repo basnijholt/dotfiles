@@ -229,7 +229,7 @@ def run_headless(*, once: bool, dry_run: bool) -> None:
             curr.lid_closed is False or (curr.lid_closed is True and curr.external_displays == frozenset())
         ):
             try:
-                set_lid_backlight(curr.lid_closed)
+                set_lid_backlight(curr.lid_closed, lock_owed=reason is None and curr.screen_locked is not True)
             except HOLD_API_ERRORS as exc:
                 if not warned_backlight:
                     logging.warning("Built-in backlight control unavailable: %s", exc)
@@ -358,7 +358,7 @@ def online_displays(cg, *, builtin: bool) -> list[int]:
     return []
 
 
-def set_lid_backlight(closed: bool) -> None:
+def set_lid_backlight(closed: bool, *, lock_owed: bool) -> None:
     panels = online_displays(ctypes.CDLL(CORE_GRAPHICS), builtin=True)
     display = ctypes.CDLL("/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices")
     uint, status, level = ctypes.c_uint32, ctypes.c_int, ctypes.c_float
@@ -368,6 +368,10 @@ def set_lid_backlight(closed: bool) -> None:
         brightness = level()
         DisplayHold.checked_call(get, panel, ctypes.byref(brightness))
         if (closed and brightness.value != 0.0) or (not closed and brightness.value == 0.0):
+            if not closed and lock_owed:
+                logging.info("Locking: restoring the built-in backlight")
+                lock_screen()
+                lock_owed = False
             DisplayHold.checked_call(put, panel, 0.0 if closed else 0.5)
 
 

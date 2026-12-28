@@ -360,8 +360,9 @@ class HeadlessBacklightTests(unittest.TestCase):
         for name, samples, readings, expected in (
             ("close and open", (opened, closed, opened), (0.625, 0.625, 0.0), [dim, lock, wake]),
             ("restart while closed", (closed, opened), (0.0, 0.0), [lock, wake]),
-            ("restart after opening", (opened, opened), (0.0, 0.5), [wake]),
-            ("unreadable console", (closed, replace(opened, screen_locked=None)), (0.0, 0.0), [wake]),
+            ("restart after opening", (opened, opened), (0.0, 0.5), [lock, wake]),
+            ("unreadable console", (closed, replace(opened, screen_locked=None)), (0.0, 0.0), [lock, wake]),
+            ("already locked", (closed, replace(opened, screen_locked=True)), (0.0, 0.0), [wake]),
             ("external display", (docked,), (), [lock]),
             ("unreadable lid", (docked, unknown), (), [lock, lock]),
             ("API failure", (closed, closed, opened), (), [lock]),
