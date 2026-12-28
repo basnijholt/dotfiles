@@ -847,6 +847,20 @@ class PhysicalIdleTests(unittest.TestCase):
         self.assertEqual(api.method_calls[0], call.lock_screen())
         api.ddc.assert_called_once_with("wake")
 
+    def test_ac_loss_before_the_threshold_leaves_auto_lock_to_macos(self):
+        api = self.open_dock()
+        opened = replace(self.docked, lid_closed=False)
+        for now in (1000, 1001, 1300):
+            self.poll_at(now)
+        for now in (1301, 1302, 1303):
+            self.poll_at(now, opened)
+        api.IOPMAssertionCreateWithName.assert_called_once()
+        self.idle.lid.on_ac.return_value = False
+        for now in (1420, 1421, 1600, 1601, 1602):
+            self.poll_at(now, replace(opened, ac_connected=False))
+        api.IOPMAssertionRelease.assert_called_once_with(42)
+        self.lock.assert_not_called()
+
     def open_dock(self):
         api = self.dock_with_ddc()
         self.idle.lid.closed.return_value = False
