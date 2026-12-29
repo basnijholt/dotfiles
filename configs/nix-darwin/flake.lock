@@ -117,7 +117,25 @@
         "macos-hotkey-app-switcher": "macos-hotkey-app-switcher",
         "nix-darwin": "nix-darwin",
         "nixpkgs": "nixpkgs",
-        "nixpkgs-physical-idle-python": "nixpkgs-physical-idle-python"
+        "nixpkgs-physical-idle-python": "nixpkgs-physical-idle-python",
+        "tamper-lock": "tamper-lock"
+      }
+    },
+    "tamper-lock": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798582003,
+        "narHash": "sha256-KjbC7YHGIEzwFKajJxUOavEWOcNnxz0fQdectUp9zp4=",
+        "owner": "basnijholt",
+        "repo": "tamper-lock",
+        "rev": "dcc33d824dbe070b875daca74c37624dae1c2db1",
+        "type": "github"
+      },
+      "original": {
+        "owner": "basnijholt",
+        "repo": "tamper-lock",
+        "rev": "dcc33d824dbe070b875daca74c37624dae1c2db1",
+        "type": "github"
       }
     },
     "treefmt-nix": {

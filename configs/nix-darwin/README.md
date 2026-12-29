@@ -58,27 +58,23 @@ After a self-reload, verify `/run/current-system` and the activation effects dir
 
 ## Lid guard (M1 Air, M2 Pro, personal M5 and Mac Studio)
 
-When the Mac is plugged in with the lid closed and no external display, the guard keeps it awake and turns off the backlight, even if the session is locked.
-If power drops, the guard keeps the Mac awake and dark for two minutes before allowing lid sleep; reconnecting the charger cancels the countdown.
-At two minutes it locks if needed and lets the Mac sleep, and opening the lid during the countdown or on AC locks right away if the session was left unlocked.
-A closed Mac that loses power while still docked locks and can sleep immediately.
-Disconnecting an external display with the lid closed can still put the Mac to sleep on the charger because macOS restores normal lid sleep itself.
-Stopping the guard on AC leaves the lid setting alone, but stopping on battery locks a closed session if needed and lets it sleep even during the two-minute wait.
-The M1 and M2 still stay on with the lid open on AC, with display sleep and the screensaver disabled.
+Nix-darwin runs [Tamper Lock](https://github.com/basnijholt/tamper-lock) directly from the non-flake source pinned in [`flake.nix`](flake.nix) and [`flake.lock`](flake.lock).
+Update the source revision and its lock entry together, leaving `nixpkgs-physical-idle-python` unchanged so the Input Monitoring grant stays on the same executable.
+Nix-darwin owns the LaunchAgent, so do not use the upstream installer on these hosts.
+The M1 Air, M2 Pro and Mac Studio use the upstream defaults, and only the personal M5 opts in to Dell standby.
+The work M5 Max and Marcella's Air do not run the guard.
+The Mac Studio has no lid or battery, so it only monitors physical input and hardware changes.
 
-With Input Monitoring, the guard can delay macOS auto-lock after five idle minutes and darken the built-in panel at ten minutes if there is no video playback wake lock.
-On AC it can do the same with a supported Dell display on Thunderbolt input `0x19`, putting that display in standby without disconnecting it.
-After ten idle minutes physical input or a hardware change requests a lock, and the guard locks before waking a dark Dell unless the session has already locked.
-Connecting or disconnecting a Bluetooth keyboard or mouse does not count, but using it does.
-The first input or frame can get through, and polling can miss brief hardware changes.
-Without Input Monitoring or a working pointer tap, lid control still works without holding off macOS auto-lock while open or docked.
-After a reboot, someone must open the lid and log in locally because of FileVault.
-The Mac Studio has no lid or battery, so there the guard only locks on physical input after ten idle minutes and on hardware changes.
-If the guard is down, the brightness-up key restores a dark screen.
+The guard is reactive, not a security boundary: the first input or frame can get through, and polling can miss brief hardware changes.
+Lock macOS normally when you need the session secured.
+Without Input Monitoring or a working pointer tap, lid control still works but the guard does not hold off macOS auto-lock while open or docked.
+After a FileVault reboot, someone must log in to the desktop before the guard starts.
+See [upstream usage and recovery](https://github.com/basnijholt/tamper-lock/blob/main/docs/usage.md) for lid and display behavior.
 
 Warnings go to `~/Library/Logs/tamper-lock.log`.
-If the personal M5 loses Input Monitoring, grant it to the exact Nix Python executable named in the log and restart the LaunchAgent.
-The `nixpkgs-physical-idle-python` input keeps that executable stable across normal nixpkgs updates.
+If Input Monitoring is missing, grant it to the exact Nix Python executable named in the log.
+Open the lid before a planned restart if applicable, then run `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account to let the guard clean up before launchd restarts it.
+If a screen stays dark, use the brightness-up key for the built-in panel or the Dell's own controls for the external panel.
 
 ## Dedicated headless Homebrew setup
 
@@ -94,7 +90,7 @@ No monitor is needed: a network KVM on HDMI and USB covers the screen, keyboard 
 2. Over SSH, install Homebrew and Nix as above, then do the first switch with the `basnijholt-mac-studio` profile.
    Follow [Installation for me](../../README.md#installation-for-me-basnijholt) for the shell setup, uv tools and AI CLIs, and install Xcode from the App Store.
 3. Through the KVM, sign in to Tailscale, turn on Screen Sharing, and grant Input Monitoring to the Python executable named in `~/Library/Logs/tamper-lock.log`.
-   Then restart the guard with `launchctl kickstart -k gui/$(id -u)/org.nixos.tamper-lock`.
+   Then [restart the guard gracefully](#lid-guard-m1-air-m2-pro-personal-m5-and-mac-studio).
 
 With FileVault on, type the password on the KVM after a reboot, which also logs in and starts Tailscale.
 Unlocking with `ssh` from the LAN works too, but it does not log in to the desktop, so Tailscale stays down until someone logs in through the KVM or Screen Sharing.

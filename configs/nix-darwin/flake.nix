@@ -15,6 +15,8 @@
     comin.inputs.treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
     macos-hotkey-app-switcher.url = "github:basnijholt/macos-hotkey-app-switcher";
     macos-hotkey-app-switcher.inputs.nixpkgs.follows = "nixpkgs";
+    tamper-lock.url = "github:basnijholt/tamper-lock/dcc33d824dbe070b875daca74c37624dae1c2db1";
+    tamper-lock.flake = false;
   };
 
   outputs =
@@ -25,6 +27,7 @@
       nixpkgs-physical-idle-python,
       comin,
       macos-hotkey-app-switcher,
+      tamper-lock,
     }:
     let
       cominModule = import ./comin.nix { inherit comin; };
@@ -42,6 +45,7 @@
             macos-hotkey-app-switcher.darwinModules.default
             ./charge-limit.nix
             (import ./tamper-lock.nix {
+              inherit tamper-lock;
               physicalIdlePython = nixpkgs-physical-idle-python.legacyPackages.aarch64-darwin.python3;
             })
             {
@@ -76,6 +80,7 @@
               '';
               services.macos-hotkey-app-switcher.enable = true;
               local.tamperLock.physicalIdle = true;
+              local.tamperLock.dellStandby = true;
               power.sleep.display = 10;
               # Clear persistent settings if the old away profile ran on this Mac.
               power.restartAfterFreeze = false;
