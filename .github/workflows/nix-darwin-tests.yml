@@ -4,7 +4,9 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - 'configs/nix-darwin/tamper-lock*.py'
+      - 'configs/nix-darwin/flake.nix'
+      - 'configs/nix-darwin/flake.lock'
+      - 'configs/nix-darwin/headless-dev.nix'
       - 'configs/nix-darwin/tamper-lock.nix'
       - '.github/workflows/nix-darwin-tests.yml'
 
@@ -24,10 +26,31 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Read the Tamper Lock pin
+        id: tamper-lock
+        run: |
+          rev=$(jq -er '.nodes[.nodes[.root].inputs["tamper-lock"]].locked
+            | select(.type == "github" and .owner == "basnijholt" and .repo == "tamper-lock")
+            | .rev | select(type == "string" and test("\\A[0-9a-f]{40}\\z"))' flake.lock)
+          printf 'rev=%s\n' "$rev" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pinned Tamper Lock
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: basnijholt/tamper-lock
+          ref: ${{ steps.tamper-lock.outputs.rev }}
+          path: tamper-lock
+          persist-credentials: false
+
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
 
-      - name: Test the tamper-lock guard
-        run: python -I -B -S tamper-lock-test.py
+      - name: Check Tamper Lock entrypoints without running the guard
+        run: |
+          source="$GITHUB_WORKSPACE/tamper-lock"
+          python -I -S "$source/src" run --help
+          python -I -S "$source/src" run --dell-standby --help
+          test -f "$source/tests/test_entrypoints.py"
+          TAMPER_LOCK_TEST_WHEEL=0 python -I -B -S -m unittest discover -s "$source/tests" -p test_entrypoints.py -v

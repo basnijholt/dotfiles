@@ -1,4 +1,4 @@
-{ physicalIdlePython }:
+{ physicalIdlePython, tamper-lock }:
 { config, lib, ... }:
 
 let
@@ -6,6 +6,7 @@ let
 in
 {
   options.local.tamperLock.physicalIdle = lib.mkEnableOption "the lid and ten-minute physical-idle guard";
+  options.local.tamperLock.dellStandby = lib.mkEnableOption "Dell standby in the physical-idle guard";
 
   config = lib.mkIf config.local.tamperLock.physicalIdle {
     # Runs after the user LaunchAgents have been loaded, including on Comin switches.
@@ -22,7 +23,9 @@ in
       WorkingDirectory = homeDir;
       EnvironmentVariables.PATH = "/usr/sbin:/usr/bin:/bin";
       # Launch Python directly so macOS attributes Input Monitoring to it, not Bash.
-      ProgramArguments = [ physicalIdlePython.interpreter "-I" "-S" "${./tamper-lock.py}" ];
+      ProgramArguments =
+        [ physicalIdlePython.interpreter "-I" "-S" "${tamper-lock}/src" "run" ]
+        ++ lib.optional config.local.tamperLock.dellStandby "--dell-standby";
       StandardErrorPath = "${homeDir}/Library/Logs/tamper-lock.log";
     };
   };
