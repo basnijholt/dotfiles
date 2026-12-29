@@ -124,17 +124,17 @@
     "tamper-lock": {
       "flake": false,
       "locked": {
-        "lastModified": 1798529385,
-        "narHash": "sha256-lN5O42OFqzmtLW5rNZrtvHJFHNnXcfY+0ZFjjTjQwCA=",
+        "lastModified": 1798582003,
+        "narHash": "sha256-KjbC7YHGIEzwFKajJxUOavEWOcNnxz0fQdectUp9zp4=",
         "owner": "basnijholt",
         "repo": "tamper-lock",
-        "rev": "0cc50b930be3e5dafbb219d818314c4baceecba9",
+        "rev": "dcc33d824dbe070b875daca74c37624dae1c2db1",
         "type": "github"
       },
       "original": {
         "owner": "basnijholt",
         "repo": "tamper-lock",
-        "rev": "0cc50b930be3e5dafbb219d818314c4baceecba9",
+        "rev": "dcc33d824dbe070b875daca74c37624dae1c2db1",
         "type": "github"
       }
     },

@@ -15,7 +15,7 @@
     comin.inputs.treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
     macos-hotkey-app-switcher.url = "github:basnijholt/macos-hotkey-app-switcher";
     macos-hotkey-app-switcher.inputs.nixpkgs.follows = "nixpkgs";
-    tamper-lock.url = "github:basnijholt/tamper-lock/0cc50b930be3e5dafbb219d818314c4baceecba9";
+    tamper-lock.url = "github:basnijholt/tamper-lock/dcc33d824dbe070b875daca74c37624dae1c2db1";
     tamper-lock.flake = false;
   };
 
