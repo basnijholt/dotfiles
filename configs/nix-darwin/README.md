@@ -84,7 +84,8 @@ On a short outage, reconnecting before grace expires cancels the guard's battery
 The M1 Air, M2 Pro and personal M5 opt in to `local.tamperLock.suppressChargingDisplayWake` to avoid that charging wake.
 This undocumented PowerChime preference affects the whole account, not just closed-lid operation, and can also suppress the charging sound.
 
-To verify activation and establish whether manual rollback is safe, run both exports as the primary user before and after switching:
+On Comin-managed Macs, capture the baseline before the signed change lands on `main`, because Comin deploys it automatically.
+Run both exports as the primary user before activation to establish whether manual rollback is safe, then rerun them afterward to verify the result:
 
 ```sh
 /usr/bin/defaults export com.apple.PowerChime -
@@ -95,12 +96,12 @@ Activation writes only the user `ChimeOnNoHardware` key as Boolean true when nei
 A successful install reads the key back as `<true/>`, and an existing user Boolean true with no conflicting keys needs no write.
 Other existing values or unreadable preferences are left alone with a warning.
 Avoid editing these preferences during activation because the two scope checks and the write are not atomic.
-After switching, wait for a normal login or use Activity Monitor's ordinary Quit (not Force Quit) on PowerChime so its next launch reads the preference.
+After verifying activation, wait for a normal login or use Activity Monitor's ordinary Quit (not Force Quit) on PowerChime so its next launch reads the preference before you rely on it.
 
 Test with the lid closed and no external display: on a short outage, reconnect before the two-minute grace expires and check that charging does not trigger a lock.
 Separately, let a long outage run until the Mac locks and sleeps, then check that it stays reachable after waking on AC without unlocking the session.
 
-For rollback, first disable the option and switch, which does not delete anything.
+For rollback, deploy the configuration with the option disabled before deleting the key manually, so activation cannot reinstall it.
 Only if you confirmed both keys were absent in both scopes before installation, the key is still owned by this change, and the current user value is still Boolean true, run `/usr/bin/defaults delete com.apple.PowerChime ChimeOnNoHardware` as the primary user.
 If ownership or the earlier state is uncertain, leave it alone.
 After deleting the key, let PowerChime pick up the rollback on its next normal launch.
