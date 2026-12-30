@@ -80,7 +80,7 @@ On the headless M2 only, `ChimeOnNoHardware` is intended to suppress the chargin
 After activation, a stale PowerChime may need an ordinary Quit (not Force Quit) or a new login to pick up the preference.
 The M2's `ac-awake` agent runs `caffeinate -s` in the GUI session to try to sustain an existing wake when AC returns, even while the session stays locked.
 The assertion can affect even intentional sleep on AC, is ineffective on battery, and does not itself wake or unlock the Mac.
-In a temporary test with the PowerChime preference and a timed `caffeinate -s` assertion, SSH checks succeeded for over three minutes after AC returned with the lid closed and the session locked; the test did not verify LaunchAgent activation or login behavior.
+In a temporary test with the PowerChime preference and a timed `caffeinate -s` assertion, SSH still worked more than three minutes after AC returned with the lid closed and the session locked; the test did not verify LaunchAgent activation or login behavior.
 
 To roll back, switch the M2 back to the previous configuration, then run `launchctl print "gui/$(id -u)/org.nixos.ac-awake"` as the logged-in M2 user.
 If the agent is still registered, run `launchctl bootout "gui/$(id -u)/org.nixos.ac-awake"` and repeat the `print` command to verify it reports that the service was not found.
