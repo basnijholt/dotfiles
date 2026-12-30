@@ -76,6 +76,35 @@ If Input Monitoring is missing, grant it to the exact Nix Python executable name
 Open the lid before a planned restart if applicable, then run `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account to let the guard clean up before launchd restarts it.
 If a screen stays dark, use the brightness-up key for the built-in panel or the Dell's own controls for the external panel.
 
+### Charging wake on personal MacBooks
+
+After a long outage with the lid closed and no external display, the guard's AC-only sleep assertion helps the Mac stay awake if macOS wakes it when power returns.
+The guard still requests a lock before allowing sleep when the battery grace period expires, and it does not wake a sleeping Mac itself.
+On a short outage, reconnecting before grace expires cancels the guard's battery timeout, but Apple's charging `DisplayWake` can cause a native lock independently.
+The M1 Air, M2 Pro and personal M5 opt in to `local.tamperLock.suppressChargingDisplayWake` to avoid that charging wake.
+This undocumented PowerChime preference affects the whole account, not just closed-lid operation, and can also suppress the charging sound.
+
+To verify activation and establish whether manual rollback is safe, run both exports as the primary user before and after switching:
+
+```sh
+/usr/bin/defaults export com.apple.PowerChime -
+/usr/bin/defaults -currentHost export com.apple.PowerChime -
+```
+
+Activation writes only the user `ChimeOnNoHardware` key as Boolean true when neither that key nor `ChimeOnAllHardware` exists in either scope.
+A successful install reads the key back as `<true/>`, and an existing user Boolean true with no conflicting keys needs no write.
+Other existing values or unreadable preferences are left alone with a warning.
+Avoid editing these preferences during activation because the two scope checks and the write are not atomic.
+After switching, wait for a normal login or use Activity Monitor's ordinary Quit (not Force Quit) on PowerChime so its next launch reads the preference.
+
+Test with the lid closed and no external display: on a short outage, reconnect before the two-minute grace expires and check that charging does not trigger a lock.
+Separately, let a long outage run until the Mac locks and sleeps, then check that it stays reachable after waking on AC without unlocking the session.
+
+For rollback, first disable the option and switch, which does not delete anything.
+Only if you confirmed both keys were absent in both scopes before installation, the key is still owned by this change, and the current user value is still Boolean true, run `/usr/bin/defaults delete com.apple.PowerChime ChimeOnNoHardware` as the primary user.
+If ownership or the earlier state is uncertain, leave it alone.
+After deleting the key, let PowerChime pick up the rollback on its next normal launch.
+
 ## Dedicated headless Homebrew setup
 
 The M1, M2 and Mac Studio share a lean Homebrew cask list in [`headless-dev.nix`](headless-dev.nix).

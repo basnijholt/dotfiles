@@ -15,7 +15,7 @@
     comin.inputs.treefmt-nix.inputs.nixpkgs.follows = "nixpkgs";
     macos-hotkey-app-switcher.url = "github:basnijholt/macos-hotkey-app-switcher";
     macos-hotkey-app-switcher.inputs.nixpkgs.follows = "nixpkgs";
-    tamper-lock.url = "github:basnijholt/tamper-lock/dcc33d824dbe070b875daca74c37624dae1c2db1";
+    tamper-lock.url = "github:basnijholt/tamper-lock/51b96da82c030b30a3ed7a469a12ea41f90929db";
     tamper-lock.flake = false;
   };
 
@@ -81,6 +81,7 @@
               services.macos-hotkey-app-switcher.enable = true;
               local.tamperLock.physicalIdle = true;
               local.tamperLock.dellStandby = true;
+              local.tamperLock.suppressChargingDisplayWake = true;
               power.sleep.display = 10;
               # Clear persistent settings if the old away profile ran on this Mac.
               power.restartAfterFreeze = false;
@@ -130,6 +131,7 @@
               # which breaks darwin-rebuild's LocalHostName flake lookup
               networking.hostName = "basnijholt-macbook-pro-m2";
               networking.computerName = "basnijholt-macbook-pro-m2";
+              local.tamperLock.suppressChargingDisplayWake = true;
               homebrew = {
                 taps = [ "mindroom-ai/tap" ];
                 extraConfig = ''
@@ -149,6 +151,7 @@
               # Keep the LocalHostName stable for darwin-rebuild's flake lookup.
               networking.hostName = "basnijholt-macbook-air-m1";
               networking.computerName = "basnijholt-macbook-air-m1";
+              local.tamperLock.suppressChargingDisplayWake = true;
             }
           ];
         };

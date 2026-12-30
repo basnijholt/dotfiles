@@ -4,10 +4,13 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'configs/nix-darwin/configuration.nix'
       - 'configs/nix-darwin/flake.nix'
       - 'configs/nix-darwin/flake.lock'
       - 'configs/nix-darwin/headless-dev.nix'
+      - 'configs/nix-darwin/powerchime.py'
       - 'configs/nix-darwin/tamper-lock.nix'
+      - 'configs/nix-darwin/test_powerchime.py'
       - '.github/workflows/nix-darwin-tests.yml'
 
 permissions:
@@ -46,6 +49,9 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
+
+      - name: Check PowerChime activation with synthetic preferences
+        run: python -I -B -S -m unittest discover -p test_powerchime.py -v
 
       - name: Check Tamper Lock entrypoints without running the guard
         run: |

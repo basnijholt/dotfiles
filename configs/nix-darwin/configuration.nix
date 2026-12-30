@@ -1,4 +1,9 @@
 { config, lib, pkgs, ... }:
+
+let
+  user = lib.escapeShellArg config.system.primaryUser;
+  asUser = ''launchctl asuser "$(id -u -- ${user})" sudo --user=${user} --'';
+in
 {
   imports = [
     {
@@ -144,11 +149,8 @@
   security.pam.services.sudo_local.touchIdAuth = true;
 
   # Activation runs as root, so user defaults must be written as the primary user
+  _module.args.asUser = asUser;
   system.activationScripts.postActivation.text =
-    let
-      user = lib.escapeShellArg config.system.primaryUser;
-      asUser = ''launchctl asuser "$(id -u -- ${user})" sudo --user=${user} --'';
-    in
     ''
       # Configure Terminal.app to use Option as Meta key (for Alt+Arrow word navigation)
       ${asUser} defaults write com.apple.Terminal useOptionAsMetaKey -bool true
