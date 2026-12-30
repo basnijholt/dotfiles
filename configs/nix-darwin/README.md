@@ -77,12 +77,14 @@ Open the lid before a planned restart if applicable, then run `launchctl kill SI
 If a screen stays dark, use the brightness-up key for the built-in panel or the Dell's own controls for the external panel.
 
 On the headless M2 only, `ChimeOnNoHardware` is intended to suppress the charging chime and its associated display wake.
-A temporary short-outage test with a fresh PowerChime showed no charging `DisplayWake`, but did not verify the audible result.
 After activation, a stale PowerChime may need an ordinary Quit (not Force Quit) or a new login to pick up the preference.
 The M2's `ac-awake` agent runs `caffeinate -s` in the GUI session to try to sustain an existing wake when AC returns, even while the session stays locked.
 The assertion can affect even intentional sleep on AC, is ineffective on battery, and does not itself wake or unlock the Mac.
 Sustained remote reachability after AC returns is not yet verified.
-To roll back, switch the M2 back to the previous configuration and, if the originally absent preference remains, run `defaults delete com.apple.PowerChime ChimeOnNoHardware` as the logged-in M2 user to remove just that key.
+
+To roll back, switch the M2 back to the previous configuration, then run `launchctl print "gui/$(id -u)/org.nixos.ac-awake"` as the logged-in M2 user.
+If the agent is still registered, run `launchctl bootout "gui/$(id -u)/org.nixos.ac-awake"` and repeat the `print` command to verify it reports that the service was not found.
+If the originally absent preference remains, run `defaults delete com.apple.PowerChime ChimeOnNoHardware` as that user to remove just that key.
 Then refresh PowerChime with an ordinary Quit or a new login.
 
 ## Dedicated headless Homebrew setup
