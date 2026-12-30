@@ -130,6 +130,13 @@
               # which breaks darwin-rebuild's LocalHostName flake lookup
               networking.hostName = "basnijholt-macbook-pro-m2";
               networking.computerName = "basnijholt-macbook-pro-m2";
+              system.defaults.CustomUserPreferences."com.apple.PowerChime".ChimeOnNoHardware = true;
+              # Try to sustain an existing wake on AC without preventing battery sleep.
+              launchd.user.agents.ac-awake.serviceConfig = {
+                ProgramArguments = [ "/usr/bin/caffeinate" "-s" ];
+                LimitLoadToSessionType = "Aqua";
+                KeepAlive = true;
+              };
               homebrew = {
                 taps = [ "mindroom-ai/tap" ];
                 extraConfig = ''

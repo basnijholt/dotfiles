@@ -76,6 +76,15 @@ If Input Monitoring is missing, grant it to the exact Nix Python executable name
 Open the lid before a planned restart if applicable, then run `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account to let the guard clean up before launchd restarts it.
 If a screen stays dark, use the brightness-up key for the built-in panel or the Dell's own controls for the external panel.
 
+On the headless M2 only, `ChimeOnNoHardware` is intended to suppress the charging chime and its associated display wake.
+A temporary short-outage test with a fresh PowerChime showed no charging `DisplayWake`, but did not verify the audible result.
+After activation, a stale PowerChime may need an ordinary Quit (not Force Quit) or a new login to pick up the preference.
+The M2's `ac-awake` agent runs `caffeinate -s` in the GUI session to try to sustain an existing wake when AC returns, even while the session stays locked.
+The assertion can affect even intentional sleep on AC, is ineffective on battery, and does not itself wake or unlock the Mac.
+Sustained remote reachability after AC returns is not yet verified.
+To roll back, switch the M2 back to the previous configuration and, if the originally absent preference remains, run `defaults delete com.apple.PowerChime ChimeOnNoHardware` as the logged-in M2 user to remove just that key.
+Then refresh PowerChime with an ordinary Quit or a new login.
+
 ## Dedicated headless Homebrew setup
 
 The M1, M2 and Mac Studio share a lean Homebrew cask list in [`headless-dev.nix`](headless-dev.nix).
