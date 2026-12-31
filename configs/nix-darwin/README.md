@@ -83,10 +83,10 @@ The workaround targets the charging display wake, not AC recovery, and can also 
 See [Tamper Lock's charging wake instructions](https://github.com/basnijholt/tamper-lock/blob/4c70b806e092fff29bdbea0c6f8278796b648abf/docs/usage.md#optional-charging-wake-workaround) for the preference commands and what to expect.
 
 Capture both PowerChime preference scopes as the affected user before the signed change lands on `main`, because Comin deploys it automatically.
+If the workaround fails, activation continues and the warning appears in the switch output or Comin log, not the guard log.
 Verify both scopes after activation, then wait for PowerChime's next normal launch before testing the effect.
 
-For rollback, deploy with the option disabled before making any manual preference change.
-After rechecking both scopes as the affected user, delete the user key only if both keys were known absent in both scopes before rollout, this change still owns the key, and its value is still Boolean true.
+For rollback, deploy with the option disabled before following Tamper Lock's manual rollback instructions.
 If the baseline or ownership is uncertain, leave the preference alone.
 Let PowerChime pick up the rollback on its next normal launch.
 
