@@ -78,33 +78,17 @@ If a screen stays dark, use the brightness-up key for the built-in panel or the 
 
 ### Charging wake on personal MacBooks
 
-After a long outage with the lid closed and no external display, the guard's AC-only sleep assertion helps the Mac stay awake if macOS wakes it when power returns.
-The guard still requests a lock before allowing sleep when the battery grace period expires, and it does not wake a sleeping Mac itself.
-On a short outage, reconnecting before grace expires cancels the guard's battery timeout, but Apple's charging `DisplayWake` can cause a native lock independently.
-The M1 Air, M2 Pro and personal M5 opt in to `local.tamperLock.suppressChargingDisplayWake` to avoid that charging wake.
-This undocumented PowerChime preference affects the whole account, not just closed-lid operation, and can also suppress the charging sound.
+Only the M1 Air, M2 Pro and personal M5 opt in to `local.tamperLock.suppressChargingDisplayWake`, which defaults off and requires `local.tamperLock.physicalIdle`.
+The workaround targets the charging display wake, not AC recovery, and can also suppress the charging sound account-wide.
+See [Tamper Lock's charging wake instructions](https://github.com/basnijholt/tamper-lock/blob/4c70b806e092fff29bdbea0c6f8278796b648abf/docs/usage.md#optional-charging-wake-workaround) for the preference commands and what to expect.
 
-On Comin-managed Macs, capture the baseline before the signed change lands on `main`, because Comin deploys it automatically.
-Run both exports as the primary user before activation to establish whether manual rollback is safe, then rerun them afterward to verify the result:
+Capture both PowerChime preference scopes as the affected user before the signed change lands on `main`, because Comin deploys it automatically.
+Verify both scopes after activation, then wait for PowerChime's next normal launch before testing the effect.
 
-```sh
-/usr/bin/defaults export com.apple.PowerChime -
-/usr/bin/defaults -currentHost export com.apple.PowerChime -
-```
-
-Activation writes only the user `ChimeOnNoHardware` key as Boolean true when neither that key nor `ChimeOnAllHardware` exists in either scope.
-A successful install reads the key back as `<true/>`, and an existing user Boolean true with no conflicting keys needs no write.
-Other existing values or unreadable preferences are left alone with a warning.
-Avoid editing these preferences during activation because the two scope checks and the write are not atomic.
-After verifying activation, wait for a normal login or use Activity Monitor's ordinary Quit (not Force Quit) on PowerChime so its next launch reads the preference before you rely on it.
-
-Test with the lid closed and no external display: on a short outage, reconnect before the two-minute grace expires and check that charging does not trigger a lock.
-Separately, let a long outage run until the Mac locks and sleeps, then check that it stays reachable after waking on AC without unlocking the session.
-
-For rollback, deploy the configuration with the option disabled before deleting the key manually, so activation cannot reinstall it.
-Only if you confirmed both keys were absent in both scopes before installation, the key is still owned by this change, and the current user value is still Boolean true, run `/usr/bin/defaults delete com.apple.PowerChime ChimeOnNoHardware` as the primary user.
-If ownership or the earlier state is uncertain, leave it alone.
-After deleting the key, let PowerChime pick up the rollback on its next normal launch.
+For rollback, deploy with the option disabled before making any manual preference change.
+After rechecking both scopes as the affected user, delete the user key only if both keys were known absent in both scopes before rollout, this change still owns the key, and its value is still Boolean true.
+If the baseline or ownership is uncertain, leave the preference alone.
+Let PowerChime pick up the rollback on its next normal launch.
 
 ## Dedicated headless Homebrew setup
 

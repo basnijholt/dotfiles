@@ -11,8 +11,8 @@ in
 
   config = lib.mkIf config.local.tamperLock.physicalIdle {
     system.activationScripts.postActivation.text = lib.mkIf config.local.tamperLock.suppressChargingDisplayWake ''
-      ${asUser} ${physicalIdlePython.interpreter} -I -S ${./powerchime.py} \
-        || echo "warning: PowerChime preference check failed to run as the primary user" >&2
+      ${asUser} ${physicalIdlePython.interpreter} -I -S "${tamper-lock}/src" suppress-charging-wake \
+        || echo "warning: Tamper Lock could not apply or verify the PowerChime workaround; inspect both preference scopes as the primary user" >&2
     '';
 
     # Runs after the user LaunchAgents have been loaded, including on Comin switches.

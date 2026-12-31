@@ -8,9 +8,7 @@ on:
       - 'configs/nix-darwin/flake.nix'
       - 'configs/nix-darwin/flake.lock'
       - 'configs/nix-darwin/headless-dev.nix'
-      - 'configs/nix-darwin/powerchime.py'
       - 'configs/nix-darwin/tamper-lock.nix'
-      - 'configs/nix-darwin/test_powerchime.py'
       - '.github/workflows/nix-darwin-tests.yml'
 
 permissions:
@@ -50,13 +48,11 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Check PowerChime activation with synthetic preferences
-        run: python -I -B -S -m unittest discover -p test_powerchime.py -v
-
       - name: Check Tamper Lock entrypoints without running the guard
         run: |
           source="$GITHUB_WORKSPACE/tamper-lock"
           python -I -S "$source/src" run --help
           python -I -S "$source/src" run --dell-standby --help
+          python -I -S "$source/src" suppress-charging-wake --help
           test -f "$source/tests/test_entrypoints.py"
           TAMPER_LOCK_TEST_WHEEL=0 python -I -B -S -m unittest discover -s "$source/tests" -p test_entrypoints.py -v
