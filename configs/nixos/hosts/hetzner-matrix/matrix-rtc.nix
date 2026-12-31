@@ -39,6 +39,21 @@ let
   euJwtUnit = config.systemd.services.lk-jwt-service;
   rtcIssuerSecret = config.age.secrets.rtc-issuer;
   rtcIssuerCredential = "registration.yaml:${rtcIssuerSecret.path}";
+  # Tuwunel's READY notification precedes its HTTP listener and can precede appservice loading.
+  waitForRtcMembership = pkgs.writeShellScript "wait-for-rtc-membership" ''
+    set -euo pipefail
+    for attempt in {1..15}; do
+      if ${pkgs.jq}/bin/jq -er '.as_token | strings | select(test("\\A[A-Za-z0-9._~+/-]+=*\\z")) | "Authorization: Bearer " + .' "$1" 2>/dev/null \
+        | ${pkgs.curl}/bin/curl --disable --silent --fail --noproxy '*' --connect-timeout 1 --max-time 2 --header @- \
+          'http://127.0.0.1:8008/_matrix/client/unstable/io.element.msc4502/rooms/%21rtc-issuer-readiness%3Areadiness.invalid/is_joined?mxid=%40rtc-issuer-readiness%3Areadiness.invalid' \
+        | ${pkgs.jq}/bin/jq -e '.joined == false' >/dev/null 2>&1; then
+        exit 0
+      fi
+      sleep 1
+    done
+    echo "Tuwunel RTC membership readiness check failed" >&2
+    exit 1
+  '';
   issuerEnvironment = unit: {
     LIVEKIT_HS_SERVER_NAME = siteDomain;
     LIVEKIT_AS_REGISTRATION_FILE = "/run/credentials/${unit}.service/registration.yaml";
@@ -74,6 +89,8 @@ in
     port = rtcJwtEuPort;
   };
   systemd.services.lk-jwt-service = {
+    after = [ "tuwunel.service" ];
+    wants = [ "tuwunel.service" ];
     restartTriggers = [
       config.age.secrets.livekit-keys.file
       rtcIssuerSecret.file
@@ -81,7 +98,10 @@ in
     environment = issuerEnvironment "lk-jwt-service" // {
       LIVEKIT_JWT_BIND = lib.mkForce "127.0.0.1:${toString rtcJwtEuPort}";
     };
-    serviceConfig.LoadCredential = [ rtcIssuerCredential ];
+    serviceConfig = {
+      LoadCredential = [ rtcIssuerCredential ];
+      ExecStartPre = "${waitForRtcMembership} %d/registration.yaml";
+    };
   };
 
   # To rotate the US key, deploy sfu-us with the new encrypted key, then deploy
