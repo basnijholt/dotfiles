@@ -43,7 +43,8 @@ let
   waitForRtcMembership = pkgs.writeShellScript "wait-for-rtc-membership" ''
     set -euo pipefail
     for attempt in {1..15}; do
-      if ${pkgs.jq}/bin/jq -er '.as_token | strings | select(test("\\A[A-Za-z0-9._~+/-]+=*\\z")) | "Authorization: Bearer " + .' "$1" 2>/dev/null \
+      if ${pkgs.yq-go}/bin/yq -p=yaml -o=json --unwrapScalar=false '.as_token' "$1" 2>/dev/null \
+        | ${pkgs.jq}/bin/jq -er 'strings | select(test("\\A[A-Za-z0-9._~+/-]+=*\\z")) | "Authorization: Bearer " + .' 2>/dev/null \
         | ${pkgs.curl}/bin/curl --disable --silent --fail --noproxy '*' --connect-timeout 1 --max-time 2 --header @- \
           'http://127.0.0.1:8008/_matrix/client/unstable/io.element.msc4502/rooms/%21rtc-issuer-readiness%3Areadiness.invalid/is_joined?mxid=%40rtc-issuer-readiness%3Areadiness.invalid' \
         | ${pkgs.jq}/bin/jq -e '.joined == false' >/dev/null 2>&1; then
