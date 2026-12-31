@@ -8,6 +8,7 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }:
 
@@ -21,7 +22,30 @@ let
     rtcJwtUsPort
     rtcRouterStatusPort
     ;
+  lkJwtVersion = "0.11.0";
+  lkJwtBinary = pkgs.fetchurl {
+    url = "https://github.com/element-hq/lk-jwt-service/releases/download/v${lkJwtVersion}/lk-jwt-service_linux_arm64";
+    hash = "sha256-KIOYShlycSU+lQuljGOoXpz4Fi5a+USs1XPZk7FmJSc=";
+  };
+  lkJwtPackage =
+    pkgs.runCommand "lk-jwt-service-${lkJwtVersion}"
+      {
+        meta.mainProgram = "lk-jwt-service";
+      }
+      ''
+        install -Dm0755 ${lkJwtBinary} "$out/bin/lk-jwt-service"
+      '';
+
   euJwtUnit = config.systemd.services.lk-jwt-service;
+  rtcIssuerSecret = config.age.secrets.rtc-issuer;
+  rtcIssuerCredential = "registration.yaml:${rtcIssuerSecret.path}";
+  issuerEnvironment = unit: {
+    LIVEKIT_HS_SERVER_NAME = siteDomain;
+    LIVEKIT_AS_REGISTRATION_FILE = "/run/credentials/${unit}.service/registration.yaml";
+    LIVEKIT_CAN_UPDATE_OWN_METADATA = "true";
+    # Joined remote participants can listen, but cannot publish.
+    LIVEKIT_REMOTE_CAN_PUBLISH_HOMESERVERS = "";
+  };
 in
 {
   services.livekit = {
@@ -44,24 +68,30 @@ in
 
   services.lk-jwt-service = {
     enable = true;
+    package = lkJwtPackage;
     livekitUrl = "wss://${siteDomain}/livekit/sfu";
     keyFile = config.age.secrets.livekit-keys.path;
     port = rtcJwtEuPort;
   };
   systemd.services.lk-jwt-service = {
-    restartTriggers = [ config.age.secrets.livekit-keys.file ];
-    environment = {
+    restartTriggers = [
+      config.age.secrets.livekit-keys.file
+      rtcIssuerSecret.file
+    ];
+    environment = issuerEnvironment "lk-jwt-service" // {
       LIVEKIT_JWT_BIND = lib.mkForce "127.0.0.1:${toString rtcJwtEuPort}";
-      # Only users of this homeserver may create LiveKit rooms.
-      LIVEKIT_FULL_ACCESS_HOMESERVERS = siteDomain;
     };
+    serviceConfig.LoadCredential = [ rtcIssuerCredential ];
   };
 
   # To rotate the US key, deploy sfu-us with the new encrypted key, then deploy
   # hetzner-matrix with the same key so the US issuer and router match the SFU.
   systemd.services.lk-jwt-service-us = {
-    restartTriggers = [ config.age.secrets.livekit-keys-us.file ];
-    # Reuse the pinned nixpkgs unit's executable and hardening.
+    restartTriggers = [
+      config.age.secrets.livekit-keys-us.file
+      rtcIssuerSecret.file
+    ];
+    # Reuse the EU issuer executable and hardening from the nixpkgs module.
     inherit (euJwtUnit)
       description
       documentation
@@ -69,14 +99,16 @@ in
       wants
       after
       ;
-    environment = {
+    environment = issuerEnvironment "lk-jwt-service-us" // {
       LIVEKIT_URL = "wss://${sfuUsDomain}";
       LIVEKIT_JWT_BIND = "127.0.0.1:${toString rtcJwtUsPort}";
       LIVEKIT_KEY_FILE = "/run/credentials/lk-jwt-service-us.service/livekit-secrets";
-      LIVEKIT_FULL_ACCESS_HOMESERVERS = siteDomain;
     };
     serviceConfig = euJwtUnit.serviceConfig // {
-      LoadCredential = [ "livekit-secrets:${config.age.secrets.livekit-keys-us.path}" ];
+      LoadCredential = [
+        "livekit-secrets:${config.age.secrets.livekit-keys-us.path}"
+        rtcIssuerCredential
+      ];
     };
   };
 
@@ -84,6 +116,7 @@ in
     enable = true;
     listenPort = rtcJwtPort;
     statusListenPort = rtcRouterStatusPort;
+    roomAliasFormat = "element-v0.11";
     after = [
       "livekit.service"
       "lk-jwt-service.service"

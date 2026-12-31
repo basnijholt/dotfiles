@@ -25,6 +25,12 @@
       group = "tuwunel";
       mode = "0400";
     };
+    rtc-issuer = {
+      file = ./secrets/rtc-issuer.age;
+      owner = "root";
+      group = "root";
+      mode = "0400";
+    };
     livekit-keys = {
       file = ./secrets/livekit-keys.age;
       mode = "0400";
