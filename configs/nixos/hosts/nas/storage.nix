@@ -141,6 +141,7 @@ in
         useTemplate = [ "nas-default" ];
         recursive = true;
         daily = 7;
+        weekly = 2;
       };
       "tank/backups" = {
         useTemplate = [ "nas-backup-prune" ];
