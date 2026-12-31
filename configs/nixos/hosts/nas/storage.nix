@@ -140,7 +140,11 @@ in
       "tank/timemachine" = {
         useTemplate = [ "nas-default" ];
         recursive = true;
+        # Time Machine keeps its own history; these only guard against a
+        # corrupted or deleted backup.
         daily = 7;
+        weekly = 0;
+        monthly = 0;
       };
       "tank/backups" = {
         useTemplate = [ "nas-backup-prune" ];
