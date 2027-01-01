@@ -8,6 +8,7 @@ in
   "registration-token.age".publicKeys = recipients;
   "google-oauth-client-secret.age".publicKeys = recipients;
   "livekit-keys.age".publicKeys = recipients;
+  "rtc-issuer.age".publicKeys = recipients;
   "livekit-keys-us.age".publicKeys = [ bas hetznerMatrixHost sfuUsHost ];
   "sso-google-secret.age".publicKeys = recipients;
   "sso-github-secret.age".publicKeys = recipients;

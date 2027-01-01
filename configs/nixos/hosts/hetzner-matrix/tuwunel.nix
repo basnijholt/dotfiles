@@ -3,6 +3,7 @@
 let
   constants = import ./constants.nix;
   inherit (constants) siteDomain chatDomain tuwunelVersion tuwunelArchiveHash;
+  rtcIssuerSecret = config.age.secrets.rtc-issuer;
 
   tuwunelArchive = pkgs.fetchurl {
     url = "https://github.com/mindroom-ai/mindroom-tuwunel/releases/download/${tuwunelVersion}/tuwunel-${tuwunelVersion}-linux-aarch64.tar.gz";
@@ -55,6 +56,8 @@ let
     allow_registration = true
     registration_token_file = "${config.age.secrets.registration-token.path}"
     allow_federation = true
+    # Only registration.yaml is loaded from this credentials directory.
+    appservice_dir = "/run/credentials/tuwunel.service"
     mindroom_compact_edits_enabled = true
     mindroom_edit_purge_enabled = true
     mindroom_edit_purge_min_age_secs = 86400
@@ -218,6 +221,7 @@ in
     after = [ "network-online.target" ];
     wants = [ "network-online.target" ];
     wantedBy = [ "multi-user.target" ];
+    restartTriggers = [ rtcIssuerSecret.file ];
 
     preStart = ''
       ${pkgs.envsubst}/bin/envsubst \
@@ -233,6 +237,7 @@ in
       TimeoutStopSec = "infinity";
       User = "tuwunel";
       Group = "tuwunel";
+      LoadCredential = [ "registration.yaml:${rtcIssuerSecret.path}" ];
       EnvironmentFile = [
         config.age.secrets.signal-appservice-env-tuwunel.path
         config.age.secrets.whatsapp-appservice-env-tuwunel.path
