@@ -4,6 +4,7 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'configs/nix-darwin/configuration.nix'
       - 'configs/nix-darwin/flake.nix'
       - 'configs/nix-darwin/flake.lock'
       - 'configs/nix-darwin/headless-dev.nix'
@@ -52,5 +53,6 @@ jobs:
           source="$GITHUB_WORKSPACE/tamper-lock"
           python -I -S "$source/src" run --help
           python -I -S "$source/src" run --dell-standby --help
+          python -I -S "$source/src" suppress-charging-wake --help
           test -f "$source/tests/test_entrypoints.py"
           TAMPER_LOCK_TEST_WHEEL=0 python -I -B -S -m unittest discover -s "$source/tests" -p test_entrypoints.py -v

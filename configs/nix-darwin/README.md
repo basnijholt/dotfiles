@@ -76,6 +76,20 @@ If Input Monitoring is missing, grant it to the exact Nix Python executable name
 Open the lid before a planned restart if applicable, then run `launchctl kill SIGTERM "gui/$(id -u)/org.nixos.tamper-lock"` from the logged-in account to let the guard clean up before launchd restarts it.
 If a screen stays dark, use the brightness-up key for the built-in panel or the Dell's own controls for the external panel.
 
+### Charging wake on personal MacBooks
+
+Only the M1 Air, M2 Pro and personal M5 opt in to `local.tamperLock.suppressChargingDisplayWake`, which defaults off and requires `local.tamperLock.physicalIdle`.
+The workaround targets the charging display wake, not AC recovery, and can also suppress the charging sound account-wide.
+See [Tamper Lock's charging wake instructions](https://github.com/basnijholt/tamper-lock/blob/4c70b806e092fff29bdbea0c6f8278796b648abf/docs/usage.md#optional-charging-wake-workaround) for the preference commands and what to expect.
+
+Capture both PowerChime preference scopes as the affected user before the signed change lands on `main`, because Comin deploys it automatically.
+If the workaround fails, activation continues and the warning appears in the switch output or Comin log, not the guard log.
+Verify both scopes after activation, then wait for PowerChime's next normal launch before testing the effect.
+
+For rollback, deploy with the option disabled before following Tamper Lock's manual rollback instructions.
+If the baseline or ownership is uncertain, leave the preference alone.
+Let PowerChime pick up the rollback on its next normal launch.
+
 ## Dedicated headless Homebrew setup
 
 The M1, M2 and Mac Studio share a lean Homebrew cask list in [`headless-dev.nix`](headless-dev.nix).
